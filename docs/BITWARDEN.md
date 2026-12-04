@@ -128,15 +128,14 @@ since JayOS's `lock.sh` gives it a deadline and `bw` is the slow half. **Run**:
 
 **The key goes to the session's tmpfs or nowhere.** With no
 `XDG_RUNTIME_DIR` -- cron, sudo, a system unit -- the runtime directory's third
-step is on disk, where the key would outlive the machine, so `unlock` and
-`apikey` refuse with no variable, before `bw` is asked anything; logind's
-directory found by the second step is not enough. **Run**: locked, `bw` never
-asked for a key, and no session written anywhere, `unlock` with logind's
-directory beside it too, and `apikey` signed out; and the control, with the
-variable, unlocked and the key kept. `login` asks no such question: it keeps
-the key wherever the runtime directory is, as JayOS's script did. JayOS runs
-it from the popup, inside the session, where the variable is always set.
-**Read**, in the code.
+step is on disk, where the key would outlive the machine, so `unlock`,
+`apikey` and `login` refuse with no variable, before `bw` is asked anything;
+logind's directory found by the second step is not enough. `login` asked no
+such question in JayOS's script, and a sign-in run from cron or sudo kept its
+key under `~/.local/state`; it asks now, as the other two do. **Run**:
+locked, `bw` never asked for a key, and no session written anywhere,
+`unlock` with logind's directory beside it too, and `apikey` and `login`
+signed out; and the control, with the variable, unlocked and the key kept.
 
 ## Signing in
 

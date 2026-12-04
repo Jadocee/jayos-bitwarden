@@ -525,6 +525,13 @@ case "${1:-status}" in
 
     login)
         installed || die_json "missing" false "The Bitwarden CLI (bw) is not installed."
+        # A sign-in unlocks too, and keeps its key where unlock keeps one, so
+        # it is refused on the same terms, before bw: with no runtime
+        # directory the last step is on disk, where the key would outlive the
+        # machine. bitwarden.sh's login had no such guard, and a sign-in run
+        # from cron or sudo wrote the key under ~/.local/state.
+        [[ -n "${XDG_RUNTIME_DIR:-}" ]] \
+            || die_json "unauthenticated" true "There is no session runtime directory to keep the key in."
 
         # email, password, the two-step method and its code, a line each on
         # stdin, the last two empty where there are none.

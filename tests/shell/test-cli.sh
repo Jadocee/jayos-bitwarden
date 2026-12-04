@@ -765,6 +765,10 @@ NO_RUNTIME=1 HOME_DIR="$VH" BW_STATUS='{"status":"locked"}' BW_KEY=SESSIONKEY ru
 check "and apikey, which signs in and unlocks, refuses the same way before bw" \
     "unauthenticated|There is no session runtime directory to keep the key in.|" \
     "$(jq -r .state <<< "$OUT" 2>&1)|$(jq -r .message <<< "$OUT" 2>&1)|$(argv_of)"
+NO_RUNTIME=1 HOME_DIR="$VH" BW_KEY=SESSIONKEY run $'me@example.org\nhunter2\n\n\n' login
+check "and so does login, which signs in and keeps a key as unlock does, writing none anywhere" \
+    "unauthenticated|There is no session runtime directory to keep the key in.||" \
+    "$(jq -r .state <<< "$OUT" 2>&1)|$(jq -r .message <<< "$OUT" 2>&1)|$(argv_of)|$(find "$VH" "$RT" -name session 2>/dev/null)"
 
 # The control: the same stand-ins with a runtime directory unlock, so the
 # refusal above is the guard's and not a broken fixture's.
