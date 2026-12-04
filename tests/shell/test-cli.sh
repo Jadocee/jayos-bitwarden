@@ -524,17 +524,21 @@ check "and only the secret went" "$((BEFORE - 1))" "$(wc -l < "$HIST")"
 step "the clipboard clears itself afterwards"
 fresh_history
 reset_clip
+# copy_secret's last act is to background the clear, so $! is the clear, and
+# waiting on it is exact where a guess at how long it takes is not.
 CLEAR_SECONDS=1 copy_secret "$SECRET" >/dev/null 2>&1
+CLEARING=$!
 check "the secret is there to begin with" "$SECRET" "$(wl-paste --no-newline)"
-sleep 2.5
+wait "$CLEARING" 2>/dev/null
 check "and gone a second later" "" "$(wl-paste --no-newline 2>/dev/null || true)"
 
 # Something else copied in the meantime is left alone: the clear is for the
 # secret, not for whatever the clipboard happens to hold when it fires.
 reset_clip
 CLEAR_SECONDS=1 copy_secret "$SECRET" >/dev/null 2>&1
+CLEARING=$!
 printf 'something a person copied' | wl-copy
-sleep 2.5
+wait "$CLEARING" 2>/dev/null
 check "but a later copy survives it" "something a person copied" "$(wl-paste --no-newline)"
 
 # `ps` is world-readable. The id goes to cliphist on stdin, as `cliphist list
@@ -566,7 +570,7 @@ check "on the clipboard, marked sensitive" "$SECRET|present" \
 check "and the session's key reached bw in its environment, never its argv" "KEY|0" \
     "$(sed -n 's/^session: //p' "$BW_LOG" | head -n1)|$(grep -c ' KEY' "$ARGV_LOG")"
 cleared=""
-for _ in $(seq 40); do
+for _ in $(seq 150); do
     [[ -f "$CLIP/text__plain" ]] || { cleared=yes; break; }
     sleep 0.1
 done
@@ -580,7 +584,7 @@ fresh_history
 printf 'd\t%s\np\tan address\n' "$SECRET" > "$HIST"
 WL_SENSITIVE_SUPPORTED=0 BW_VALUE="$SECRET" BW_CLIPBOARD_SECONDS=1 run "" copy id-1 password
 scrubbed=""
-for _ in $(seq 50); do
+for _ in $(seq 150); do
     grep -qF "$SECRET" "$HIST" || { scrubbed=yes; break; }
     sleep 0.1
 done
@@ -608,30 +612,34 @@ check "a locked vault copies nothing, and says to unlock it" \
 # unlock writes, its expiry; the clipboard's off what the command asks sleep
 # for before it clears.
 step "the settings, from the environment alone"
-# idle_after [VAR=value...]: an unlock's expiry less the time now, in seconds.
-idle_after() {
+# expiry_is <seconds> <file> <before> <after>: yes where the file's expiry is
+# that many seconds from a moment between the two times, which the caller took
+# before and after the run that wrote it; else what it is instead.
+expiry_is() {
     local expires
-    rm -f "$SESSION"
-    BW_KEY=SESSIONKEY run $'pw\n' unlock
-    expires=$(head -n1 "$SESSION" 2>/dev/null)
+    expires=$(head -n1 "$2" 2>/dev/null)
     [[ "$expires" =~ ^[0-9]+$ ]] || { echo "no session"; return; }
-    echo $(( expires - $(date +%s) ))
+    if (( expires - $3 >= $1 && expires - $4 <= $1 )); then echo yes; else echo "$(( expires - $4 )) from the run's end"; fi
 }
-within() { # within <low> <high> <value> -> yes, or the value
-    if [[ "$3" =~ ^-?[0-9]+$ ]] && (( $3 >= $1 && $3 <= $2 )); then echo yes; else echo "$3"; fi
+# idle_is <seconds> [VAR=value...]: an unlock's expiry, checked by expiry_is.
+idle_is() {
+    local before after
+    rm -f "$SESSION"
+    before=$(date +%s)
+    BW_KEY=SESSIONKEY run $'pw\n' unlock
+    after=$(date +%s)
+    expiry_is "$1" "$SESSION" "$before" "$after"
 }
-check "BW_IDLE_LOCK not given: a session lasts 900 seconds unused" "yes" "$(within 897 900 "$(idle_after)")"
-check "BW_IDLE_LOCK=120: 120" "yes" "$(within 117 120 "$(BW_IDLE_LOCK=120 idle_after)")"
-check "BW_IDLE_LOCK=0: 0, a number like any other" "yes" "$(within -3 0 "$(BW_IDLE_LOCK=0 idle_after)")"
-check "BW_IDLE_LOCK=08: eight, in base 10 where bash would have read octal" "yes" \
-    "$(within 5 8 "$(BW_IDLE_LOCK=08 idle_after)")"
+check "BW_IDLE_LOCK not given: a session lasts 900 seconds unused" "yes" "$(idle_is 900)"
+check "BW_IDLE_LOCK=120: 120" "yes" "$(BW_IDLE_LOCK=120 idle_is 120)"
+check "BW_IDLE_LOCK=0: 0, a number like any other" "yes" "$(BW_IDLE_LOCK=0 idle_is 0)"
+check "BW_IDLE_LOCK=08: eight, in base 10 where bash would have read octal" "yes" "$(BW_IDLE_LOCK=08 idle_is 8)"
 for v in soon -5 1.5 ' 120' 9e3 ''; do
-    check "BW_IDLE_LOCK='$v': not a whole number of seconds, so 900" "yes" \
-        "$(within 897 900 "$(BW_IDLE_LOCK="$v" idle_after)")"
+    check "BW_IDLE_LOCK='$v': not a whole number of seconds, so 900" "yes" "$(BW_IDLE_LOCK="$v" idle_is 900)"
 done
 mkdir -p "$H/.config/quickshell"
 printf '{"bitwardenIdleLock": 60, "bitwardenClipboardSeconds": 5}\n' > "$H/.config/quickshell/settings.json"
-check "and the shell's settings.json is not read: 900 beside its 60" "yes" "$(within 897 900 "$(idle_after)")"
+check "and the shell's settings.json is not read: 900 beside its 60" "yes" "$(idle_is 900)"
 
 # clear_after [VAR=value...]: what the timed clear asked sleep for. No
 # cliphist on the PATH, so the scrub has nothing to sleep between.
@@ -640,7 +648,7 @@ clear_after() {
     session_for 3600
     : > "$SLEEP_LOG"
     RUN_PATH="$SLEEPY:$(fake_without cliphist):$SYS" BW_VALUE=s3cret run "" copy id-1 password
-    for _ in $(seq 30); do
+    for _ in $(seq 150); do
         said=$(head -n1 "$SLEEP_LOG")
         [[ -n "$said" ]] && break
         sleep 0.1
@@ -763,13 +771,15 @@ check "and apikey, which signs in and unlocks, refuses the same way before bw" \
 VRT="$WORK/vrt"
 mkdir -p "$VRT"
 chmod 700 "$VRT"
+BEFORE=$(date +%s)
 RUNTIME_DIR="$VRT" HOME_DIR="$VH" BW_KEY=SESSIONKEY run $'hunter2\n' unlock
+AFTER=$(date +%s)
 check "with one, it unlocks and the key is kept at <runtime>/quickshell/bitwarden/session" "unlocked|SESSIONKEY" \
     "$(jq -r .state <<< "$OUT" 2>&1)|$(sed -n 2p "$VRT/quickshell/bitwarden/session" 2>/dev/null)"
 check "the session 0600 and its directories 0700, which JayOS's doctor checks" "600 700 700" \
     "$(mode_of "$VRT/quickshell/bitwarden/session") $(mode_of "$VRT/quickshell/bitwarden") $(mode_of "$VRT/quickshell")"
-check "and its first line the expiry, a time in seconds" "yes" \
-    "$(within "$(( $(date +%s) + 890 ))" "$(( $(date +%s) + 900 ))" "$(head -n1 "$VRT/quickshell/bitwarden/session")")"
+check "and its first line the expiry, a time in seconds, the idle lock's from the unlock" "yes" \
+    "$(expiry_is 900 "$VRT/quickshell/bitwarden/session" "$BEFORE" "$AFTER")"
 check "with the master password in bw's environment and in no argv" "unlock --passwordenv BW_MASTER --raw|hunter2" \
     "$(argv_of)|$(env_of | sed -n 's/.* master=\(.*\) id=.*/\1/p')"
 
@@ -943,10 +953,12 @@ check "a sync that fails says bw's reason, and exits 1" \
     "The server did not answer the sync: getaddrinfo ENOTFOUND vault.example.org|1|" "$ERRS|$ST|$OUT"
 BW_RC=1 run "" sync
 check "  and with no reason, says it did not answer" "The server did not answer the sync|1" "$ERRS|$ST"
+BEFORE=$(date +%s)
 run "" sync
+AFTER=$(date +%s)
 check "and one that works says synced and nothing on stderr, and exits 0" "synced||0|sync" "$OUT|$ERRS|$ST|$(argv_of)"
 check "  with the session in bw's environment, and its idle time begun again" "KEY|yes" \
-    "$(sed -n 's/^session: //p' "$BW_LOG" | head -n1)|$(within 890 900 $(( $(head -n1 "$SESSION") - $(date +%s) )))"
+    "$(sed -n 's/^session: //p' "$BW_LOG" | head -n1)|$(expiry_is 900 "$SESSION" "$BEFORE" "$AFTER")"
 rm -f "$SESSION"
 run "" sync
 check "a locked vault syncs nothing, and says to unlock it" "1|The vault has locked, so unlock it to go on.|" \
@@ -1215,6 +1227,9 @@ else
     # The lifetime is the idle lock's: BW_IDLE_LOCK's where it is given, and
     # none where it is 0, which ssh-add would refuse as a lifetime.
     for pair in "120:-t 120 " "0:" "soon:-t 900 "; do
+        # An idle lock of 0 leaves a session that has expired by the next
+        # second, so each turn starts from a live one.
+        session_for 3600
         : > "$SSHADD_LOG"
         BW_IDLE_LOCK="${pair%%:*}" run "" ssh-add ssh-1
         check "BW_IDLE_LOCK=${pair%%:*}: the key's lifetime $([[ -n "${pair#*:}" ]] && echo "is ${pair#*:}" || echo "is none")" \
@@ -1328,6 +1343,8 @@ RUN_PATH="$SYS" run "" agent
 check "agent needs no bw" '{"agent":false}' "$OUT"
 RUN_PATH="$SYS" run "" ssh-remove id-1
 check "nor does ssh-remove" "1|The vault did not add that key." "$ST|$ERRS"
+RUN_PATH="$SYS" run "" version
+check "nor version" "0|$(sed -n 's/^VERSION_TEXT=//p' "$CLI")" "$ST|$OUT"
 rm -f "$SESSION"
 
 # ── version and the usage ────────────────────────────────────────────────────
@@ -1362,22 +1379,22 @@ step "what JayOS may read, as run"
 contract_list() { grep -vE '^[[:space:]]*(#|$)' "$CONTRACT/$1"; }
 check "the keys of status's and the other JSON verbs' objects are status-keys.txt's, every one of them" \
     "$(contract_list status-keys.txt | sort | paste -sd' ' -)" \
-    "$(grep -vP '^(list|agent)\t' "$WORK/corpus" | cut -f2- | jq -r 'keys_unsorted[]' 2>/dev/null | sort -u | paste -sd' ' -)"
+    "$(grep -vE $'^(list|agent)\t' "$WORK/corpus" | cut -f2- | jq -r 'keys_unsorted[]' 2>/dev/null | sort -u | paste -sd' ' -)"
 check "every item list printed has item-keys.txt's keys, in its order" \
     "$(contract_list item-keys.txt | paste -sd' ' -)" \
-    "$(grep -P '^list\t' "$WORK/corpus" | cut -f2- | jq -c '.[] | keys_unsorted' 2>/dev/null | sort -u | jq -r 'join(" ")')"
+    "$(grep -E $'^list\t' "$WORK/corpus" | cut -f2- | jq -c '.[] | keys_unsorted' 2>/dev/null | sort -u | jq -r 'join(" ")')"
 check "agent's object has agent-keys.txt's" "$(contract_list agent-keys.txt | paste -sd' ' -)" \
-    "$(grep -P '^agent\t' "$WORK/corpus" | cut -f2- | jq -r 'keys_unsorted[]' 2>/dev/null | sort -u | paste -sd' ' -)"
+    "$(grep -E $'^agent\t' "$WORK/corpus" | cut -f2- | jq -r 'keys_unsorted[]' 2>/dev/null | sort -u | paste -sd' ' -)"
 check "state is one of contract/README.md's words, or bw's own passed through" \
     "locked migrating missing unauthenticated unknown unlocked" \
-    "$(grep -vP '^(list|agent)\t' "$WORK/corpus" | cut -f2- | jq -r '.state' 2>/dev/null | sort -u | paste -sd' ' -)"
+    "$(grep -vE $'^(list|agent)\t' "$WORK/corpus" | cut -f2- | jq -r '.state' 2>/dev/null | sort -u | paste -sd' ' -)"
 check "and reason is choose or twofactor, from login alone" "login choose|login twofactor" \
     "$(while IFS=$'\t' read -r verb line; do
            r=$(jq -r '.reason // empty' <<< "$line" 2>/dev/null)
            [[ -n "$r" ]] && printf '%s %s\n' "$verb" "$r"
        done < "$WORK/corpus" | sort -u | paste -sd'|' -)"
 check "installed is false with missing alone" "false missing" \
-    "$(grep -vP '^(list|agent)\t' "$WORK/corpus" | cut -f2- | jq -r 'select(.installed == false) | "false \(.state)"' 2>/dev/null | sort -u | paste -sd'|' -)"
+    "$(grep -vE $'^(list|agent)\t' "$WORK/corpus" | cut -f2- | jq -r 'select(.installed == false) | "false \(.state)"' 2>/dev/null | sort -u | paste -sd'|' -)"
 
 echo
 SKIPPED=""

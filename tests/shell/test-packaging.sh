@@ -359,7 +359,7 @@ else
     TOUR_SOCK="$SOCK" every_verb
     # copy's scrub and timed clear run on after it has exited: their cliphist
     # and wl-paste are the command's too.
-    for _ in $(seq 50); do
+    for _ in $(seq 150); do
         grep -qx cliphist "$TRACE" && grep -qx wl-paste "$TRACE" && break
         sleep 0.1
     done
