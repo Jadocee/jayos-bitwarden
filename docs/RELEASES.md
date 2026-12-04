@@ -85,8 +85,9 @@ directory, `build`, `fetch` and `check` over scratch trees, the checkout
 recipe's functions against a stand-in `steps.sh`, and every verb with nothing
 on PATH but the recipe's packages' commands; `tests/shell/test-cli.sh` over
 the command; `tests/shell/test-release.sh`, which makes scratch repositories
-with git and keys with ssh-keygen; and `tools/check.sh` over the whole,
-ShellCheck 0.11.0 among it, the same archive the workflow pins.
+with git and keys with ssh-keygen; `tests/shell/test-check.sh`, the check's
+own list of scripts and its ShellCheck step; and `tools/check.sh` over the
+whole, ShellCheck 0.11.0 among it, the same archive the workflow pins.
 
 Read, not run: makepkg over either recipe; pacman installing what it makes;
 the workflow on GitHub's runners, Ubuntu's ShellCheck among what it would

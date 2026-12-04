@@ -346,6 +346,8 @@ Run here, on Ubuntu 24.04 with bash 5.2.21, jq 1.7, GNU sed 4.9 and grep
   packages the recipe's depends and optdepends name;
 - `tests/shell/test-release.sh`, the release scripts in scratch repositories
   with keys made and thrown away;
+- `tests/shell/test-check.sh`, the files `tools/check.sh` reads as scripts
+  and what its ShellCheck step answers, against stand-ins and the real one;
 - `tools/contract.sh`, and ShellCheck 0.11.0 over every script.
 
 Read, not run: a real `bw` and Bitwarden's servers; a Wayland clipboard,
