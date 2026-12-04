@@ -93,9 +93,10 @@ command still answering, and `version`, which makes nothing.
 
 ## The session key
 
-**The key decrypts the whole vault, so it lives in the runtime directory** --
-tmpfs, 0700, per user, gone at logout -- in `$RUN/bitwarden/session`, 0600,
-two lines: when it expires, in seconds since the epoch, then the key. Not in
+**The key decrypts the whole vault, so it lives in the session's runtime
+directory**, `$XDG_RUNTIME_DIR` -- tmpfs, 0700, per user, gone at logout -- in
+`$RUN/bitwarden/session`, 0600, two lines: when it expires, in seconds since
+the epoch, then the key. Not in
 the environment, where every child process would inherit it: each `bw` call is
 given it as `BW_SESSION` in that call's environment alone, never in its argv.
 A new session is written beside the old and renamed over it. **Run**: the
@@ -132,9 +133,10 @@ step is on disk, where the key would outlive the machine, so `unlock` and
 directory found by the second step is not enough. **Run**: locked, `bw` never
 asked for a key, and no session written anywhere, `unlock` with logind's
 directory beside it too, and `apikey` signed out; and the control, with the
-variable, unlocked and the key kept. `login` asks no such question: it keeps the key wherever the
-runtime directory is, as JayOS's script did. JayOS runs it from the popup,
-inside the session, where the variable is always set. **Read**, in the code.
+variable, unlocked and the key kept. `login` asks no such question: it keeps
+the key wherever the runtime directory is, as JayOS's script did. JayOS runs
+it from the popup, inside the session, where the variable is always set.
+**Read**, in the code.
 
 ## Signing in
 
@@ -243,13 +245,13 @@ second's clear, and a later copy left alone.
 **Scrubbed from `cliphist`, where the mark was not there to keep it out.** A
 copy made with no mark is written to clipboard history in plaintext, so five
 times in the second and a half after it the newest entry is read, and deleted
-only if it is the secret: the scrub once deleted the newest entry three times without
-looking, taking two things copied before the password with it. The newest
-line is read through a redirect rather than `cliphist list | head -n1`, which
-under `pipefail` gave up whenever the history ran past a pipe buffer -- 750
-entries, `cliphist`'s default, do -- as `cliphist` died of SIGPIPE. The secret
-is compared in the shell and never handed to a process in its argv; the entry's
-id goes to `cliphist` on stdin. **Run**: the secret taken and nothing else, a
+only if it is the secret: the scrub once deleted the newest entry three times
+without looking, taking two things copied before the password with it. The
+newest line is read through a redirect rather than `cliphist list | head -n1`,
+which under `pipefail` gave up whenever the history ran past a pipe buffer --
+750 entries, `cliphist`'s default, do -- as `cliphist` died of SIGPIPE. The
+secret is compared in the shell and never handed to a process in its argv; the
+entry's id goes to `cliphist` on stdin. **Run**: the secret taken and nothing else, a
 history with no secret untouched, two scrubs at once, a history past 64 KiB,
 and no secret in any stand-in's argv. **Read**: that Go leaves SIGPIPE at its
 default, so a real `cliphist` dies of it.
