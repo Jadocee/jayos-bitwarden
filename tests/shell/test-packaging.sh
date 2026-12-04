@@ -305,6 +305,15 @@ done
 # package unnoticed.
 TOUR_PATH="$TOUR/standins:$TOUR/shims"
 
+# A command that is not there is written down by bash's own handler for one,
+# defined in the file BASH_ENV names, which a non-interactive bash -- the
+# command's #! -- reads as it starts: "command not found" goes to the
+# command's stderr, and the command sends most of its programs' stderr to
+# /dev/null, so a missing program it runs that way would say nothing.
+MISSING="$TOUR/missing"
+: > "$MISSING"
+printf 'command_not_found_handle() { printf "%%s\\n" "$1" >> %q; return 127; }\n' "$MISSING" > "$TOUR/bash-env"
+
 # tour <stdin> <verb> [<arg>...]: the command, run by its own #! as a package
 # runs it, with nothing but those on PATH; what it said kept for the end.
 tour() {
@@ -312,7 +321,7 @@ tour() {
     shift
     local -a envs=(HOME="$TOUR/home" PATH="${TOUR_RUN_PATH:-$TOUR_PATH}" XDG_RUNTIME_DIR="$TOUR/run"
                    QS_LOGIND_RUNTIME="$TOUR/no-logind" TRACE="$TRACE" CLIP="$TOUR/clip" TOUR_PUB="$TOUR_PUB"
-                   SOCK="$SOCK" BW_CLIPBOARD_SECONDS=0)
+                   SOCK="$SOCK" BW_CLIPBOARD_SECONDS=0 BASH_ENV="$TOUR/bash-env")
     [[ -n "${TOUR_SOCK:-}" ]] && envs+=(SSH_AUTH_SOCK="$TOUR_SOCK")
     printf '%s' "$input" | env -i "${envs[@]}" "$CLI" "$@" >> "$TOUR/out" 2>> "$TOUR/err"
     # A line apiece: totp prints its code with no newline of its own.
@@ -355,8 +364,8 @@ else
         sleep 0.1
     done
     RAN=$(sort -u "$TRACE")
-    check "every verb ran, and found every command it runs among those depends and optdepends name" "" \
-        "$(grep -E 'command not found|No such file' "$TOUR/err" | sort -u)"
+    check "every verb ran, and found every command it runs among those depends and optdepends name" "|" \
+        "$(sort -u "$MISSING" | paste -sd' ' -)|$(grep -E 'command not found|No such file' "$TOUR/err" | sort -u)"
     check "  having answered each verb, so the run reached each verb's commands" \
         "password copied|publickey copied|s3cret|synced|archived|unarchived|added|removed|{\"agent\":true}" \
         "$(grep -xE 'password copied|publickey copied|s3cret|synced|archived|unarchived|added|removed|\{"agent":true\}' \
@@ -385,15 +394,15 @@ else
     for c in "${STANDINS[@]}"; do
         [[ " $DEPENDS " == *" ${OWNER[$c]} "* ]] && ln -s "$TOUR/standins/$c" "$TOUR/required/$c"
     done
-    : > "$TOUR/err"; : > "$TOUR/out"
+    : > "$TOUR/err"; : > "$TOUR/out"; : > "$MISSING"
     TOUR_RUN_PATH="$TOUR/required:$TOUR/shims-required"
     mkdir -p "$TOUR/shims-required"
     for f in "$TOUR/shims"/*; do
         [[ " $DEPENDS " == *" ${OWNER[${f##*/}]} "* ]] && ln -s "$f" "$TOUR/shims-required/${f##*/}"
     done
     TOUR_SOCK="$SOCK" every_verb
-    check "with what optdepends names not installed, every verb still finds every command it runs" "" \
-        "$(grep -E 'command not found|No such file' "$TOUR/err" | sort -u)"
+    check "with what optdepends names not installed, every verb still finds every command it runs" "|" \
+        "$(sort -u "$MISSING" | paste -sd' ' -)|$(grep -E 'command not found|No such file' "$TOUR/err" | sort -u)"
     check "  and answers: copying, and saying there is no ssh-add to load a key with" "password copied|yes" \
         "$(grep -m1 '^password copied$' "$TOUR/out")|$(grep -q 'ssh-add is not installed' "$TOUR/err" && echo yes || echo no)"
     unset TOUR_RUN_PATH
