@@ -1,0 +1,76 @@
+# Maintainer: Jadocee
+#
+# jayos-bitwarden, built from the checkout this file sits in.
+#
+#   cd packaging/arch && makepkg -si
+#
+# THIS IS THE RECIPE FOR A CHECKOUT, NOT FOR A RELEASE
+#
+# Everything comes from the working tree two directories up, whatever it
+# holds -- committed or not, so somebody changing the command builds and
+# installs the change without pushing it first. JayOS carries its own recipe
+# for the other case, an install of the release it pins by tag and by commit
+# (JayOS: pkgbuilds/jayos-bitwarden/PKGBUILD; docs/RELEASES.md here).
+#
+# Both recipes do nothing but name their sources and call packaging/steps.sh,
+# which holds the build, the check and the file list once. Its header says
+# why. There is no install file: the package installs a command and its
+# contract, and nothing has to run when it lands.
+#
+# pkgver is VERSION, written out, and the command's VERSION_TEXT, which its
+# `version` verb prints, says the same: tests/shell/test-packaging.sh holds the
+# three to each other. A pkgver() function would make makepkg rewrite this
+# file on every build, and a recipe that edits itself in a checkout is a recipe
+# whose diff nobody can read.
+
+pkgname=jayos-bitwarden
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="The Bitwarden vault for the JayOS shell: sign-in, unlock and lock, the items without their secrets, a secret copied and cleared, and SSH keys in the session's agent, from the command the shell runs"
+# One bash script, the same on every architecture.
+arch=('any')
+url="https://github.com/Jadocee/jayos-bitwarden"
+license=('MIT')
+# What the command runs, each package for the commands it provides: bash, the
+# interpreter; jq, which reads bw's JSON and writes the command's; coreutils'
+# date, mktemp, head, tr and the rest; sed, grep and gawk's awk; bitwarden-cli's
+# bw, the vault itself; and wl-clipboard's wl-copy and wl-paste, the clipboard
+# a secret is copied to and cleared from. tests/shell/test-packaging.sh runs
+# every verb with these packages' commands alone on PATH, and holds this list
+# and optdepends to what ran. JayOS's recipe copies the lists word for word.
+depends=('bash' 'jq' 'coreutils' 'sed' 'grep' 'gawk' 'bitwarden-cli' 'wl-clipboard')
+optdepends=('cliphist: a copied secret found in clipboard history and taken out of it'
+            'openssh: ssh-add, which loads a vault SSH key into the session agent'
+            "systemd: the agent systemd's user manager holds")
+# git for JayOS's recipe's source line, kept here so that both recipes ask
+# for the same makedepends.
+makedepends=('git')
+# openssh, whose ssh-agent, ssh-add and ssh-keygen the check's SSH cases run;
+# jq is in depends already.
+checkdepends=('openssh')
+# !debug: there is nothing compiled, so a -debug split package would be empty.
+options=('!debug')
+source=()
+sha256sums=()
+
+# The checkout: two levels above this file. makepkg sets startdir to its
+# physical working directory already; realpath is for a caller that sets it
+# another way, as tests/shell/test-packaging.sh does.
+_tree() { realpath "$startdir/../.."; }
+_steps() { bash "$(_tree)/packaging/steps.sh" "$@"; }
+
+prepare() {
+    _steps fetch
+}
+
+build() {
+    _steps build
+}
+
+check() {
+    _steps check
+}
+
+package() {
+    _steps package "$pkgdir"
+}

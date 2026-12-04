@@ -1,0 +1,16 @@
+# Every path the jayos-bitwarden package installs, relative to /, one a line.
+# Written by hand: the package's promise of where things are, which JayOS
+# reads to find its command. A test, tests/shell/test-packaging.sh, runs
+# packaging/steps.sh's package verb and holds what it installs to this list
+# exactly, both ways.
+usr/bin/jayos-bitwarden
+usr/share/jayos-bitwarden/contract/README.md
+usr/share/jayos-bitwarden/contract/VERSION
+usr/share/jayos-bitwarden/contract/agent-keys.txt
+usr/share/jayos-bitwarden/contract/files.txt
+usr/share/jayos-bitwarden/contract/item-keys.txt
+usr/share/jayos-bitwarden/contract/runtime.txt
+usr/share/jayos-bitwarden/contract/status-keys.txt
+usr/share/jayos-bitwarden/contract/steps.txt
+usr/share/jayos-bitwarden/contract/verbs.txt
+usr/share/licenses/jayos-bitwarden/LICENSE

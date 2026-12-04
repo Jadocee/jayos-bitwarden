@@ -1,1 +1,41 @@
 # jayos-bitwarden
+
+The Bitwarden vault for the JayOS shell. `jayos-bitwarden` is the command the
+shell runs for everything its vault popup, its control room's Bitwarden page,
+its setup wizard and its lock screen do with a vault, through the Bitwarden
+CLI, `bw`: signing in, with the master password and a two-step code or with
+the personal API key; unlocking and locking, the session key kept in the
+session's runtime directory and locked again after a while unused; the items
+listed without their secrets; a secret copied to the clipboard, marked so that
+clipboard history keeps it out, cleared after a while and scrubbed from
+cliphist where the mark was not there; TOTP codes, sync and the archive; an
+SSH key loaded into the session's agent until the vault locks; and the browser
+extension's first server. It answers in JSON where the shell parses the
+answer, and takes its two settings from the environment.
+
+These verbs were JayOS's `bitwarden.sh`, which now hands them here.
+`docs/BITWARDEN.md` is the account: each verb, what it asks `bw`, what it
+prints, and which of those claims stand on a test and which only on reading
+Bitwarden's or another program's code. `docs/RELEASES.md` is how a release is
+made, and `contract/README.md` what JayOS may rely on.
+
+## Building
+
+    cd packaging/arch && makepkg -si     # the package, from this checkout
+    tools/check.sh                       # everything this repository checks
+
+JayOS builds a release instead, from its own recipe, which pins one by tag
+and commit.
+
+## What it needs
+
+- The Bitwarden CLI, `bw`, and wl-clipboard, which the recipe depends on with
+  bash, jq, coreutils, sed, grep and gawk.
+- Optionally cliphist, to take a copied secret back out of clipboard history;
+  openssh, for `ssh-add`; and systemd, whose user manager holds the session's
+  SSH agent where the shell was started without it.
+- A Bitwarden account, signed in to from the shell's vault popup.
+
+## Licence
+
+MIT, as `LICENSE` says.

@@ -1,0 +1,359 @@
+# How jayos-bitwarden works
+
+`jayos-bitwarden` is the one command between the JayOS shell and a Bitwarden
+vault. The shell never runs `bw` itself: its `bitwarden.sh` hands every verb
+but `browser-passwords` to `/usr/bin/jayos-bitwarden`, with `BW_IDLE_LOCK` and
+`BW_CLIPBOARD_SECONDS` exported from the shell's settings, and its vault popup,
+its control room's Bitwarden page, its setup wizard, its lock screen, its
+install and its doctor read what this prints. `browser-passwords` stays in
+JayOS, since it writes a block into each browser profile's `user.js` through
+JayOS's `browser-lib.sh`, as a JayOS setting says.
+
+These verbs were JayOS's `config/common/scripts/hypr/bitwarden.sh`, and they
+moved here with every JSON shape, message, exit status and file they had
+there. The one change is where the settings come from (below, *The settings*).
+`contract/README.md` says what JayOS may rely on.
+
+Each claim below says what it stands on: **run** where a case in
+`tests/shell/test-cli.sh` runs it, unless another suite is named; **read**
+where it stands on Bitwarden's, Mozilla's, wl-clipboard's or another
+program's code or documentation, read and not run. No real `bw`, Bitwarden
+server, Wayland clipboard or `cliphist` has run any of it: the suites run the
+command against stand-ins for those, and against a real `ssh-agent`.
+
+## The verbs
+
+| Verb | Reads | Prints |
+|---|---|---|
+| `status` | `bw status` | `{installed, state, email, lastSync, server}`, or `{installed, state, message}` where bw's answer cannot be read |
+| `login` | email, master password, two-step method and code on stdin, a line each | `{installed, state}`, or with `message`, and `reason` where the next step is a method or a code |
+| `apikey` | client id, client secret and master password on stdin | `{installed, state}`, or with `message` |
+| `server <url>` | the address | `{installed, state, server}` |
+| `logout` | | `{installed, state}` |
+| `unlock` | master password on stdin | `{installed, state}`, or with `message` |
+| `lock` | | `{"installed":true,"state":"locked"}` |
+| `list` | | an array of `{id, name, username, uri, totp, type, favorite, archived, folderId, publicKey, fingerprint, loaded, allowed}` |
+| `copy <id> <field>` | | `<field> copied` |
+| `totp <id>` | | the code |
+| `sync` | | `synced` |
+| `archive <id>`, `unarchive <id>` | | `archived`, `unarchived` |
+| `ssh-add <id>`, `ssh-remove <id>` | | `added`, `removed` |
+| `agent` | | `{"agent":true}` or `{"agent":false}` |
+| `extension-server [<url>]` | the address, or `bw status`'s | one line of what was done |
+| `version` | | the package's version |
+
+With no verb it answers `status`. The verbs that answer in JSON exit 0
+whatever they say; the others exit 0 having done what they say and 1 with the
+reason on stderr, but for `totp`, which exits with bw's own status, and
+`extension-server`, whose one line on stdout is its answer either way. An
+unknown verb is the usage on stderr, and 1. **Run**: every verb, each answer
+and status named here. `contract/verbs.txt`, `status-keys.txt`,
+`item-keys.txt` and `agent-keys.txt` list the verbs and keys, made from the
+code by `tools/contract.sh`, and the suite holds what the command printed in
+every case to the same lists.
+
+With no `bw` installed, `status`, `login`, `apikey`, `server`, `logout` and
+`unlock` answer
+`{"installed":false,"state":"missing","message":"The Bitwarden CLI (bw) is not installed."}`,
+`lock` still answers locked, `list` answers `[]`, and `copy`, `totp`, `sync`,
+`archive`, `unarchive` and `ssh-add` exit 1 and say nothing. **Run**.
+
+## The settings
+
+**From the environment alone.** `BW_IDLE_LOCK` is the seconds a session
+lasts unused, 900 where it is not given, and `BW_CLIPBOARD_SECONDS` the
+seconds a copied secret stays on the clipboard, 30 where it is not given. A
+value that is not a whole number of seconds, `^[0-9]+$`, is the default, and
+one with a leading zero is read in base 10, where bash's arithmetic would have
+taken `08` for octal and refused it. JayOS's script read both from the
+shell's `settings.json`, with the variables winning; its `bitwarden.sh` now
+reads the settings and exports the two before it hands a verb on, so nothing
+here reads `settings.json`, whose shape is the shell's to change. **Run**: the
+idle lock read off the expiry an unlock writes, the clipboard's off what the
+timed clear asks `sleep` for, for no value, numbers, a leading zero, and
+`soon`, `-5`, `1.5`, ` 120`, `9e3` and an empty value; and both with a
+`settings.json` beside them that says otherwise, which is not read.
+
+## The runtime directory
+
+**Found in the three steps of JayOS's `paths.sh`**, in its order and on its
+conditions, since the session has to be where the shell's doctor looks for it:
+`$XDG_RUNTIME_DIR`; else logind's `/run/user/$EUID`, where it is a real
+directory and this user's, which `QS_LOGIND_RUNTIME` stands in for so that a
+suite reaches the second step on a machine with no such directory; else
+`~/.local/state/quickshell-runtime`, made 0700. Never `/tmp`, which is
+world-writable and shared: another account could make the directory first,
+and a key read back from under it would be that account's to choose. The state
+is `<runtime>/quickshell/bitwarden`, its directories 0700. Recomputed on every
+run: an inherited `QS_RUNTIME` is not believed. **Run**: each step, a link and
+someone else's directory refused at the second, the stand-in made 0700 and
+made so again when opened up, a session in logind's directory found there and
+not where the variable names another, a stand-in that cannot be made with the
+command still answering, and `version`, which makes nothing.
+
+## The session key
+
+**The key decrypts the whole vault, so it lives in the session's runtime
+directory**, `$XDG_RUNTIME_DIR` -- tmpfs, 0700, per user, gone at logout -- in
+`$RUN/bitwarden/session`, 0600, two lines: when it expires, in seconds since
+the epoch, then the key. Not in
+the environment, where every child process would inherit it: each `bw` call is
+given it as `BW_SESSION` in that call's environment alone, never in its argv.
+A new session is written beside the old and renamed over it. **Run**: the
+path, the modes and the lines; the key in `bw`'s environment, and in the argv
+of none of the programs the suite stands in for. **Read**, in the code: the
+rename. JayOS's doctor checks the path and the mode, and its
+`bitwarden.sh` wipes a session left there when this package is not installed
+(**read**, JayOS's).
+
+**The idle lock is checked when the session is read, not by a timer**: a timer
+dies with the shell, and would leave the session valid for good after a
+crash. Every use refreshes the expiry, so an active session does not lock
+under the person using it, and a session found past it is forgotten there and
+then. **Run**: an expiry an unlock writes, one a sync refreshes, and one past
+its time answered locked, the session gone.
+
+**`bw status` says locked even when this command holds a live session**,
+since bw does not see the stored key, so `status` answers `unlocked` where it
+holds one and bw is signed in. **Run**.
+
+**Forgotten, the key is overwritten before it is unlinked**: unlinked alone it
+stays recoverable until the page is reused, and the overwrite costs nothing on
+tmpfs. **Read**, in the code: a test sees only that the file is gone. Every
+lock reaches the same place -- `lock`, the screen's lock through JayOS's
+`lock.sh`, `logout`, and an idle expiry found on read -- and the SSH keys the
+vault loaded go with it (below). `lock` wipes the key before it runs `bw lock`,
+since JayOS's `lock.sh` gives it a deadline and `bw` is the slow half. **Run**:
+`bw lock` finds the session gone.
+
+**The key goes to the session's tmpfs or nowhere.** With no
+`XDG_RUNTIME_DIR` -- cron, sudo, a system unit -- the runtime directory's third
+step is on disk, where the key would outlive the machine, so `unlock`,
+`apikey` and `login` refuse with no variable, before `bw` is asked anything;
+logind's directory found by the second step is not enough. `login` asked no
+such question in JayOS's script, and a sign-in run from cron or sudo kept its
+key under `~/.local/state`; it asks now, as the other two do. **Run**:
+locked, `bw` never asked for a key, and no session written anywhere,
+`unlock` with logind's directory beside it too, and `apikey` and `login`
+signed out; and the control, with the variable, unlocked and the key kept.
+
+## Signing in
+
+**Nothing secret goes in an argv**, where `/proc` makes it readable by every
+process on the machine. `login` reads the email, the master password, the
+two-step method and its code on stdin, a line each, and hands `bw login` the
+password as `BW_MASTER` with `--passwordenv BW_MASTER` (`--passwordfile` would
+write it to disk, however briefly). The two-step code alone goes as
+`--code`, which `bw` takes no other way, and which is good for thirty seconds
+and once. **Run**: the argv and the environment a recording `bw` was handed.
+**Read**: that `bw` takes a code only as `--code`, from bitwarden/clients.
+
+**Under `BW_NOINTERACTION`**, so that `bw` never waits on a prompt nobody can
+see: a choice of method, a code or a new device's check each answer at once
+with what was missing, where without it `bw` could sit on its prompt with the
+popup's spinner turning. **Run**: the variable set. **Read**: what `bw` does
+under it, from `login.command.ts` in bitwarden/clients.
+
+**Two-step is a next step, not a failure.** `reason` is `choose` where `bw`
+says no provider was selected -- an account with several methods and none
+named -- and `twofactor` where it asks for a code, which is also the new-device
+check's word; the message is otherwise `bw`'s own last two lines, joined.
+Methods 0, an authenticator app, 1, email, and 3, a YubiKey OTP, are the ones
+the CLI takes a code for without a browser (TwoFactorProviderType); any other
+is refused before `bw` runs, and an email method named with no code has its
+code sent. **Run**: against a recording `bw` that answers in `bw`'s words:
+each reason, `--method 1` with no `--code`, and a method refused before `bw`.
+**Read**: the words, the method numbers, and that `bw` sends an email's code,
+from bitwarden/clients.
+
+**`bw`'s words reach the popup as JSON it can read**: a message's backslashes
+and quotes are escaped and its control characters dropped, since a server's
+"Username or password is incorrect" in quotes once printed JSON the popup's
+`JSON.parse` refused, so that it said nothing at all; and the account's email
+and server come out of `jq` already encoded. **Run**: quotes, a backslash, a
+tab and a bell in `bw`'s words, and a quote and a backslash in the email.
+
+**The personal API key** signs in past two-step login and the new-device
+check -- the way in for a Duo or passkey account, which the CLI has no code
+for -- with the client id and secret as `BW_CLIENTID` and `BW_CLIENTSECRET`;
+`bw status` then says whether it was taken, and the vault is unlocked with the
+master password. **Run**: the calls, the environment, a key refused and a
+password that does not unlock. **Read**: what the key is for, from
+Bitwarden's documentation of the CLI.
+
+**The server** is changed with `bw config server`, which `bw` does only
+signed out ("Logout required before server config update."), the one state the
+popup offers it in; an address that is not `http://` or `https://` is refused
+before `bw` runs. **Run**.
+
+**`unlock` says why it would not.** `bw`'s reason is kept apart from the key,
+in the state directory for as long as it takes to read its first line: "That
+is not the master password for this account." for `bw`'s "Invalid master
+password.", "This computer is signed out of the vault, so sign in again." for
+"You are not logged in.", which moves the popup to its sign-in, and otherwise
+`bw`'s own first line, or that it gave none. **Run**: each, and nothing left
+beside the session. **Read**: `bw`'s words, from `unlock.command.ts`.
+
+## Listing without secrets
+
+**Only what the popup needs to search and label**: an item's id, name,
+username, first address, whether it has a TOTP, its kind, star, folder and
+whether it is archived. Passwords, TOTP seeds and notes are not there: they
+would live in the shell's memory for as long as the popup is open. An SSH
+key's public half and fingerprint are, being meant to be handed out, with
+`loaded`, whether the session's agent holds it, and `allowed`, whether
+`authorized_keys` lets it log in to this machine -- each read by the key's
+type and base64 alone, since a comment is free to differ, and in
+`authorized_keys` wherever the key sits on its line, options in front of it or
+not. `SSHD_AUTHORIZED_KEYS` names another file. **Run**: every field, none of
+the secrets, against a real agent and `authorized_keys` files written here.
+
+**Archived items** are listed beside the rest. `bw list items` leaves them out,
+and `--archived` lists those alone where the account has Premium and the CLI
+the feature; without either it lists the others again, and a `bw` from before
+it refuses the flag. So both are asked, joined by id, and each item's
+`archivedDate` says which it is; a refused second list is no archive, never a
+failed list. The two are joined on stdin, since a vault of a few hundred items
+is past the 128 KiB Linux allows one argument. **Run**: both lists, a refusal,
+the vault's own items answered twice, a list that does not parse, and 1200
+items. **Read**: the archive, from bitwarden/clients#16502.
+
+## Copying, the clipboard and its history
+
+**One `wl-copy`, marked as a password.** `wl-copy --sensitive` offers
+`x-kde-passwordManagerHint`, answering "secret", on the same offer as the
+secret, so that JayOS's `hypr/clipboard-store.sh` keeps it out of clipboard
+history and wl-clip-persist never takes it. A second `wl-copy` to add the mark
+would replace the offer -- `wl-copy` makes a new data source each time -- which
+is how the secret once became six bytes reading "secret". Where `wl-copy` is
+too old for the flag, a plain `wl-copy`: a password manager that copies
+nothing is worse than one that copies without the mark. **Run**: against a
+clipboard made of files, one per type on offer. **Read**: the flag, from
+wl-clipboard 2.3.0 on, and what JayOS's history and wl-clip-persist do with
+the mark.
+
+**The exit status is the answer**: the popup says "password copied" from it
+alone, so a copy the clipboard did not take is 1, with "The clipboard did not
+take it. Is wl-clipboard installed?". **Run**.
+
+**Cleared `BW_CLIPBOARD_SECONDS` later, but only if the clipboard still
+holds the secret**: a clear that fired regardless would wipe whatever was
+copied in the meantime. **Run**: the secret gone a second after a copy with a
+second's clear, and a later copy left alone.
+
+**Scrubbed from `cliphist`, where the mark was not there to keep it out.** A
+copy made with no mark is written to clipboard history in plaintext, so five
+times in the second and a half after it the newest entry is read, and deleted
+only if it is the secret: the scrub once deleted the newest entry three times
+without looking, taking two things copied before the password with it. The
+newest line is read through a redirect rather than `cliphist list | head -n1`,
+which under `pipefail` gave up whenever the history ran past a pipe buffer --
+750 entries, `cliphist`'s default, do -- as `cliphist` died of SIGPIPE. The
+secret is compared in the shell and never handed to a process in its argv; the
+entry's id goes to `cliphist` on stdin. **Run**: the secret taken and nothing else, a
+history with no secret untouched, two scrubs at once, a history past 64 KiB,
+and no secret in any stand-in's argv. **Read**: that Go leaves SIGPIPE at its
+default, so a real `cliphist` dies of it.
+
+**A card's number and code and an identity's email** have no name of `bw
+get`'s, so they are read out of the item, in the pipe alone; a note's text is
+`bw get notes`. **An SSH key's public half and fingerprint** are copied
+plainly -- no mark, and no clear -- since they are meant to be pasted
+somewhere, a slow paste among them. **Run**: each field, and a public half
+still on the clipboard after a clear that would have taken a secret at once.
+
+## SSH keys in the session's agent
+
+**Through the CLI the popup already uses**, not the desktop application's
+agent. The private half goes from `bw get item` through `jq` into `ssh-add -`
+on a pipe, never a variable, an argument or a file; what is kept is the public
+half, `$RUN/bitwarden/ssh/<id>.pub`, so that the lock can name the key to the
+agent when it takes it out, and leave alone a key somebody added by other
+means. An id is a UUID's letters, digits and dashes, and nothing that climbs
+out of that directory. **Run**: against a real `ssh-agent`, with a stand-in
+`ssh-add` that writes down its argv and runs the real one: the key in the
+agent, the private half in no argv, the public half kept, an id with `../`
+refused.
+
+**A lifetime as well as the lock**: `ssh-add -t` the idle lock's seconds, so
+that a key cannot outlive the vault on the one path the lock does not reach,
+an idle expiry found only when the vault is next used; none where the idle
+lock is 0. `lock`, `logout` and an idle expiry found on read each take the
+vault's keys out of the agent, and only those. **Run**.
+
+**The agent the session's terminals use**: `SSH_AUTH_SOCK` where this process
+has it, else the one systemd's user manager holds, since the shell is not
+always started with the environment a terminal gets, else gcr's socket in the
+runtime directory. `agent` finds it the same way, so JayOS's setup wizard
+cannot say there is an agent where *Add to agent* would then say there is
+none. With none, `ssh-add` says to start one with
+`systemctl --user enable --now gcr-ssh-agent.socket`. A key the agent refuses
+is said in `ssh-add`'s own words, which carry none of the key. **Run**: each
+place, against a stand-in `systemctl` and a link to the real agent's socket;
+a key the real `ssh-add` refuses. **Read**: where systemd's user manager and
+gcr keep the agent.
+
+## The archive
+
+**Archiving keeps an item out of search and autofill and in the vault**:
+`bw archive item`, and `bw restore item`, which brings one back from the
+archive as from the trash, each under `BW_NOINTERACTION` with stdin from
+nothing, since a question put to the popup's process would wait for ever.
+It is Premium's, and not an organisation's item: `bw`'s own reason is said
+where it refuses. **Run**: against a recording `bw`, the two commands, under
+`BW_NOINTERACTION`, and `bw`'s reason, or that it gave none. **Read**, in the
+code: stdin from nothing; and from bitwarden/clients#16502, the commands and
+what they need.
+
+## The browser extension's first server
+
+**Bitwarden's extension reads a server once**, from the browser's managed
+storage as it is first installed in a profile, and signs in to bitwarden.com
+unless it is told otherwise there. Firefox, and Zen with it, read an
+extension's managed storage from `~/.mozilla/managed-storage/<id>.json`
+wherever no enterprise policy names the extension. So a self-hosted or EU
+server chosen in the popup is written there, under the extension's id, 0644,
+and the next profile the extension is installed in starts on the same vault.
+`server` does it as it sets the popup's; `extension-server` does it with the
+address given, or `bw status`'s where none is, which is how JayOS's install
+reaches it. `BW_MANAGED_STORAGE` names another directory. **Run**: the file,
+its mode, its id, the same server again unwritten, the EU cloud, and bw's own
+server read with no address. **Read**: `checkOnInstalled` in bitwarden/clients'
+`apps/browser/src/background/runtime.background.ts`, and Firefox's
+`lookupManagedStorage` in `ext-storage.js` and `nsXREDirProvider.cpp`.
+
+**Only where it is needed.** bitwarden.com is the extension's own default, so
+it writes nothing and takes back the file this wrote: a new Firefox that finds
+`~/.mozilla` keeps its profile there rather than in `~/.config/mozilla`, so
+`~/.mozilla` is never made for nothing. The file carries a mark, "Written by
+JayOS: the server of the Bitwarden popup, which the extension reads as it is
+first installed", the one JayOS's script wrote, word for word, so a file an
+earlier install wrote is still this command's to take back; a file of that
+name without it, a person's or an administrator's, is never written over.
+**Run**: each. **Read**: `LegacyHomeExists`, in Firefox's source.
+
+## What has run, and what has only been read
+
+Run here, on Ubuntu 24.04 with bash 5.2.21, jq 1.7, GNU sed 4.9 and grep
+3.11, coreutils 9.4, mawk 1.3.4 as `awk` and OpenSSH 9.6p1:
+
+- `tests/shell/test-cli.sh`, every verb above, against stand-ins for `bw`,
+  `wl-copy`, `wl-paste`, `cliphist` and `systemctl`, a real `ssh-agent` and
+  the real `ssh-add` and `ssh-keygen`, under a PATH made of the machine's own
+  with the real ones of those left out;
+- `tests/shell/test-packaging.sh`, the package installed into a scratch
+  directory and held to `contract/files.txt`, the steps and the recipe's
+  functions, and every verb run with nothing on PATH but the commands of the
+  packages the recipe's depends and optdepends name;
+- `tests/shell/test-release.sh`, the release scripts in scratch repositories
+  with keys made and thrown away;
+- `tests/shell/test-check.sh`, the files `tools/check.sh` reads as scripts
+  and what its ShellCheck step answers, against stand-ins and the real one;
+- `tools/contract.sh`, and ShellCheck 0.11.0 over every script.
+
+Read, not run: a real `bw` and Bitwarden's servers; a Wayland clipboard,
+`cliphist`, JayOS's clipboard history and wl-clip-persist; systemd's user
+manager and gcr's agent; gawk, which Arch's `awk` is, where mawk ran here;
+the browser extension and Firefox reading the managed-storage file; makepkg
+over either recipe, and pacman installing what it makes; and the release
+workflow on GitHub's runners.
