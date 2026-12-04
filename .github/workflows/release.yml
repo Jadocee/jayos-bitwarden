@@ -1,0 +1,83 @@
+# A jayos-bitwarden release's page, for a signed tag pushed with
+# tools/release.sh. The workflow holds no key and makes no tag: it checks the
+# tag it is handed -- signed by a key main's .github/allowed_signers lists, on
+# main, VERSION its version -- runs the package's check at the tag, and
+# publishes the release with its notes. docs/RELEASES.md is the account.
+#
+# Not run here: nothing in this repository has run on GitHub's runners.
+# tools/publish-release.sh, which every step calls, is run by
+# tests/shell/test-release.sh against scratch repositories and keys.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      # Every branch, so origin/main is there to check the tag against; the
+      # same pinned checkout JayOS's workflows use, at actions/checkout's
+      # newest release tag, v7.0.1, by the commit that tag names.
+      - name: Check out the tag, with every branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The tag is signed by a listed key, on main, and VERSION's
+        env:
+          TAG: ${{ github.ref_name }}
+        run: tools/publish-release.sh verify "$TAG"
+
+      # jq, which the command reads bw's JSON with and the suites read the
+      # command's, and openssh's agent, which the suite's SSH cases start:
+      # from Ubuntu's archive, which signs them, rather than through a third
+      # party's action.
+      - name: jq and openssh, which the check runs
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends jq openssh-client
+
+      # ShellCheck, which tools/check.sh holds every script to, with
+      # --extended-analysis=false, an option ShellCheck took from 0.10.0:
+      # Ubuntu 24.04's archive carries 0.9.0, which refuses it, and the check
+      # would end as not run. So ShellCheck's own 0.11.0, from its GitHub
+      # release, held to the sha256 the archive had when this line was
+      # written, downloaded twice and the same both times; a different
+      # archive under that address stops the release here.
+      - name: ShellCheck 0.11.0, which the check runs
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/shellcheck.tar.xz" \
+            https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
+          echo "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198  $RUNNER_TEMP/shellcheck.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/shellcheck-v0.11.0" >> "$GITHUB_PATH"
+
+      - name: The package's check, at the tag
+        run: tools/check.sh
+
+      - name: The notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: tools/publish-release.sh notes "$TAG" >"$RUNNER_TEMP/notes.md"
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: tools/publish-release.sh publish "$TAG" "$RUNNER_TEMP/notes.md"
