@@ -881,6 +881,9 @@ check "bw's own words, quotes and a backslash among them, reach the popup as JSO
     'Username or password is incorrect. "Try" \again' "$(jq -r .message <<< "$OUT" 2>&1)"
 BW_ERR=$'one\ntwo\nthree' BW_RC=1 run $'a@b.c\npw\n\n\n' login
 check "its last two lines, joined with no space left after them" "two three" "$(jq -r .message <<< "$OUT" 2>&1)"
+BW_ERR=$'a tab\there, a bell\a there' BW_RC=1 run $'a@b.c\npw\n\n\n' login
+check "and a control character in them dropped, where it would be JSON that does not parse" \
+    "a tabhere, a bell there" "$(jq -r .message <<< "$OUT" 2>&1)"
 BW_RC=1 run $'a@b.c\npw\n\n\n' login
 check "and none at all is Login failed." "unauthenticated|Login failed." \
     "$(jq -r .state <<< "$OUT")|$(jq -r .message <<< "$OUT")"
@@ -1173,6 +1176,9 @@ else
         "publickey copied|$VPUB|absent" "$OUT|$(cat "$CLIP/text__plain" 2>/dev/null)|$(is_there "$CLIP/.sensitive")"
     run "" copy ssh-1 fingerprint
     check "and the fingerprint the same way" "fingerprint copied|$VFP" "$OUT|$(cat "$CLIP/text__plain" 2>/dev/null)"
+    BW_CLIPBOARD_SECONDS=0 run "" copy ssh-1 publickey
+    sleep 1
+    check "  and neither is cleared, however soon a secret would be" "$VPUB" "$(cat "$CLIP/text__plain" 2>/dev/null)"
     run "" list
     check "the list carries its public half and fingerprint, and not its private one" \
         "$VPUB|$VFP|false|0" \
