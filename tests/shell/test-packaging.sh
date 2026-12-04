@@ -299,12 +299,11 @@ for p in $DEPENDS $OPTIONAL; do
         chmod +x "$TOUR/shims/$c"
     done
 done
-# The stand-ins whose packages the recipe names, alone.
-mkdir -p "$TOUR/named"
-for c in "${STANDINS[@]}"; do
-    [[ " $DEPENDS $OPTIONAL " == *" ${OWNER[$c]} "* ]] && ln -s "$TOUR/standins/$c" "$TOUR/named/$c"
-done
-TOUR_PATH="$TOUR/named:$TOUR/shims"
+# Every stand-in, whether the recipe names its package or not: the command
+# asks for bw, cliphist, ssh-add and systemctl before it runs them, so one
+# whose package the recipe left out would otherwise go unasked, and the
+# package unnoticed.
+TOUR_PATH="$TOUR/standins:$TOUR/shims"
 
 # tour <stdin> <verb> [<arg>...]: the command, run by its own #! as a package
 # runs it, with nothing but those on PATH; what it said kept for the end.
