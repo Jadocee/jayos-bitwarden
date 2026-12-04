@@ -1,0 +1,964 @@
+#!/usr/bin/env bash
+#
+# The Bitwarden vault for the JayOS shell, through the Bitwarden CLI (bw).
+#
+#   jayos-bitwarden status              JSON: installed, state, email, lastSync
+#                                       and server; state "unknown", with a
+#                                       message saying why, when bw's own
+#                                       answer cannot be read
+#   jayos-bitwarden login               email, master password, two-step method
+#                                       and code on stdin, a line each. JSON:
+#                                       state "unlocked", or a message, and a
+#                                       reason where the next step is to choose
+#                                       a two-step method or give its code
+#   jayos-bitwarden apikey              client id, client secret and master
+#                                       password on stdin: signed in past
+#                                       two-step login, and unlocked. JSON as
+#                                       login's
+#   jayos-bitwarden server <url>        the server to sign in to, signed out.
+#                                       JSON: the server now set
+#   jayos-bitwarden logout              forget the account as well as the
+#                                       session. JSON: unauthenticated
+#   jayos-bitwarden unlock              master password on stdin. JSON:
+#                                       unlocked, or why not
+#   jayos-bitwarden lock                forget the session. JSON: locked
+#   jayos-bitwarden list                items as a JSON array -- no secrets; []
+#                                       with no session to list them with
+#   jayos-bitwarden copy <id> <field>   password | username | totp | notes
+#                                       | number | code (a card) | email (an identity)
+#                                       | publickey | fingerprint (an SSH key),
+#                                       onto the clipboard: "<field> copied"
+#   jayos-bitwarden totp <id>           print a code, for display
+#   jayos-bitwarden sync                refresh the vault: "synced"
+#   jayos-bitwarden archive <id>        an item into the vault's archive, out of
+#                                       search and autofill, where the account
+#                                       has Premium: "archived". Below, ARCHIVED
+#                                       ITEMS
+#   jayos-bitwarden unarchive <id>      that item back into the vault:
+#                                       "unarchived"
+#   jayos-bitwarden ssh-add <id>        an SSH key into the session's agent, until
+#                                       the vault locks: "added"
+#   jayos-bitwarden ssh-remove <id>     that key out of the agent again: "removed"
+#   jayos-bitwarden agent               JSON: whether this session has an SSH
+#                                       agent, for the setup wizard
+#   jayos-bitwarden extension-server [<url>]
+#                                       the browser extension's first server
+#                                       made the popup's, or bw's own where no
+#                                       URL is given, said in one line: below,
+#                                       THE BROWSER EXTENSION'S FIRST SERVER
+#   jayos-bitwarden version             this package's version
+#
+# With no verb it answers status. The verbs that answer in JSON exit 0 whatever
+# they say, since what happened is in the answer, which the shell parses
+# whatever the status. The others exit 0 having done what they say, and
+# otherwise non-zero with a line saying why: on stderr, or on stdout for
+# extension-server, whose one line is its answer either way. An unknown verb
+# is the usage on stderr, and 1.
+#
+# MOVED FROM JayOS, with everything of the vault's but its popup, its pages and
+# the browser's own passwords. These verbs were JayOS's
+# config/common/scripts/hypr/bitwarden.sh, which keeps browser-passwords -- a
+# marked block in each browser profile's user.js, written through JayOS's
+# browser-lib.sh as one of its settings says -- and hands every other verb
+# here, as `/usr/bin/jayos-bitwarden <verb> <args>`. The reasoning moved with
+# the code (docs/BITWARDEN.md).
+#
+# THE SETTINGS COME FROM THE ENVIRONMENT ALONE: BW_IDLE_LOCK, the seconds a
+# session lasts unused, 900 where it is not given; and BW_CLIPBOARD_SECONDS,
+# the seconds a copied secret stays on the clipboard, 30 where it is not given.
+# A value that is not a whole number of seconds, ^[0-9]+$, is the default, and
+# one with a leading zero is read in base 10, where bash's arithmetic would
+# have taken it for octal and refused an 8 or a 9. JayOS's bitwarden.sh reads
+# the two from the shell's settings and exports them before it hands a verb
+# on, so nothing here reads settings.json: that file's shape is the shell's to
+# change, and a second reader of it would be a second place to change it.
+#
+# THE RUNTIME DIRECTORY is found in the three steps of JayOS's paths.sh, in its
+# order and on its conditions, since the session file has to be where the
+# shell's doctor looks for it: $XDG_RUNTIME_DIR; else logind's /run/user/$EUID,
+# where it is a real directory and this user's, which QS_LOGIND_RUNTIME stands
+# in for so that a suite can reach the second step on a machine with no such
+# directory; else ~/.local/state/quickshell-runtime, made 0700. Never /tmp,
+# which is world-writable and shared: another account could make the directory
+# first, and a key read back from under it would be that account's to choose.
+# The state is <runtime>/quickshell/bitwarden, and the session its file
+# `session`, 0600, where JayOS's doctor checks the path and the mode, and where
+# JayOS's bitwarden.sh wipes a session left behind when this package is not
+# installed to wipe it.
+#
+# The session key decrypts the whole vault, so it lives in $XDG_RUNTIME_DIR --
+# tmpfs, mode 0700, per-user, gone at logout -- in a 0600 file with an explicit
+# expiry, rather than in the environment where every child process inherits it.
+
+set -uo pipefail
+
+VERSION_TEXT=1.0.0
+
+# seconds_or <value> <default>: the value where it is a whole number of
+# seconds, read in base 10, else the default.
+seconds_or() {
+    if [[ "$1" =~ ^[0-9]+$ ]]; then
+        printf '%s' "$((10#$1))"
+    else
+        printf '%s' "$2"
+    fi
+}
+
+# How long a session survives without use. The CLI itself never expires one,
+# so without this an unlock lasts until logout.
+IDLE_LOCK_SECONDS="$(seconds_or "${BW_IDLE_LOCK:-}" 900)"
+
+# How long a copied secret stays on the clipboard.
+CLEAR_SECONDS="$(seconds_or "${BW_CLIPBOARD_SECONDS:-}" 30)"
+
+# THE RUNTIME DIRECTORY, above. Recomputed on every run, never inherited: a
+# caller that sets XDG_RUNTIME_DIR gets its own directory, not one a parent
+# worked out.
+RUNTIME_ON_DISK=0
+if [[ -n "${XDG_RUNTIME_DIR:-}" ]]; then
+    RUNTIME="$XDG_RUNTIME_DIR"
+elif logind_dir="${QS_LOGIND_RUNTIME:-/run/user/$EUID}" \
+        && [[ -d "$logind_dir" && ! -L "$logind_dir" && -O "$logind_dir" ]]; then
+    RUNTIME="$logind_dir"
+else
+    RUNTIME="$HOME/.local/state/quickshell-runtime"
+    RUNTIME_ON_DISK=1
+fi
+unset logind_dir
+
+STATE_DIR="$RUNTIME/quickshell/bitwarden"
+SESSION_FILE="$STATE_DIR/session"
+
+# version answers without making anything. Every other verb keeps its state
+# under the runtime directory, made here as JayOS's paths.sh and bitwarden.sh
+# made it: the third step's directory with the caller's umask above it, and
+# everything this command makes from then on private to its user.
+if [[ "${1:-}" != version ]]; then
+    if (( RUNTIME_ON_DISK )); then
+        # The mode is for the last directory alone: ~/.local/state above it
+        # keeps its own.
+        # shellcheck disable=SC2174
+        mkdir -p -m 700 "$RUNTIME" 2>/dev/null || true
+        chmod 700 "$RUNTIME" 2>/dev/null || true
+    fi
+    umask 077
+    mkdir -p "$STATE_DIR"
+    chmod 700 "$STATE_DIR" 2>/dev/null || true
+fi
+
+installed() { command -v bw >/dev/null 2>&1; }
+
+# A string's JSON body: its backslashes and quotes escaped and its control
+# characters dropped. bw's own error lines reach the message, and one with a
+# quote in it -- a server's "Username or password is incorrect" in quotes, an
+# email address -- printed JSON the popup's JSON.parse refused, so it said
+# nothing at all.
+json_text() {
+    local t="${1//\\/\\\\}"
+    t="${t//\"/\\\"}"
+    printf '%s' "$t" | tr -d '\000-\037'
+}
+
+die_json() {
+    # A fourth field, `reason`, so the panel can distinguish a wrong password
+    # from a request for a two-step code -- one means try again, the other
+    # means ask for something new.
+    if [[ -n "${4:-}" ]]; then
+        printf '{"installed":%s,"state":"%s","message":"%s","reason":"%s"}\n' \
+            "${2:-true}" "$1" "$(json_text "${3:-}")" "$4"
+    else
+        printf '{"installed":%s,"state":"%s","message":"%s"}\n' "${2:-true}" "$1" "$(json_text "${3:-}")"
+    fi
+    exit 0
+}
+
+# ── session ──────────────────────────────────────────────────────────────────
+
+read_session() {
+    [[ -s "$SESSION_FILE" ]] || return 1
+
+    local expires key
+    { read -r expires; read -r key; } < "$SESSION_FILE" || return 1
+    [[ -n "$key" ]] || return 1
+
+    # Expiry is checked on read rather than by a timer: a timer dies with the
+    # shell and would leave the session valid indefinitely after a crash.
+    if [[ -n "$expires" ]] && (( $(date +%s) > expires )); then
+        forget_session
+        return 1
+    fi
+
+    printf '%s' "$key"
+}
+
+touch_session() {
+    local key="$1"
+    local expires=$(( $(date +%s) + IDLE_LOCK_SECONDS ))
+    local tmp
+    tmp=$(mktemp "$STATE_DIR/session.XXXXXX")
+    chmod 600 "$tmp"
+    printf '%s\n%s\n' "$expires" "$key" > "$tmp"
+    mv -f "$tmp" "$SESSION_FILE"
+}
+
+forget_session() {
+    # Overwritten before unlinking: unlink alone leaves the key recoverable
+    # until the page is reused, and this costs nothing on tmpfs.
+    [[ -f "$SESSION_FILE" ]] && head -c 512 /dev/zero > "$SESSION_FILE" 2>/dev/null
+    rm -f "$SESSION_FILE"
+    # The SSH keys the vault put in the agent go with it:
+    # a loaded key leaves when the vault locks. This is the one
+    # place every lock reaches -- `lock`, the screen's lock through JayOS's
+    # lock.sh, `logout`, and an idle expiry found on read -- so none of them
+    # can lock the vault and leave its keys signing.
+    forget_ssh_keys
+}
+
+# ── SSH keys ─────────────────────────────────────────────────────────────────
+#
+# A vault's SSH key items (type 5, an `sshKey` of privateKey, publicKey and
+# keyFingerprint, as bitwarden/clients' SshKeyExport has them, read)
+# go into the session's own agent, by a deliberate choice:
+# through the bw CLI the popup already uses, not the desktop app's
+# agent. The private half goes from `bw get item` through jq into
+# `ssh-add -` on a pipe: never a variable, an argument or a file. What is
+# kept is the PUBLIC half, one file per item in this 0700 runtime directory,
+# so the lock can name each key to the agent when it removes it, and can
+# leave alone a key somebody added there by other means.
+SSH_DIR="$STATE_DIR/ssh"
+
+# Two reasons several verbs give, said once. "locked" alone was the whole of
+# the first, which the popup drew as "Locked" with nothing to do about it.
+LOCKED_WHY="The vault has locked, so unlock it to go on."
+NOCLIP_WHY="The clipboard did not take it. Is wl-clipboard installed?"
+
+# The agent the session's terminals use: SSH_AUTH_SOCK where this process has
+# it, else the one systemd's user manager holds -- the shell is not always
+# started with the environment a terminal gets -- else gcr's own socket,
+# which JayOS enables. Empty where there is none.
+agent_socket() {
+    local sock="${SSH_AUTH_SOCK:-}"
+    if [[ -z "$sock" || ! -S "$sock" ]] && command -v systemctl >/dev/null 2>&1; then
+        sock=$(systemctl --user show-environment 2>/dev/null | sed -n 's/^SSH_AUTH_SOCK=//p' | head -1)
+    fi
+    if [[ -z "$sock" || ! -S "$sock" ]]; then
+        sock="${XDG_RUNTIME_DIR:-}/gcr/ssh"
+    fi
+    [[ -S "$sock" ]] && printf '%s' "$sock"
+}
+
+# An item id as bw writes them, so it can name a file: a UUID's letters,
+# digits and dashes, and nothing that climbs out of SSH_DIR.
+ssh_id_ok() { [[ "$1" =~ ^[A-Za-z0-9-]+$ ]]; }
+
+forget_ssh_keys() {
+    [[ -d "$SSH_DIR" ]] || return 0
+    local sock f
+    sock=$(agent_socket)
+    for f in "$SSH_DIR"/*.pub; do
+        [[ -f "$f" ]] || continue
+        # The agent may have dropped it already, at the lifetime it was given;
+        # removing what is not there is not a failure worth keeping the file.
+        [[ -n "$sock" ]] && command -v ssh-add >/dev/null 2>&1 \
+            && SSH_AUTH_SOCK="$sock" ssh-add -q -d "$f" >/dev/null 2>&1
+        rm -f "$f"
+    done
+}
+
+# Every call refreshes the expiry, so an active session does not lock under you.
+with_session() {
+    local key
+    key=$(read_session) || return 1
+    touch_session "$key"
+    BW_SESSION="$key" "$@"
+}
+
+# ── clipboard ────────────────────────────────────────────────────────────────
+
+scrub_cliphist() {
+    local secret="$1"
+    command -v cliphist >/dev/null 2>&1 || return 0
+    [[ -n "$secret" ]] || return 0
+
+    # JayOS feeds every copy to cliphist, and its hypr/clipboard-store.sh
+    # drops only one a password manager marks as a secret. copy_secret marks
+    # its copy with wl-copy --sensitive, so where wl-copy has the flag there
+    # is nothing here to find, and the loop below gives up having deleted
+    # nothing. A wl-copy too old for the flag copies with no mark, and then a
+    # copied password is written to clipboard history in plaintext and stays
+    # there, searchable, for as long as the history keeps it. Most
+    # password-manager integrations miss this entirely.
+    #
+    # THE NEWEST ENTRY, AND ONLY IF IT IS THE SECRET.
+    #
+    # This used to delete `cliphist list | head -n1` three times over without
+    # looking at what it was deleting. The watcher needs a moment to record the
+    # copy, so the first pass often deleted something else entirely -- and even
+    # when it caught the password on the first try, the other two passes ate
+    # the two entries you had copied before it. A password manager that
+    # quietly removes two things from your clipboard history every time you
+    # use it is a worse problem than the one it was there to solve.
+    #
+    # The secret is passed as a shell argument and compared in the shell. It
+    # never appears in any child process's argv, so `ps` never sees it: the id
+    # is what goes to cliphist, on stdin, exactly as `cliphist list | cliphist
+    # decode` is meant to be used.
+    (
+        for _ in 1 2 3 4 5; do
+            sleep 0.3
+            # `cliphist list | head -n1` is the SIGPIPE-under-pipefail trap
+            # JayOS's hw.sh spells its way around in get_webcam. head exits
+            # after the first line, the kernel kills cliphist part-way through
+            # writing the rest, and `pipefail` hands the substitution 141 -- so
+            # `|| break` abandoned the scrub before it had deleted anything.
+            #
+            # get_webcam's note says the producer's output is far under a pipe
+            # buffer so it would not fire there. Here it fires: cliphist keeps
+            # 750 entries by default, which is past a 64 KiB pipe buffer on any
+            # history worth having, so the scrub gave up on exactly the
+            # machines with the most clipboard history to leave a password
+            # sitting in. It failed silently and the popup still said "password
+            # copied".
+            #
+            # A redirect from a process substitution reads the one line this
+            # wants with no pipeline status to misread. `IFS=` keeps the line
+            # byte for byte, since the id and the entry are what cliphist is
+            # about to be handed back.
+            local line=""
+            IFS= read -r line < <(cliphist list 2>/dev/null) || true
+            [[ -n "$line" ]] || continue
+            if [[ "$(printf '%s\n' "$line" | cliphist decode 2>/dev/null)" == "$secret" ]]; then
+                printf '%s\n' "$line" | cliphist delete >/dev/null 2>&1
+                break
+            fi
+        done
+    ) >/dev/null 2>&1 &
+}
+
+copy_secret() {
+    local value="$1"
+    [[ -n "$value" ]] || return 1
+
+    # ONE wl-copy, not two.
+    #
+    # This used to put the secret on the clipboard and then, on the very next
+    # line, run
+    #
+    #     printf 'secret' | wl-copy --type x-kde-passwordManagerHint
+    #
+    # to mark it as a password for clipboard managers that honour that hint.
+    # wl-copy does not ADD a type to the offer already there: it creates a new
+    # data source and makes that the selection, cancelling the previous one.
+    # So the clipboard ended up holding six bytes reading "secret", under a
+    # MIME type no application asks for, and the password was gone before the
+    # popup had finished drawing "password copied" -- which it says on the exit
+    # status, and the exit status was 0.
+    #
+    # The thirty-second clear could not fire either. It compares wl-paste's
+    # output against the secret before clearing, and wl-paste was answering
+    # "secret", so the branch never ran. Two safety features and the feature
+    # itself, all defeated by one line in the wrong order.
+    #
+    # --sensitive is the flag that does what the hint was reaching for, on the
+    # wl-clipboard builds that have it, 2.3.0 on: it offers
+    # x-kde-passwordManagerHint, answering "secret", on the SAME offer as the
+    # content rather than in place of it, so JayOS's hypr/clipboard-store.sh
+    # keeps it out of the history and wl-clip-persist never takes it. Guarded
+    # with a plain wl-copy, because older builds reject the flag and a
+    # password manager that copies nothing is worse than one that copies
+    # without the mark -- the same pattern JayOS's ScreenshotOverlay.qml uses.
+    printf '%s' "$value" | wl-copy --sensitive 2>/dev/null \
+        || printf '%s' "$value" | wl-copy 2>/dev/null \
+        || return 1
+
+    scrub_cliphist "$value"
+
+    # Cleared later, but only if the clipboard still holds what was put there:
+    # clearing unconditionally would wipe whatever was copied in the meantime.
+    (
+        sleep "$CLEAR_SECONDS"
+        current=$(wl-paste --no-newline 2>/dev/null || true)
+        [[ "$current" == "$value" ]] && wl-copy --clear 2>/dev/null
+    ) >/dev/null 2>&1 &
+
+    return 0
+}
+
+# ── the browser extension ────────────────────────────────────────────────────
+#
+# THE BROWSER EXTENSION'S FIRST SERVER
+#
+# Bitwarden's extension, which JayOS's Zen and Firefox policies install (its
+# config/zen/policies.json), signs in to bitwarden.com unless it is told
+# otherwise, and it is told only once: it reads a server from the browser's
+# managed storage as it is first installed in a profile, and never again
+# (apps/browser/src/background/runtime.background.ts, checkOnInstalled, at
+# bitwarden/clients' main, read). Firefox, and Zen with it, read
+# an extension's managed storage from ~/.mozilla/managed-storage/<id>.json
+# wherever no enterprise policy names the extension (ext-storage.js,
+# lookupManagedStorage; nsXREDirProvider.cpp keeps ~/.mozilla for every build,
+# read at mozilla-firefox's main). So the popup's server, where it
+# is a self-hosted or EU vault, is written there as the person, and the next
+# profile the extension is installed in starts on the same vault as the popup.
+# An extension already installed keeps the server it has.
+#
+# Only where it is needed: a new Firefox that finds ~/.mozilla keeps its
+# profile there rather than in ~/.config/mozilla (LegacyHomeExists), so
+# bitwarden.com, the extension's own default, writes nothing and takes back
+# the file this wrote. A file of the same name that is not this one, a
+# person's or an administrator's, is never written over.
+#
+# The mark is the one JayOS wrote before this moved here, word for word, so a
+# file an earlier install wrote is still this command's to take back.
+EXT_ID='{446900e4-71c2-419f-a6a7-df9c091e268b}'
+EXT_MANIFEST="${BW_MANAGED_STORAGE:-$HOME/.mozilla/managed-storage}/$EXT_ID.json"
+EXT_MARK="Written by JayOS: the server of the Bitwarden popup, which the extension reads as it is first installed"
+
+# extension_server <url>: one line of what was done, status 1 where nothing
+# could be.
+extension_server() {
+    local url="${1%/}" mine=0 want tmp
+    if [[ -f "$EXT_MANIFEST" ]] \
+        && [[ "$(jq -r '.description // ""' "$EXT_MANIFEST" 2>/dev/null)" == "$EXT_MARK" ]]; then
+        mine=1
+    fi
+    case "$url" in
+        ""|https://bitwarden.com|https://vault.bitwarden.com)
+            if (( mine )); then
+                rm -f "$EXT_MANIFEST" || { echo "could not remove $EXT_MANIFEST"; return 1; }
+            fi
+            echo "the extension's own default is bitwarden.com, so it needs no server from here"
+            return 0
+            ;;
+    esac
+    [[ "$url" =~ ^https?://[^[:space:]\"\\]+$ ]] || { echo "not a server address: $url"; return 1; }
+    if [[ -e "$EXT_MANIFEST" ]] && (( ! mine )); then
+        echo "$EXT_MANIFEST is not this package's, so it is left as it is"
+        return 1
+    fi
+    want=$(jq -n --arg id "$EXT_ID" --arg d "$EXT_MARK" --arg u "$url" \
+        '{name: $id, description: $d, type: "storage", data: {environment: {base: $u}}}') \
+        || { echo "jq could not write the server"; return 1; }
+    if [[ -f "$EXT_MANIFEST" && "$(cat "$EXT_MANIFEST")" == "$want" ]]; then
+        echo "the extension already starts on $url wherever it is first installed"
+        return 0
+    fi
+    mkdir -p "${EXT_MANIFEST%/*}" 2>/dev/null \
+        && tmp=$(mktemp "${EXT_MANIFEST%/*}/.bitwarden.XXXXXX" 2>/dev/null) \
+        || { echo "could not write in ${EXT_MANIFEST%/*}"; return 1; }
+    if printf '%s\n' "$want" > "$tmp" && chmod 644 "$tmp" && mv -f "$tmp" "$EXT_MANIFEST"; then
+        echo "the extension starts on $url wherever it is first installed"
+        return 0
+    fi
+    rm -f "$tmp"
+    echo "could not write $EXT_MANIFEST"
+    return 1
+}
+
+# ── commands ─────────────────────────────────────────────────────────────────
+
+case "${1:-status}" in
+    status)
+        installed || die_json "missing" false "The Bitwarden CLI (bw) is not installed."
+
+        # NO ANSWER IS "unknown", WITH WHY -- not a guess at one.
+        #
+        # This read `jq -r '.status // "unauthenticated"' || echo
+        # unauthenticated`, and the fallback was the wrong word on every path
+        # that reached it. jq given no input prints nothing and exits 0, so a
+        # `bw status` that printed nothing came out as state "" -- which the
+        # settings page read as "not signed in", and which, beside a session
+        # file, the check below turned into "unlocked". Text that is not JSON
+        # did reach the fallback, and was "unauthenticated": a crashed or
+        # half-installed bw told the person to sign in again. Not knowing is
+        # its own word, so every reader can say it could not ask, and
+        # `message` says why for the popup's header and the page's detail.
+        #
+        # Exactly one JSON object with a non-empty string `status`, the rule
+        # JayOS's paths.sh holds its settings.json to: two documents run
+        # together would otherwise answer twice. A string this does not know
+        # goes through as bw said it -- the page and the doctor quote it.
+        command -v jq >/dev/null 2>&1 \
+            || die_json "unknown" true "Could not read the vault state: jq is not installed."
+        raw=$(bw status 2>/dev/null)
+        [[ -n "${raw//[[:space:]]/}" ]] \
+            || die_json "unknown" true "Could not read the vault state: bw status printed nothing."
+        doc=$(jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else empty end' \
+                  <<< "$raw" 2>/dev/null) || doc=""
+        [[ -n "$doc" ]] \
+            || die_json "unknown" true "Could not read the vault state: bw status printed something that is not one JSON object."
+        cli_state=$(jq -r '.status | strings' <<< "$doc" 2>/dev/null)
+        [[ -n "$cli_state" ]] \
+            || die_json "unknown" true "Could not read the vault state: bw status named no state."
+        last=$(jq -r '.lastSync // ""' <<< "$doc" 2>/dev/null || echo "")
+
+        # The email comes out ALREADY JSON-ENCODED, quotes and all.
+        #
+        # It was extracted with `jq -r` and then interpolated into the printf
+        # below between two literal quote characters, so an account address
+        # containing a quote or a backslash produced JSON that would not parse
+        # -- and every caller of this verb reads it with JSON.parse. RFC 5321
+        # permits both in a quoted local part. Rare, and the failure is the
+        # whole vault panel reporting an error it cannot explain.
+        #
+        # `-c` rather than `-r`: jq emits `"a@b.c"` with the escaping already
+        # correct, and the printf below drops the surrounding quotes it used to
+        # add. The fallback is an encoded empty string for the same reason.
+        email=$(jq -c '.userEmail // ""' <<< "$doc" 2>/dev/null || echo '""')
+        [[ -n "$email" ]] || email='""'
+
+        # `bw status` reports "locked" even when we hold a valid session,
+        # because it does not see our stored key. Ours is authoritative.
+        if [[ "$cli_state" != "unauthenticated" ]] && read_session >/dev/null; then
+            cli_state="unlocked"
+        fi
+
+        # The server signed in to, or to sign in to, JSON-encoded as the email
+        # is: the popup's sign-in shows it chosen, so a self-hosted one is not
+        # signed in to the cloud by a person who forgot it was set.
+        server=$(jq -c '.serverUrl // ""' <<< "$doc" 2>/dev/null || echo '""')
+        [[ -n "$server" && "$server" != null ]] || server='""'
+
+        printf '{"installed":true,"state":"%s","email":%s,"lastSync":"%s","server":%s}\n' \
+            "$cli_state" "$email" "$last" "$server"
+        ;;
+
+    login)
+        installed || die_json "missing" false "The Bitwarden CLI (bw) is not installed."
+
+        # email, password, the two-step method and its code, a line each on
+        # stdin, the last two empty where there are none.
+        #
+        # The same reasoning as unlock: none of these may appear in argv, where
+        # /proc makes them readable by every process on the machine. The code
+        # alone goes to bw as --code, which bw takes no other way: a two-step
+        # code is good for thirty seconds and once.
+        IFS= read -r email
+        IFS= read -r -s master
+        IFS= read -r method || method=""
+        IFS= read -r code || code=""
+
+        [[ -n "$email"  ]] || die_json "unauthenticated" true "No email was given."
+        [[ -n "$master" ]] || die_json "unauthenticated" true "No password was given."
+        # TwoFactorProviderType's: 0 an authenticator app, 1 email, 3 a
+        # YubiKey OTP -- the three the CLI takes a code for without a browser.
+        [[ -z "$method" || "$method" =~ ^[013]$ ]] || die_json "unauthenticated" true "There is no such two-step method."
+
+        args=(login "$email" --passwordenv BW_MASTER --raw)
+        [[ -n "$method" ]] && args+=(--method "$method")
+        [[ -n "$code" ]] && args+=(--code "$code")
+
+        # BW_NOINTERACTION, so that bw never waits on a prompt nobody can see:
+        # a choice of method, a code or a new device's check each answer at
+        # once with what was missing (login.command.ts, bitwarden/clients),
+        # where without it bw could sit on its prompt with the popup's spinner
+        # turning. An email method named without a code has its code sent.
+        err_file=$(mktemp)
+        key=$(BW_NOINTERACTION=true BW_MASTER="$master" bw "${args[@]}" 2>"$err_file")
+        unset master
+        # Its last two lines as one, without the space the join leaves after
+        # them, which the popup drew and a test of its words had to strip.
+        err=$(tr -d '\r' < "$err_file" | tail -n2 | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+        rm -f "$err_file"
+
+        if [[ -z "$key" ]]; then
+            # Two-step is not a failure, it is a next step, and the panel has
+            # to tell them apart to know what to ask for: a method to choose
+            # where the account has several and none was named, and a code
+            # where one is needed. "Code is required." is also the new-device
+            # check's word, which the popup's API key gets past.
+            if grep -qi "no provider selected" <<< "$err"; then
+                die_json "unauthenticated" true "Choose a two-step method." "choose"
+            fi
+            if grep -qi "code is required\|two-step\|two factor\|2fa" <<< "$err"; then
+                die_json "unauthenticated" true "A two-step login code is needed." "twofactor"
+            fi
+            die_json "unauthenticated" true "${err:-Login failed.}"
+        fi
+
+        touch_session "$key"
+        unset key
+        printf '{"installed":true,"state":"unlocked"}\n'
+        ;;
+
+    apikey)
+        installed || die_json "missing" false "The Bitwarden CLI (bw) is not installed."
+        [[ -n "${XDG_RUNTIME_DIR:-}" ]] \
+            || die_json "unauthenticated" true "There is no session runtime directory to keep the key in."
+
+        # The personal API key: client id and secret, then the master password,
+        # a line each. bw signs in with it past two-step login and the
+        # new-device check -- the way in for a Duo or passkey account, which
+        # the CLI has no code for -- and then the vault still wants the
+        # password to unlock. Each through bw's own environment variables,
+        # never argv.
+        IFS= read -r client_id
+        IFS= read -r -s client_secret
+        IFS= read -r -s master
+        [[ -n "$client_id" && -n "$client_secret" ]] || die_json "unauthenticated" true "The client ID and secret are both needed."
+        [[ -n "$master" ]] || die_json "unauthenticated" true "No password was given."
+
+        err=$(BW_NOINTERACTION=true BW_CLIENTID="$client_id" BW_CLIENTSECRET="$client_secret" \
+                bw login --apikey 2>&1 >/dev/null | tr -d '\r' | tail -n2 | tr '\n' ' ' | sed 's/[[:space:]]*$//')
+        unset client_secret
+        bw_state=$(bw status 2>/dev/null | jq -r '.status // ""' 2>/dev/null)
+        if [[ "$bw_state" == "unauthenticated" || -z "$bw_state" ]]; then
+            unset master
+            die_json "unauthenticated" true "${err:-The API key was not accepted.}"
+        fi
+
+        key=$(BW_NOINTERACTION=true BW_MASTER="$master" bw unlock --passwordenv BW_MASTER --raw 2>/dev/null)
+        unset master
+        [[ -n "$key" ]] || die_json "locked" true "Signed in, but the master password did not unlock the vault."
+        touch_session "$key"
+        unset key
+        printf '{"installed":true,"state":"unlocked"}\n'
+        ;;
+
+    server)
+        installed || die_json "missing" false "The Bitwarden CLI (bw) is not installed."
+        # bw changes server only signed out ("Logout required before server
+        # config update."), which is the one state the popup offers it in.
+        url="${2:-}"
+        [[ "$url" =~ ^https?://[^[:space:]]+$ ]] || die_json "unauthenticated" true "That is not a server address."
+        out=$(BW_NOINTERACTION=true bw config server "$url" 2>&1)
+        rc=$?
+        (( rc == 0 )) || die_json "unauthenticated" true "${out:-The bw command would not change the server.}"
+        # The extension's first server follows, and its answer is no part of
+        # this one: the popup's server is set either way.
+        extension_server "$url" >/dev/null 2>&1
+        printf '{"installed":true,"state":"unauthenticated","server":"%s"}\n' "$(json_text "$url")"
+        ;;
+
+    logout)
+        installed || die_json "missing" false "The Bitwarden CLI (bw) is not installed."
+        bw logout >/dev/null 2>&1 || true
+        # forget_session, as lock has it: the key overwritten, and the SSH keys
+        # this vault loaded taken out of the agent with it.
+        forget_session
+        printf '{"installed":true,"state":"unauthenticated"}\n'
+        ;;
+
+    unlock)
+        installed || die_json "missing" false "The Bitwarden CLI (bw) is not installed."
+
+        # The key goes to the session's tmpfs or nowhere. With no runtime
+        # directory -- cron, sudo, a system unit -- the runtime directory's
+        # last step is on disk, where the key would outlive the machine, so a
+        # run with none leaves the vault locked rather than write it there.
+        [[ -n "${XDG_RUNTIME_DIR:-}" ]] \
+            || die_json "locked" true "There is no session runtime directory to keep the key in."
+
+        # Read from stdin, never argv: a master password on a command line is
+        # visible in /proc to every process on the machine.
+        IFS= read -r -s master
+        [[ -n "$master" ]] || die_json "locked" true "No password was given."
+
+        # --passwordenv rather than --passwordfile: the latter would write the
+        # master password to disk, however briefly.
+        #
+        # bw's own reason, kept apart from the key, which is stdout: in the
+        # session's 0700 runtime directory, a line long, and gone at once. It
+        # was thrown away, and every failure said "wrong password, or the vault
+        # is not logged in" -- a guess between two causes the popup could not
+        # tell apart, where `status` had already said the vault was signed in.
+        # bw writes "Invalid master password." for the first and "You are not
+        # logged in." for the second (unlock.command.ts in bitwarden/clients,
+        # read).
+        errf=$(mktemp "$STATE_DIR/unlock.XXXXXX" 2>/dev/null) || errf=""
+        key=$(BW_MASTER="$master" bw unlock --passwordenv BW_MASTER --raw 2>"${errf:-/dev/null}")
+        unset master
+        why=""
+        if [[ -n "$errf" ]]; then
+            why=$(head -c 400 "$errf" | tr -d '\r' | sed -n '/[^[:space:]]/{p;q;}')
+            rm -f "$errf"
+        fi
+
+        if [[ -z "$key" ]]; then
+            case "$why" in
+                *"nvalid master password"*)
+                    die_json "locked" true "That is not the master password for this account." ;;
+                *"not logged in"*)
+                    die_json "unauthenticated" true "This computer is signed out of the vault, so sign in again." ;;
+                "")
+                    die_json "locked" true "The bw command did not unlock the vault and gave no reason. Try again, or run bw unlock in a terminal to see why." ;;
+                *)
+                    die_json "locked" true "The bw command did not unlock the vault: $why" ;;
+            esac
+        fi
+
+        touch_session "$key"
+        unset key
+        printf '{"installed":true,"state":"unlocked"}\n'
+        ;;
+
+    lock)
+        # The key first, then bw: JayOS's lock.sh gives this a deadline, and a
+        # bw that is slow to lock must not keep the key on disk while it works.
+        forget_session
+        installed && bw lock >/dev/null 2>&1
+        printf '{"installed":true,"state":"locked"}\n'
+        ;;
+
+    list)
+        installed || { echo '[]'; exit 0; }
+        read_session >/dev/null || { echo '[]'; exit 0; }
+
+        # Only the fields the popup needs to search and label. Passwords and
+        # TOTP seeds are deliberately not included: they would then exist in
+        # the shell's memory for as long as the popup is open.
+        #
+        # An SSH key's PUBLIC half and fingerprint are: they are meant to be
+        # handed out, the git signing action needs the public half, and
+        # `loaded` -- whether the session's agent holds it -- is read by
+        # comparing them. Its private half is not, for a password's reason.
+        # The agent's keys are compared by type and base64 alone, as ssh-add -L
+        # prints them, since a comment is free to differ.
+        agent_keys='[]'
+        sock=$(agent_socket)
+        if [[ -n "$sock" ]] && command -v ssh-add >/dev/null 2>&1; then
+            agent_keys=$(SSH_AUTH_SOCK="$sock" ssh-add -L 2>/dev/null \
+                | awk 'NF >= 2 { print $1 " " $2 }' | jq -R . | jq -sc . 2>/dev/null) || agent_keys='[]'
+            [[ -n "$agent_keys" ]] || agent_keys='[]'
+        fi
+        # And whether each may log in to this machine: its type and base64 in
+        # authorized_keys, which JayOS's sshd.sh key bitwarden writes from the
+        # popup row's Allow login (JayOS's docs/features/BITWARDEN.md, *SSH
+        # keys*). Read for every key on the line, so one with options in front
+        # still counts.
+        allowed_keys=$(grep -vE '^[[:space:]]*(#|$)' "${SSHD_AUTHORIZED_KEYS:-$HOME/.ssh/authorized_keys}" 2>/dev/null \
+            | awk '{ for (i = 1; i < NF; i++) if ($i ~ /^(ssh-|ecdsa-sha2-|sk-)/) { print $i " " $(i + 1); break } }' \
+            | jq -R . | jq -sc . 2>/dev/null) || allowed_keys='[]'
+        [[ -n "$allowed_keys" ]] || allowed_keys='[]'
+        # ARCHIVED ITEMS. `bw list items` leaves archived items out since bw
+        # put them in their own place (bitwarden/clients#16502, read), and
+        # `--archived` lists those alone, where the account has Premium and the
+        # CLI the feature; without either it lists the others again, and a bw
+        # from before it refuses the flag. Both, side by side, and an item's
+        # archivedDate says which it is: the popup keeps archived ones under
+        # Archived alone. A refused second list is no archive, never a failed
+        # list. Joined on stdin, not as arguments: a vault of a few hundred
+        # items is past the 128 KiB Linux allows one argument.
+        active=$(with_session bw list items 2>/dev/null) || active=""
+        jq -e 'type == "array"' >/dev/null 2>&1 <<<"$active" || { echo '[]'; exit 0; }
+        archived=$(with_session bw list items --archived 2>/dev/null) || archived='[]'
+        jq -e 'type == "array"' >/dev/null 2>&1 <<<"$archived" || archived='[]'
+        printf '%s\n%s\n' "$active" "$archived" | jq -cs 'add | unique_by(.id)' 2>/dev/null \
+            | jq -c --argjson agent "$agent_keys" --argjson allowed "$allowed_keys" '
+            [ .[] | {
+                id: .id,
+                name: (.name // ""),
+                username: (.login.username // ""),
+                uri: ((.login.uris // []) | if length > 0 then .[0].uri else "" end),
+                totp: ((.login.totp // "") | length > 0),
+                type: .type,
+                favorite: (.favorite // false),
+                archived: ((.archivedDate // null) != null),
+                folderId: (.folderId // ""),
+                publicKey: (.sshKey.publicKey // ""),
+                fingerprint: (.sshKey.keyFingerprint // ""),
+                loaded: ((.sshKey.publicKey // "") as $k
+                    | ($k | split(" ") | .[0:2] | join(" ")) as $tb
+                    | $k != "" and ($agent | index($tb)) != null),
+                allowed: ((.sshKey.publicKey // "") as $k
+                    | ($k | split(" ") | .[0:2] | join(" ")) as $tb
+                    | $k != "" and ($allowed | index($tb)) != null)
+            } ]' 2>/dev/null || echo '[]'
+        ;;
+
+    copy)
+        installed || exit 1
+        id="${2:-}"; field="${3:-password}"
+        [[ -n "$id" ]] || { echo "usage: $(basename "$0") copy <id> <field>" >&2; exit 1; }
+        read_session >/dev/null || { echo "$LOCKED_WHY" >&2; exit 1; }
+
+        # A login's three through bw get's own names, and a note's text; a
+        # card's number and code and an identity's email have no name of
+        # bw get's, so they are read out of the item, in the pipe alone.
+        case "$field" in
+            password|username|totp|notes)
+                path="" ;;
+            number|code) path=".card.$field" ;;
+            email) path=".identity.email" ;;
+            publickey) path=".sshKey.publicKey" ;;
+            fingerprint) path=".sshKey.keyFingerprint" ;;
+            *) echo "The field must be password, username, totp, notes, number, code, email, publickey or fingerprint." >&2; exit 1 ;;
+        esac
+
+        # Captured into a variable rather than piped through a file, and never
+        # echoed. The subshell keeps it out of the parent's environment.
+        if [[ -z "$path" ]]; then
+            value=$(with_session bw get "$field" "$id" 2>/dev/null)
+        else
+            value=$(with_session bw get item "$id" 2>/dev/null | jq -r "$path // empty" 2>/dev/null)
+        fi
+        if [[ -z "$value" ]]; then
+            echo "That item has no $field saved." >&2
+            exit 1
+        fi
+
+        # An SSH key's public half and fingerprint are meant to be pasted
+        # somewhere -- GitHub, a server's authorized_keys -- and are no secret,
+        # so they are copied plainly: kept in clipboard history, and not
+        # cleared from the clipboard thirty seconds on, before a slow paste.
+        if [[ "$field" == publickey || "$field" == fingerprint ]]; then
+            if ! printf '%s' "$value" | wl-copy 2>/dev/null; then
+                unset value
+                echo "$NOCLIP_WHY" >&2
+                exit 1
+            fi
+            unset value
+            printf '%s copied\n' "$field"
+            exit 0
+        fi
+
+        # The status is checked. It was not: copy_secret's return value was
+        # discarded and "password copied" printed regardless, so the popup --
+        # which decides its message from this exit code alone -- said the
+        # password was on the clipboard on a machine with no wl-copy at all.
+        if ! copy_secret "$value"; then
+            unset value
+            echo "$NOCLIP_WHY" >&2
+            exit 1
+        fi
+        unset value
+        printf '%s copied\n' "$field"
+        ;;
+
+    totp)
+        installed || exit 1
+        read_session >/dev/null || { echo "$LOCKED_WHY" >&2; exit 1; }
+        with_session bw get totp "${2:-}" 2>/dev/null
+        ;;
+
+    sync)
+        installed || exit 1
+        read_session >/dev/null || { echo "$LOCKED_WHY" >&2; exit 1; }
+        # bw's reason where it fails: this printed nothing and the popup said
+        # "Vault synced" whatever the exit status.
+        if out=$(with_session bw sync 2>&1); then
+            echo synced
+        else
+            why=$(printf '%s\n' "$out" | tr -d '\r' | sed -n '/[^[:space:]]/{p;q;}')
+            echo "The server did not answer the sync${why:+: $why}" >&2
+            exit 1
+        fi
+        ;;
+
+    # ARCHIVED ITEMS: Bitwarden's archive keeps an item
+    # out of search and autofill and in the vault (bw archive item, and bw
+    # restore item, which brings one back from the archive as from the trash:
+    # bitwarden/clients#16502, read). Premium's, and not an organisation's
+    # item: bw's own reason is said where it refuses, as sync's is.
+    archive|unarchive)
+        installed || exit 1
+        id="${2:-}"
+        ssh_id_ok "$id" || { echo "usage: $(basename "$0") $1 <id>" >&2; exit 1; }
+        read_session >/dev/null || { echo "$LOCKED_WHY" >&2; exit 1; }
+        if [[ "$1" == archive ]]; then verb=(archive item "$id"); done_word=archived
+        else verb=(restore item "$id"); done_word=unarchived; fi
+        # BW_NOINTERACTION, which bw reads in place of asking (the pull
+        # request's own prompts say so), with stdin from nothing: a question
+        # put to a popup's process would wait for ever.
+        if out=$(with_session env BW_NOINTERACTION=true bw "${verb[@]}" 2>&1 </dev/null); then
+            echo "$done_word"
+        else
+            why=$(printf '%s\n' "$out" | tr -d '\r' | sed -n '/[^[:space:]]/{p;q;}')
+            echo "${why:-bw did not say why}" >&2
+            exit 1
+        fi
+        ;;
+
+    ssh-add)
+        installed || exit 1
+        id="${2:-}"
+        ssh_id_ok "$id" || { echo "usage: $(basename "$0") ssh-add <id>" >&2; exit 1; }
+        read_session >/dev/null || { echo "$LOCKED_WHY" >&2; exit 1; }
+        command -v ssh-add >/dev/null 2>&1 || { echo "ssh-add is not installed, and it comes with openssh (pacman -S openssh)." >&2; exit 1; }
+        sock=$(agent_socket)
+        [[ -n "$sock" ]] || { echo "No SSH agent is running in this session, so start one with: systemctl --user enable --now gcr-ssh-agent.socket." >&2; exit 1; }
+
+        # The public half first, on its own: it names the key to the agent
+        # when the lock removes it, and says whether the item is an SSH key.
+        pub=$(with_session bw get item "$id" 2>/dev/null | jq -r '.sshKey.publicKey // empty' 2>/dev/null)
+        [[ -n "$pub" ]] || { echo "That item is not an SSH key." >&2; exit 1; }
+
+        # A lifetime as well as the lock, so a key cannot outlive the vault on
+        # the one path the lock does not reach: an idle expiry is found only
+        # when the vault is next used. The vault's idle time from now is never
+        # later than its own lock, since this use refreshed it.
+        life=()
+        [[ "$IDLE_LOCK_SECONDS" =~ ^[1-9][0-9]*$ ]] && life=(-t "$IDLE_LOCK_SECONDS")
+
+        # The private half, from bw to the agent on a pipe and nowhere else.
+        # ssh-add reads a key named "-" from its stdin. pipefail makes a bw or
+        # jq that failed the pipeline's failure, as well as ssh-add's.
+        # ssh-add's own reason where the agent refuses -- a key it cannot
+        # parse, a constraint it does not support. Its stderr carries none of
+        # the key, which reaches it on stdin. Worded to follow the popup's
+        # "Couldn't add the key to the SSH agent.", which it would repeat.
+        if ! agent_why=$(with_session bw get item "$id" 2>/dev/null \
+                | jq -j '.sshKey.privateKey // empty' 2>/dev/null \
+                | SSH_AUTH_SOCK="$sock" ssh-add -q "${life[@]}" - 2>&1 >/dev/null); then
+            unset pub
+            agent_why=$(printf '%s\n' "$agent_why" | tr -d '\r' | sed -n '/[^[:space:]]/{p;q;}')
+            echo "The key would not load${agent_why:+: $agent_why}" >&2
+            exit 1
+        fi
+
+        mkdir -p "$SSH_DIR"
+        chmod 700 "$SSH_DIR" 2>/dev/null || true
+        printf '%s\n' "$pub" > "$SSH_DIR/$id.pub"
+        unset pub
+        echo "added"
+        ;;
+
+    ssh-remove)
+        id="${2:-}"
+        ssh_id_ok "$id" || { echo "usage: $(basename "$0") ssh-remove <id>" >&2; exit 1; }
+        f="$SSH_DIR/$id.pub"
+        [[ -f "$f" ]] || { echo "The vault did not add that key." >&2; exit 1; }
+        sock=$(agent_socket)
+        if [[ -n "$sock" ]] && command -v ssh-add >/dev/null 2>&1; then
+            SSH_AUTH_SOCK="$sock" ssh-add -q -d "$f" >/dev/null 2>&1
+        fi
+        rm -f "$f"
+        echo "removed"
+        ;;
+
+    agent)
+        # JayOS's setup wizard's SSH step (its setup/IntegrationSetup.qml):
+        # found the way ssh-add finds it, so the wizard cannot say there is an
+        # agent where Add to agent would then say there is none. Needs no vault.
+        if [[ -n "$(agent_socket)" ]]; then
+            echo '{"agent":true}'
+        else
+            echo '{"agent":false}'
+        fi
+        ;;
+
+    extension-server)
+        # The URL given, or bw's own, which `bw status` reads without a
+        # session: JayOS's install.d/50-integration.sh runs this with none.
+        if [[ $# -ge 2 ]]; then
+            url="$2"
+        else
+            installed || { echo "bw is not installed, so there is no server to give the extension"; exit 0; }
+            url=$(BW_NOINTERACTION=true bw status 2>/dev/null | jq -r '.serverUrl // ""' 2>/dev/null) \
+                || { echo "bw did not say which server it uses"; exit 1; }
+        fi
+        extension_server "$url"
+        ;;
+
+    version)
+        # VERSION's, written out: tests/shell/test-packaging.sh holds this to
+        # VERSION and to the recipe's pkgver, so the command a release
+        # installs says which release it is.
+        printf '%s\n' "$VERSION_TEXT"
+        ;;
+
+    *)
+        echo "usage: $(basename "$0") status|login|apikey|server|logout|unlock|lock|list|copy|totp|sync|archive|unarchive|ssh-add|ssh-remove|agent|extension-server|version" >&2
+        exit 1
+        ;;
+esac
