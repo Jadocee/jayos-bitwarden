@@ -25,11 +25,16 @@ defaults:
     shell: bash
 
 jobs:
-  release:
+  # The check, under a token that can only read. tools/check.sh runs every
+  # suite and each script they start, and a job holding the write token would
+  # hand it to all of them; a hosted runner's passwordless sudo can read a
+  # job's token out of the runner's memory. So the job that writes runs
+  # nothing of the tag's but publish-release.sh, after this one has passed.
+  check:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
-      contents: write
+      contents: read
     steps:
       # Every branch, so origin/main is there to check the tag against; the
       # same pinned checkout JayOS's workflows use, at actions/checkout's
@@ -55,20 +60,39 @@ jobs:
       # ShellCheck, which tools/check.sh holds every script to, with
       # --extended-analysis=false, an option ShellCheck took from 0.10.0:
       # Ubuntu 24.04's archive carries 0.9.0, which refuses it, and the check
-      # would end as not run. So ShellCheck's own 0.11.0, from its GitHub
-      # release, held to the sha256 the archive had when this line was
-      # written, downloaded twice and the same both times; a different
-      # archive under that address stops the release here.
-      - name: ShellCheck 0.11.0, which the check runs
+      # would end as not run. So ShellCheck's own newest release, 0.12.0, from
+      # its GitHub release, held to the sha256 its archive has there; a
+      # different archive under that address stops the release here.
+      - name: ShellCheck 0.12.0, which the check runs
         run: |
           curl -fsSL -o "$RUNNER_TEMP/shellcheck.tar.xz" \
-            https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.xz
-          echo "8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198  $RUNNER_TEMP/shellcheck.tar.xz" | sha256sum -c -
+            https://github.com/koalaman/shellcheck/releases/download/v0.12.0/shellcheck-v0.12.0.linux.x86_64.tar.xz
+          echo "28827970d4166f58329182a0593f506ea54b40e34f18414ff43392baff9dc754  $RUNNER_TEMP/shellcheck.tar.xz" | sha256sum -c -
           tar -xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP"
-          echo "$RUNNER_TEMP/shellcheck-v0.11.0" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/shellcheck-v0.12.0" >> "$GITHUB_PATH"
 
       - name: The package's check, at the tag
         run: tools/check.sh
+
+  # The release's page, once the check has passed: the tag verified again,
+  # since this job checks it out afresh, then the notes and the publish.
+  publish:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Check out the tag, with every branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: The tag is still signed by a listed key, on main, and VERSION's
+        env:
+          TAG: ${{ github.ref_name }}
+        run: tools/publish-release.sh verify "$TAG"
 
       - name: The notes
         env:
