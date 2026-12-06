@@ -86,7 +86,7 @@ echo "steps.sh package, against contract/files.txt"
 # this checkout's.
 TREE="$WORK/tree"
 mkdir -p "$TREE/src"
-cp -r "$ROOT/packaging" "$ROOT/contract" "$TREE/"
+cp -R "$ROOT/packaging" "$ROOT/contract" "$TREE/"
 cp "$ROOT/LICENSE" "$ROOT/VERSION" "$TREE/"
 cp -p "$CLI" "$TREE/src/"
 
@@ -189,7 +189,7 @@ check "prepare, build, check and package call fetch, build, check and package <p
     "fetch|build|check|package $WORK/pkgdir" "$(paste -sd'|' "$WORK/steps.calls")"
 check "every verb it calls is one contract/steps.txt lists" "" \
     "$(cut -d' ' -f1 "$WORK/steps.calls" | while IFS= read -r v; do
-        grep -vE '^#' "$ROOT/contract/steps.txt" | cut -d' ' -f1 | grep -qxF "$v" || echo "$v"; done)"
+        grep -vE '^#' "$ROOT/contract/steps.txt" | cut -d' ' -f1 | grep -xF "$v" >/dev/null || echo "$v"; done)"
 check "arch: any, for a bash script" "any" "$(recipe_array arch | paste -sd' ' -)"
 check "makedepends: git, for JayOS's recipe's source line" "git" "$(recipe_array makedepends | paste -sd' ' -)"
 check "checkdepends: openssh, whose agent the check's SSH cases start" "openssh" \
