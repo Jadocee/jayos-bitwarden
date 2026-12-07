@@ -169,6 +169,8 @@ generate() { # generate <dir>
       printf '%s\n' "# \$TMPDIR, or /tmp. BW_MANAGED_STORAGE and SSHD_AUTHORIZED_KEYS stand in for the directory of"
       printf '%s\n' "# the first and the path of the second. BW_IDLE_LOCK and BW_CLIPBOARD_SECONDS are the shell's"
       printf '%s\n' "# settings, in seconds: 900 and 30 where none is given or a value is not a whole number."
+      printf '%s\n' "# BW_LOCK_ON is the third, when the vault locks by itself: idle, screen or restart, and idle"
+      printf '%s\n' "# where it is none of them."
       printf '%s\n' "$reads"; } > "$dir/runtime.txt"
     { header "The verbs of packaging/steps.sh, which JayOS's recipe calls, with their arguments." \
           "packaging/steps.sh's dispatch"

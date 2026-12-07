@@ -21,7 +21,10 @@
 #                                       session. JSON: unauthenticated
 #   jayos-bitwarden unlock              master password on stdin. JSON:
 #                                       unlocked, or why not
-#   jayos-bitwarden lock                forget the session. JSON: locked
+#   jayos-bitwarden lock [--screen]     forget the session and the SSH keys it
+#                                       loaded. JSON: locked. --screen is the
+#                                       screen locking: under BW_LOCK_ON=restart
+#                                       it keeps both, and says which state
 #   jayos-bitwarden list                items as a JSON array -- no secrets; []
 #                                       with no session to list them with
 #   jayos-bitwarden copy <id> <field>   password | username | totp | notes
@@ -63,10 +66,16 @@
 # here, as `/usr/bin/jayos-bitwarden <verb> <args>`. The reasoning moved with
 # the code (docs/BITWARDEN.md).
 #
-# THE SETTINGS COME FROM THE ENVIRONMENT ALONE: BW_IDLE_LOCK, the seconds a
-# session lasts unused, 900 where it is not given; and BW_CLIPBOARD_SECONDS,
-# the seconds a copied secret stays on the clipboard, 30 where it is not given.
-# A value that is not a whole number of seconds, ^[0-9]+$, is the default, and
+# THE SETTINGS COME FROM THE ENVIRONMENT ALONE: BW_LOCK_ON, when the vault
+# locks by itself -- `idle`, after BW_IDLE_LOCK seconds unused and when the
+# screen locks; `screen`, only when the screen locks; `restart`, only when the
+# session's runtime directory goes, at a restart or the last sign-out --
+# `idle` where it is not one of the three; BW_IDLE_LOCK, the seconds a session
+# lasts unused under `idle`, 900 where it is not given; and
+# BW_CLIPBOARD_SECONDS, the seconds a copied secret stays on the clipboard, 30
+# where it is not given. The vault's own Lock and a sign-out lock it under
+# every one of the three. A seconds value that is not a whole number of
+# seconds, ^[0-9]+$, is the default, and
 # one with a leading zero is read in base 10, where bash's arithmetic would
 # have taken it for octal and refused an 8 or a 9. JayOS's bitwarden.sh reads
 # the two from the shell's settings and exports them before it hands a verb
@@ -107,6 +116,14 @@ seconds_or() {
 # How long a session survives without use. The CLI itself never expires one,
 # so without this an unlock lasts until logout.
 IDLE_LOCK_SECONDS="$(seconds_or "${BW_IDLE_LOCK:-}" 900)"
+
+# When the vault locks by itself, above. Any word but the three is `idle`, the
+# one that locks soonest, so a mistyped setting never keeps a vault open
+# longer than it was asked to.
+case "${BW_LOCK_ON:-}" in
+    screen|restart) LOCK_ON="$BW_LOCK_ON" ;;
+    *) LOCK_ON=idle ;;
+esac
 
 # How long a copied secret stays on the clipboard.
 CLEAR_SECONDS="$(seconds_or "${BW_CLIPBOARD_SECONDS:-}" 30)"
@@ -183,8 +200,19 @@ read_session() {
 
     # Expiry is checked on read rather than by a timer: a timer dies with the
     # shell and would leave the session valid indefinitely after a crash.
-    if [[ -n "$expires" ]] && (( $(date +%s) > expires )); then
-        forget_session
+    # Under `screen` and `restart` there is no idle lock, so an expiry is not
+    # read at all; it is still written (touch_session), so a session moved
+    # back to `idle` locks by the time it has actually gone unused.
+    #
+    # An idle expiry wipes the key and leaves the SSH keys the vault loaded in
+    # the agent. Signing with one -- ssh, a git push, a signed commit -- goes to
+    # the agent and never reaches the vault, so a person working through the
+    # agent for the whole idle time read as idle, and lost the key mid-work.
+    # The keys leave at a lock somebody or the screen makes instead
+    # (forget_session), which the screen's own idle lock reaches when nobody is
+    # there.
+    if [[ "$LOCK_ON" == idle && -n "$expires" ]] && (( $(date +%s) > expires )); then
+        wipe_session
         return 1
     fi
 
@@ -201,16 +229,20 @@ touch_session() {
     mv -f "$tmp" "$SESSION_FILE"
 }
 
-forget_session() {
-    # Overwritten before unlinking: unlink alone leaves the key recoverable
-    # until the page is reused, and this costs nothing on tmpfs.
+# The session key alone, overwritten before unlinking: unlink alone leaves the
+# key recoverable until the page is reused, and this costs nothing on tmpfs.
+wipe_session() {
     [[ -f "$SESSION_FILE" ]] && head -c 512 /dev/zero > "$SESSION_FILE" 2>/dev/null
     rm -f "$SESSION_FILE"
-    # The SSH keys the vault put in the agent go with it:
-    # a loaded key leaves when the vault locks. This is the one
-    # place every lock reaches -- `lock`, the screen's lock through JayOS's
-    # lock.sh, `logout`, and an idle expiry found on read -- so none of them
-    # can lock the vault and leave its keys signing.
+}
+
+# A lock somebody or the screen made: the key, and the SSH keys the vault put
+# in the agent with it. This is the one place every such lock reaches --
+# `lock`, the screen's lock through JayOS's lock.sh, and `logout` -- so none of
+# them can lock the vault and leave its keys signing. An idle expiry is not
+# one of them (read_session).
+forget_session() {
+    wipe_session
     forget_ssh_keys
 }
 
@@ -257,8 +289,8 @@ forget_ssh_keys() {
     sock=$(agent_socket)
     for f in "$SSH_DIR"/*.pub; do
         [[ -f "$f" ]] || continue
-        # The agent may have dropped it already, at the lifetime it was given;
-        # removing what is not there is not a failure worth keeping the file.
+        # The agent may have dropped it already, or been restarted; removing
+        # what is not there is not a failure worth keeping the file.
         [[ -n "$sock" ]] && command -v ssh-add >/dev/null 2>&1 \
             && SSH_AUTH_SOCK="$sock" ssh-add -q -d "$f" >/dev/null 2>&1
         rm -f "$f"
@@ -700,6 +732,18 @@ case "${1:-status}" in
         ;;
 
     lock)
+        # `lock --screen` is the screen locking, JayOS's lock.sh; plain `lock`
+        # is somebody locking the vault, its popup's Lock. Under `restart` the
+        # screen's lock leaves the vault and its keys as they are, and says
+        # which state that is; somebody's own Lock locks under every setting.
+        if [[ "${2:-}" == --screen && "$LOCK_ON" == restart ]]; then
+            if read_session >/dev/null; then
+                printf '{"installed":true,"state":"unlocked"}\n'
+            else
+                printf '{"installed":true,"state":"locked"}\n'
+            fi
+            exit 0
+        fi
         # The key first, then bw: JayOS's lock.sh gives this a deadline, and a
         # bw that is slow to lock must not keep the key on disk while it works.
         forget_session
@@ -890,12 +934,13 @@ case "${1:-status}" in
         pub=$(with_session bw get item "$id" 2>/dev/null | jq -r '.sshKey.publicKey // empty' 2>/dev/null)
         [[ -n "$pub" ]] || { echo "That item is not an SSH key." >&2; exit 1; }
 
-        # A lifetime as well as the lock, so a key cannot outlive the vault on
-        # the one path the lock does not reach: an idle expiry is found only
-        # when the vault is next used. The vault's idle time from now is never
-        # later than its own lock, since this use refreshed it.
-        life=()
-        [[ "$IDLE_LOCK_SECONDS" =~ ^[1-9][0-9]*$ ]] && life=(-t "$IDLE_LOCK_SECONDS")
+        # NO LIFETIME (ssh-add -t). It was the idle lock's seconds, counted
+        # from this load, and nothing could extend it: using the vault later
+        # kept the vault open and the key still left at that time, and using
+        # the key through the agent is no use of the vault at all. So a key
+        # left mid-work, ahead of the lock the popup said it lasted until. It
+        # leaves at a lock somebody or the screen makes (forget_session), or
+        # with the agent, at the session's end.
 
         # The private half, from bw to the agent on a pipe and nowhere else.
         # ssh-add reads a key named "-" from its stdin. pipefail makes a bw or
@@ -906,7 +951,7 @@ case "${1:-status}" in
         # "Couldn't add the key to the SSH agent.", which it would repeat.
         if ! agent_why=$(with_session bw get item "$id" 2>/dev/null \
                 | jq -j '.sshKey.privateKey // empty' 2>/dev/null \
-                | SSH_AUTH_SOCK="$sock" ssh-add -q "${life[@]}" - 2>&1 >/dev/null); then
+                | SSH_AUTH_SOCK="$sock" ssh-add -q - 2>&1 >/dev/null); then
             unset pub
             agent_why=$(printf '%s\n' "$agent_why" | tr -d '\r' | sed -n '/[^[:space:]]/{p;q;}')
             echo "The key would not load${agent_why:+: $agent_why}" >&2

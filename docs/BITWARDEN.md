@@ -2,8 +2,8 @@
 
 `jayos-bitwarden` is the one command between the JayOS shell and a Bitwarden
 vault. The shell never runs `bw` itself: its `bitwarden.sh` hands every verb
-but `browser-passwords` to `/usr/bin/jayos-bitwarden`, with `BW_IDLE_LOCK` and
-`BW_CLIPBOARD_SECONDS` exported from the shell's settings, and its vault popup,
+but `browser-passwords` to `/usr/bin/jayos-bitwarden`, with `BW_IDLE_LOCK`,
+`BW_CLIPBOARD_SECONDS` and `BW_LOCK_ON` exported from the shell's settings, and its vault popup,
 its control room's Bitwarden page, its setup wizard, its lock screen, its
 install and its doctor read what this prints. `browser-passwords` stays in
 JayOS, since it writes a block into each browser profile's `user.js` through
@@ -31,7 +31,7 @@ command against stand-ins for those, and against a real `ssh-agent`.
 | `server <url>` | the address | `{installed, state, server}` |
 | `logout` | | `{installed, state}` |
 | `unlock` | master password on stdin | `{installed, state}`, or with `message` |
-| `lock` | | `{"installed":true,"state":"locked"}` |
+| `lock [--screen]` | | `{"installed":true,"state":"locked"}`; with `--screen` under `BW_LOCK_ON=restart`, the state as it is |
 | `list` | | an array of `{id, name, username, uri, totp, type, favorite, archived, folderId, publicKey, fingerprint, loaded, allowed}` |
 | `copy <id> <field>` | | `<field> copied` |
 | `totp <id>` | | the code |
@@ -74,6 +74,24 @@ timed clear asks `sleep` for, for no value, numbers, a leading zero, and
 `soon`, `-5`, `1.5`, ` 120`, `9e3` and an empty value; and both with a
 `settings.json` beside them that says otherwise, which is not read.
 
+**When the vault locks by itself, `BW_LOCK_ON`**: `idle`, after
+`BW_IDLE_LOCK` seconds unused and when the screen locks, as it always did;
+`screen`, when the screen locks and never for idle time; `restart`, at
+neither, so the session lasts until its runtime directory goes, at a restart
+or the last sign-out. Any other value is `idle`, the one that locks soonest,
+so a mistyped setting never keeps a vault open longer than asked. The
+vault's own Lock and a sign-out lock it under every one. `lock --screen` is
+the screen's lock, JayOS's `lock.sh`, and changes nothing under `restart`;
+plain `lock` is the popup's. An unlock and every use still write the idle
+time's expiry under all three, and it is read under `idle` alone, so a
+session moved back to `idle` locks once it has gone unused that long.
+**Run**: a session past its idle time unlocked under `screen` and `restart`
+and locked under `idle`, no value and four others; a use under `screen`
+writing the idle expiry; `lock --screen` locking under `idle` and `screen`
+and keeping the session and skipping `bw lock` under `restart`, and saying
+locked with no session; and plain `lock` locking under `restart` and
+`screen`.
+
 ## The runtime directory
 
 **Found in the three steps of JayOS's `paths.sh`**, in its order and on its
@@ -109,9 +127,10 @@ rename. JayOS's doctor checks the path and the mode, and its
 **The idle lock is checked when the session is read, not by a timer**: a timer
 dies with the shell, and would leave the session valid for good after a
 crash. Every use refreshes the expiry, so an active session does not lock
-under the person using it, and a session found past it is forgotten there and
-then. **Run**: an expiry an unlock writes, one a sync refreshes, and one past
-its time answered locked, the session gone.
+under the person using it, and a session found past it is wiped there and
+then. Its SSH keys stay in the agent (below). **Run**: an expiry an unlock
+writes, one a sync refreshes, and one past its time answered locked, the
+session gone.
 
 **`bw status` says locked even when this command holds a live session**,
 since bw does not see the stored key, so `status` answers `unlocked` where it
@@ -120,9 +139,9 @@ holds one and bw is signed in. **Run**.
 **Forgotten, the key is overwritten before it is unlinked**: unlinked alone it
 stays recoverable until the page is reused, and the overwrite costs nothing on
 tmpfs. **Read**, in the code: a test sees only that the file is gone. Every
-lock reaches the same place -- `lock`, the screen's lock through JayOS's
-`lock.sh`, `logout`, and an idle expiry found on read -- and the SSH keys the
-vault loaded go with it (below). `lock` wipes the key before it runs `bw lock`,
+lock somebody or the screen makes reaches the same place -- `lock`, the
+screen's lock through JayOS's `lock.sh`, and `logout` -- and the SSH keys the
+vault loaded go with it (below); an idle expiry wipes the key alone. `lock` wipes the key before it runs `bw lock`,
 since JayOS's `lock.sh` gives it a deadline and `bw` is the slow half. **Run**:
 `bw lock` finds the session gone.
 
@@ -275,11 +294,21 @@ out of that directory. **Run**: against a real `ssh-agent`, with a stand-in
 agent, the private half in no argv, the public half kept, an id with `../`
 refused.
 
-**A lifetime as well as the lock**: `ssh-add -t` the idle lock's seconds, so
-that a key cannot outlive the vault on the one path the lock does not reach,
-an idle expiry found only when the vault is next used; none where the idle
-lock is 0. `lock`, `logout` and an idle expiry found on read each take the
-vault's keys out of the agent, and only those. **Run**.
+**No lifetime, and no idle expiry, for a key in the agent.** It was loaded
+with `ssh-add -t` the idle lock's seconds, counted from the load, which
+nothing could extend: using the vault later kept the vault open while the key
+still left at that time, and signing with the key -- `ssh`, a `git push`, a
+signed commit -- goes to the agent and never reaches the vault, so a person
+working through the agent read as idle and lost the key mid-work, ahead of the
+lock JayOS's popup said it lasted until. Now `lock`, the screen's lock and
+`logout` take the vault's keys out of the agent, and only those, and an idle
+expiry leaves them signing: the screen's own idle lock is what reaches them
+when nobody is there, and under `BW_LOCK_ON=restart` only the vault's Lock or
+a sign-out does, or the agent's end with the session. **Run**: no lifetime
+under three idle locks and the three settings, against a real `ssh-agent`; a
+key still in the agent after an idle expiry, and out of it at the lock after;
+the screen's lock leaving it under `restart` and taking it out under
+`screen`.
 
 **The agent the session's terminals use**: `SSH_AUTH_SOCK` where this process
 has it, else the one systemd's user manager holds, since the shell is not
