@@ -66,7 +66,7 @@ REAL_SSH_KEYGEN=$(command -v ssh-keygen 2>/dev/null || true)
 # read is not the cases': a desktop's SSH_AUTH_SOCK names the person's agent.
 KNOBS=(BW_STATUS BW_ERR BW_KEY BW_RC BW_ITEM BW_NOTES BW_VALUE BW_LIST BW_LIST_FILE BW_ARCHIVED
        BW_ARCHIVED_REFUSED BW_LOCK_SEES WL_SENSITIVE_SUPPORTED SYSTEMD_SOCK SSH_AUTH_SOCK
-       BW_IDLE_LOCK BW_CLIPBOARD_SECONDS BW_MANAGED_STORAGE SSHD_AUTHORIZED_KEYS QS_RUNTIME)
+       BW_IDLE_LOCK BW_CLIPBOARD_SECONDS BW_LOCK_ON BW_MANAGED_STORAGE SSHD_AUTHORIZED_KEYS QS_RUNTIME)
 unset "${KNOBS[@]}" SSH_AGENT_PID
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/jayos-bitwarden-cli.XXXXXX")" || exit 2
@@ -994,6 +994,55 @@ run "" logout
 check "logout: bw logout, the session gone, and signed out said" \
     'logout|absent|{"installed":true,"state":"unauthenticated"}' "$(argv_of)|$(is_there "$SESSION")|$OUT"
 
+# ── when the vault locks by itself ───────────────────────────────────────────
+#
+# BW_LOCK_ON: idle, the default, locks after BW_IDLE_LOCK unused and at the
+# screen's lock; screen, at the screen's lock alone; restart, at neither, so
+# the session lasts until the runtime directory goes. `lock --screen` is the
+# screen's lock, JayOS's lock.sh; plain `lock` is the popup's, and locks under
+# every one.
+step "when the vault locks by itself"
+# state_of [VAR=value...]: what status says beside a session past its idle time.
+state_of() {
+    session_for -5
+    BW_STATUS='{"status":"locked","userEmail":"a@b.c"}' run "" status
+    printf '%s|%s' "$(jq -r .state <<< "$OUT")" "$(is_there "$SESSION")"
+}
+check "BW_LOCK_ON not given: an idle expiry locks it" "locked|absent" "$(state_of)"
+check "BW_LOCK_ON=idle: the same" "locked|absent" "$(BW_LOCK_ON=idle state_of)"
+check "BW_LOCK_ON=screen: no idle lock, so still unlocked, the session kept" "unlocked|present" \
+    "$(BW_LOCK_ON=screen state_of)"
+check "BW_LOCK_ON=restart: the same" "unlocked|present" "$(BW_LOCK_ON=restart state_of)"
+for v in Screen soon '' ' restart'; do
+    check "BW_LOCK_ON='$v': none of the three, so idle" "locked|absent" "$(BW_LOCK_ON="$v" state_of)"
+done
+before=$(date +%s)
+session_for -5
+BW_LOCK_ON=screen run "" list
+after=$(date +%s)
+check "  and a use still writes the idle time, so a move back to idle locks once it is unused" "yes" \
+    "$(expiry_is 900 "$SESSION" "$before" "$after")"
+
+# lock_by <how> [VAR=value...]: lock or lock --screen beside a live session:
+# the answer's state, whether the session is there, and whether bw lock ran.
+lock_by() {
+    session_for 3600
+    : > "$BW_LOG"
+    if [[ "$1" == screen ]]; then run "" lock --screen; else run "" lock; fi
+    printf '%s|%s|%s' "$(jq -r .state <<< "$OUT")" "$(is_there "$SESSION")" \
+        "$(grep -c '^argv: lock' "$BW_LOG")"
+}
+check "the screen's lock under idle: locked, the session wiped, bw locked" "locked|absent|1" "$(lock_by screen)"
+check "  under screen: the same" "locked|absent|1" "$(BW_LOCK_ON=screen lock_by screen)"
+check "  under restart: left unlocked, the session kept, bw not asked" "unlocked|present|0" \
+    "$(BW_LOCK_ON=restart lock_by screen)"
+rm -f "$SESSION"
+BW_LOCK_ON=restart run "" lock --screen
+check "  and with no session there, it says locked and makes nothing" '{"installed":true,"state":"locked"}|absent' \
+    "$OUT|$(is_there "$SESSION")"
+check "the popup's own Lock under restart: locked all the same" "locked|absent|1" "$(BW_LOCK_ON=restart lock_by popup)"
+check "  and under screen" "locked|absent|1" "$(BW_LOCK_ON=screen lock_by popup)"
+
 # ── the browser extension's first server ─────────────────────────────────────
 #
 # Its first server written where Firefox and Zen read an extension's managed
@@ -1203,7 +1252,7 @@ else
     : > "$SSHADD_LOG"
     run "" ssh-add ssh-1
     check "into the agent: added, and the agent holds it" "added|vault@example.org" "$OUT|$(in_agent)"
-    check "with the vault's idle time as its lifetime, read from stdin" "ssh-add -q -t 900 -" \
+    check "with no lifetime, which the vault's later use could not extend, read from stdin" "ssh-add -q -" \
         "$(grep '^ssh-add -q' "$SSHADD_LOG")"
     check "and the private half in no argv, bw's or ssh-add's" "0" \
         "$(cat "$BW_LOG" "$SSHADD_LOG" "$ARGV_LOG" | grep -c 'PRIVATE KEY')"
@@ -1228,17 +1277,17 @@ else
     run "" ssh-remove '../escape'
     check "  and an id that is not one is refused" "1|usage: $(basename "$CLI") ssh-remove <id>" "$ST|$ERRS"
 
-    # The lifetime is the idle lock's: BW_IDLE_LOCK's where it is given, and
-    # none where it is 0, which ssh-add would refuse as a lifetime.
-    for pair in "120:-t 120 " "0:" "soon:-t 900 "; do
-        # An idle lock of 0 leaves a session that has expired by the next
-        # second, so each turn starts from a live one.
-        session_for 3600
-        : > "$SSHADD_LOG"
-        BW_IDLE_LOCK="${pair%%:*}" run "" ssh-add ssh-1
-        check "BW_IDLE_LOCK=${pair%%:*}: the key's lifetime $([[ -n "${pair#*:}" ]] && echo "is ${pair#*:}" || echo "is none")" \
-            "added|ssh-add -q ${pair#*:}-" "$OUT|$(grep '^ssh-add -q' "$SSHADD_LOG")"
-        run "" ssh-remove ssh-1
+    # No lifetime under any idle lock or setting: the key's time in the agent
+    # is the locks', not a clock's.
+    for v in 120 0 soon; do
+        for on in idle screen restart; do
+            session_for 3600
+            : > "$SSHADD_LOG"
+            BW_IDLE_LOCK="$v" BW_LOCK_ON="$on" run "" ssh-add ssh-1
+            check "BW_IDLE_LOCK=$v, BW_LOCK_ON=$on: no lifetime" "added|ssh-add -q -" \
+                "$OUT|$(grep '^ssh-add -q' "$SSHADD_LOG")"
+            run "" ssh-remove ssh-1
+        done
     done
 
     # Whether it may log in to this machine: its type and base64 found in
@@ -1261,8 +1310,19 @@ else
     run "" ssh-add ssh-1
     session_for -5
     run "" list
-    check "an idle expiry found on the next use takes it out too" "mine@example.org|absent|[]" \
-        "$(in_agent)|$(is_there "$SSH_RECORD")|$OUT"
+    check "an idle expiry found on the next use locks the vault and leaves its key signing" \
+        "mine@example.org vault@example.org|present|[]|absent" \
+        "$(in_agent)|$(is_there "$SSH_RECORD")|$OUT|$(is_there "$SESSION")"
+    run "" lock
+    check "  until a lock, which still takes it out" "mine@example.org|absent" "$(in_agent)|$(is_there "$SSH_RECORD")"
+
+    session_for 3600
+    run "" ssh-add ssh-1
+    BW_LOCK_ON=restart run "" lock --screen
+    check "the screen's lock under restart leaves it signing" "mine@example.org vault@example.org|present" \
+        "$(in_agent)|$(is_there "$SSH_RECORD")"
+    BW_LOCK_ON=screen run "" lock --screen
+    check "  and under screen takes it out" "mine@example.org|absent" "$(in_agent)|$(is_there "$SSH_RECORD")"
 
     session_for 3600
     run "" ssh-add ssh-1

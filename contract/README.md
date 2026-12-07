@@ -2,10 +2,11 @@
 
 JayOS's shell runs this package's command from `/usr/bin`. Its `bitwarden.sh`
 hands every verb but `browser-passwords` to `/usr/bin/jayos-bitwarden`, with
-`BW_IDLE_LOCK` and `BW_CLIPBOARD_SECONDS` exported from the shell's settings:
+`BW_IDLE_LOCK`, `BW_CLIPBOARD_SECONDS` and `BW_LOCK_ON` exported from the
+shell's settings:
 its vault popup signs in, unlocks, lists, copies, archives and loads SSH keys
 through it; its control room's Bitwarden page and its setup wizard ask
-`status` and `agent`; its lock screen runs `lock`; its install runs
+`status` and `agent`; its lock screen runs `lock --screen`; its install runs
 `extension-server`; and its doctor reads `status` and checks the session
 file's path and mode. It builds this package with a recipe of its own, from
 another repository. These files are what the two sides agree on, in a form
@@ -52,7 +53,16 @@ runs each of them:
   is the usage on stderr, and 1.
 - The settings come from the environment alone: `BW_IDLE_LOCK`, 900, and
   `BW_CLIPBOARD_SECONDS`, 30, each in seconds, a value that is not `^[0-9]+$`
-  meaning the default. Nothing reads `settings.json`.
+  meaning the default; and `BW_LOCK_ON`, when the vault locks by itself:
+  `idle`, after `BW_IDLE_LOCK` unused and when the screen locks; `screen`,
+  only when the screen locks; `restart`, only when the runtime directory
+  goes; any other value `idle`. Nothing reads `settings.json`.
+- `lock` locks under every setting: the session key wiped, and the SSH keys
+  the vault loaded taken out of the agent. `lock --screen` is the screen
+  locking, and does the same but under `restart`, where it changes nothing
+  and answers `unlocked`, or `locked` where there was no session. An idle
+  expiry wipes the key alone: the SSH keys stay in the agent until a lock or
+  `logout`, and `ssh-add` loads them with no lifetime.
 - `version` prints the package's version, `MAJOR.MINOR.PATCH`, and makes
   nothing.
 - The session is `$RUN/bitwarden/session`, mode 0600, in directories of mode

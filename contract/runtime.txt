@@ -10,7 +10,10 @@
 # $TMPDIR, or /tmp. BW_MANAGED_STORAGE and SSHD_AUTHORIZED_KEYS stand in for the directory of
 # the first and the path of the second. BW_IDLE_LOCK and BW_CLIPBOARD_SECONDS are the shell's
 # settings, in seconds: 900 and 30 where none is given or a value is not a whole number.
+# BW_LOCK_ON is the third, when the vault locks by itself: idle, screen or restart, and idle
+# where it is none of them.
 env BW_IDLE_LOCK
+env BW_LOCK_ON
 env BW_CLIPBOARD_SECONDS
 env XDG_RUNTIME_DIR
 env QS_LOGIND_RUNTIME
