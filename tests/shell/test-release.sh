@@ -96,8 +96,8 @@ else
 fi
 WF="$ROOT/.github/workflows/release.yml"
 check "the workflow runs on a v* tag alone" "1" "$(grep -cE '^[[:space:]]+tags: \["v\*"\]$' "$WF")"
-check "and verifies it, runs the check, writes the notes and publishes, in that order" \
-    "verify|tools/check.sh|notes|publish" \
+check "and verifies it, runs the check, then verifies it again, writes the notes and publishes, in that order" \
+    "verify|tools/check.sh|verify|notes|publish" \
     "$(grep -vE '^[[:space:]]*#' "$WF" | grep -oE 'publish-release\.sh (verify|notes|publish)|tools/check\.sh' | sed 's/^publish-release\.sh //' | paste -sd'|' -)"
 # Comments left out, so that a comment naming the command cannot stand in for
 # the step.
@@ -105,12 +105,21 @@ check "and installs jq and openssh, then ShellCheck held to its sha256, before t
     "jq openssh-client|sha256sum -c -|tools/check.sh" \
     "$(grep -vE '^[[:space:]]*#' "$WF" | grep -oE 'apt-get install -y --no-install-recommends jq openssh-client$|sha256sum -c -$|tools/check\.sh$' \
         | sed 's/^apt-get install -y --no-install-recommends //' | paste -sd'|' -)"
-check "  ShellCheck 0.11.0's own archive, by a whole sha256, put on PATH for the check" "1|1|1" \
-    "$(grep -vE '^[[:space:]]*#' "$WF" | grep -cE '^[[:space:]]+https://github\.com/koalaman/shellcheck/releases/download/v0\.11\.0/shellcheck-v0\.11\.0\.linux\.x86_64\.tar\.xz$')|$(grep -vE '^[[:space:]]*#' "$WF" | grep -cE '^[[:space:]]+echo "[0-9a-f]{64}  \$RUNNER_TEMP/shellcheck\.tar\.xz" \| sha256sum -c -$')|$(grep -vE '^[[:space:]]*#' "$WF" | grep -cF 'echo "$RUNNER_TEMP/shellcheck-v0.11.0" >> "$GITHUB_PATH"')"
+check "  ShellCheck 0.12.0's own archive, by a whole sha256, put on PATH for the check" "1|1|1" \
+    "$(grep -vE '^[[:space:]]*#' "$WF" | grep -cE '^[[:space:]]+https://github\.com/koalaman/shellcheck/releases/download/v0\.12\.0/shellcheck-v0\.12\.0\.linux\.x86_64\.tar\.xz$')|$(grep -vE '^[[:space:]]*#' "$WF" | grep -cE '^[[:space:]]+echo "[0-9a-f]{64}  \$RUNNER_TEMP/shellcheck\.tar\.xz" \| sha256sum -c -$')|$(grep -vE '^[[:space:]]*#' "$WF" | grep -cF 'echo "$RUNNER_TEMP/shellcheck-v0.12.0" >> "$GITHUB_PATH"')"
 check "  and no mold or cargo, since nothing is compiled" "0" \
     "$(grep -vE '^[[:space:]]*#' "$WF" | grep -ciE 'mold|cargo|rust')"
-check "with the checkout pinned by commit, and every branch fetched" "1|1" \
+check "with each job's checkout pinned by commit, and every branch fetched" "2|2" \
     "$(grep -cE 'uses: actions/checkout@[0-9a-f]{40} ' "$WF")|$(grep -cE '^[[:space:]]+fetch-depth: 0$' "$WF")"
+# The check's job can only read, and the job that can write needs it and runs
+# no check: tools/check.sh runs every script the suites start, and none of
+# them is handed a token that writes.
+JOB_CHECK=$(awk '/^  check:$/ { f = 1; next } f && /^  [a-z-]+:$/ { exit } f' "$WF" | grep -vE '^[[:space:]]*#')
+JOB_PUBLISH=$(awk '/^  publish:$/ { f = 1; next } f && /^  [a-z-]+:$/ { exit } f' "$WF" | grep -vE '^[[:space:]]*#')
+check "the check's job reads alone, and runs the check" "1|0|1" \
+    "$(grep -cE '^      contents: read$' <<<"$JOB_CHECK")|$(grep -cE 'contents: write' <<<"$JOB_CHECK")|$(grep -cE 'run: tools/check\.sh$' <<<"$JOB_CHECK")"
+check "the job that writes needs it, and runs no check and installs nothing" "1|1|0|0" \
+    "$(grep -cE '^    needs: check$' <<<"$JOB_PUBLISH")|$(grep -cE '^      contents: write$' <<<"$JOB_PUBLISH")|$(grep -cE 'tools/check\.sh|apt-get|curl' <<<"$JOB_PUBLISH")|$(grep -cE '^      contents: read$' <<<"$JOB_PUBLISH")"
 check "and no secret but the job's own token" "" \
     "$(grep -oE 'secrets\.[A-Za-z_]+' "$WF" | grep -v '^secrets\.GITHUB_TOKEN$' || true)"
 

@@ -43,13 +43,24 @@ signs it -- on `main`, and that `VERSION` at the tag is its version;
 commits since the release before it, counting only tags that verify as
 releases; and `publish` makes the GitHub release with them.
 
+It runs in two jobs. `check`, whose token can only read, verifies the tag
+and runs `tools/check.sh`; then `publish`, which needs it and is the one job
+that can write, checks the tag out afresh, verifies it again, and writes the
+notes and the release. `tools/check.sh` runs every script the suites start,
+and a job that held the write token would hand it to each of them: a hosted
+runner's passwordless sudo can read a job's token out of the runner's memory.
+`tests/shell/test-release.sh` holds each job's token and the order.
+
 Before the check, the workflow installs jq and openssh-client from Ubuntu's
 archive, which the command and its suites need, and ShellCheck, which
 `tools/check.sh` holds every script to. ShellCheck takes
 `--extended-analysis=false` from 0.10.0, and Ubuntu 24.04's archive carries
-0.9.0, so the workflow takes ShellCheck's own 0.11.0 archive from its GitHub
-release instead, held to the sha256 that archive had when the workflow was
-written: a different archive under that address stops the release there.
+0.9.0, so the workflow takes ShellCheck's own archive from its GitHub release
+instead, at its newest, 0.12.0, held to the sha256 that archive has there: a
+different archive under that address stops the release there. 0.11.0 was
+pinned before; the scripts were brought to what 0.12.0 newly warns of, a
+`cp -r` and a `grep -q` at the end of a pipeline under pipefail, read from
+its release, and 0.12.0 has not been run over them here.
 Without ShellCheck at all, `tools/check.sh` lists it as not exercised; with
 one too old for the option, the check could not run, and exits 2.
 
@@ -87,9 +98,10 @@ on PATH but the recipe's packages' commands; `tests/shell/test-cli.sh` over
 the command; `tests/shell/test-release.sh`, which makes scratch repositories
 with git and keys with ssh-keygen; `tests/shell/test-check.sh`, the check's
 own list of scripts and its ShellCheck step; and `tools/check.sh` over the
-whole, ShellCheck 0.11.0 among it, the same archive the workflow pins.
+whole, ShellCheck 0.11.0 among it, the archive the workflow pinned then.
 
-Read, not run: makepkg over either recipe; pacman installing what it makes;
+Read, not run: ShellCheck 0.12.0, which the workflow pins now, over the
+scripts; makepkg over either recipe; pacman installing what it makes;
 the workflow on GitHub's runners, Ubuntu's ShellCheck among what it would
 find there; `gh release create` against GitHub; and a release of this
 repository, of which none exists yet.
