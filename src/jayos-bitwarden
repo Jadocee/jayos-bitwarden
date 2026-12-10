@@ -24,7 +24,8 @@
 #   jayos-bitwarden lock [--screen]     forget the session and the SSH keys it
 #                                       loaded. JSON: locked. --screen is the
 #                                       screen locking: under BW_LOCK_ON=restart
-#                                       it keeps both, and says which state
+#                                       or never it keeps both, and says which
+#                                       state
 #   jayos-bitwarden list                items as a JSON array -- no secrets; []
 #                                       with no session to list them with
 #   jayos-bitwarden copy <id> <field>   password | username | totp | notes
@@ -69,12 +70,13 @@
 # THE SETTINGS COME FROM THE ENVIRONMENT ALONE: BW_LOCK_ON, when the vault
 # locks by itself -- `idle`, after BW_IDLE_LOCK seconds unused and when the
 # screen locks; `screen`, only when the screen locks; `restart`, only when the
-# session's runtime directory goes, at a restart or the last sign-out --
-# `idle` where it is not one of the three; BW_IDLE_LOCK, the seconds a session
-# lasts unused under `idle`, 900 where it is not given; and
+# session's runtime directory goes, at a restart or the last sign-out;
+# `never`, at none of them, the session kept on the disk (below, THE SESSION
+# UNDER never) -- `idle` where it is not one of the four; BW_IDLE_LOCK, the
+# seconds a session lasts unused under `idle`, 900 where it is not given; and
 # BW_CLIPBOARD_SECONDS, the seconds a copied secret stays on the clipboard, 30
-# where it is not given. The vault's own Lock and a sign-out lock it under
-# every one of the three. A seconds value that is not a whole number of
+# where it is not given. The vault's own Lock and its logout lock it under
+# every one of the four. A seconds value that is not a whole number of
 # seconds, ^[0-9]+$, is the default, and
 # one with a leading zero is read in base 10, where bash's arithmetic would
 # have taken it for octal and refused an 8 or a 9. JayOS's bitwarden.sh reads
@@ -98,6 +100,52 @@
 # The session key decrypts the whole vault, so it lives in $XDG_RUNTIME_DIR --
 # tmpfs, mode 0700, per-user, gone at logout -- in a 0600 file with an explicit
 # expiry, rather than in the environment where every child process inherits it.
+#
+# THE SESSION UNDER never has to outlive that directory: the vault stays
+# unlocked across the screen's lock, a restart and the next sign-in, until its
+# own Lock or a logout, as Bitwarden's own apps offer a timeout of "Never". So
+# it is kept on the disk, in <state>/quickshell/bitwarden/session, 0600 in
+# directories of 0700, where <state> is $XDG_STATE_HOME, or ~/.local/state:
+# the person's state directory, on the root file system, which both of
+# JayOS's profiles encrypt with LUKS2 (STORAGE_ENCRYPTION). Three places were
+# weighed, and two refused:
+#
+#   - The desktop's Secret Service, through secret-tool, the place a desktop
+#     password manager reaches for first. JayOS's keyring is
+#     gnome-keyring's plain-text kind, which no PAM stack there unlocks
+#     (JayOS's install.d/30-services.sh, its Keyring step), so the key would
+#     be written out unencrypted all the same, in
+#     ~/.local/share/keyrings, beside every other application's secrets, and
+#     handed by D-Bus to any process of the person's that asks, with no
+#     prompt. It would add libsecret, a session bus and gnome-keyring's
+#     activation to every verb, each of which a run from a terminal without
+#     the bus, or the lock's deadline, can lack; and where a person's own
+#     keyring is encrypted, nothing unlocks it at a login with no password,
+#     so the vault's first use after a restart would bring up
+#     gnome-keyring's own password dialog.
+#   - The kernel's persistent keyring, keyctl get_persistent: in memory and
+#     never on a disk, and it outlives a sign-out, but not a restart, which
+#     is half of what never is for, and it expires after
+#     /proc/sys/kernel/keys/persistent_keyring_expiry unused, three days by
+#     default. It also needs keyutils, which JayOS does not install.
+#   - A file under the state directory, the one taken: what survives a
+#     restart with nothing but the file system, read by any process of the
+#     person's, as the runtime directory's file and the plain-text keyring
+#     are, and protected at rest by the disk's encryption where there is
+#     some. Its cost is the disk's: an overwrite before the unlink reaches a
+#     file system that writes in place, and not btrfs, whose copy-on-write
+#     puts the zeros elsewhere and leaves the old blocks until they are used
+#     again, and a snapshot or a backup of the home directory copies the file
+#     with the rest. JayOS's Vault locks row says what never costs.
+#
+# Every run but version settles where the key is before anything reads it
+# (settle_session): under never, a key the runtime directory holds is moved
+# to the disk, so a vault unlocked before the change stays open; under the
+# other three, a key the disk holds is wiped, so a change away from never
+# locks the vault rather than leave its key on the disk, where a restart
+# would find it under a setting that no longer keeps it. JayOS runs `status`
+# as the setting changes, so either happens then rather than at the vault's
+# next use. Lock and logout wipe both places.
 
 set -uo pipefail
 
@@ -117,13 +165,17 @@ seconds_or() {
 # so without this an unlock lasts until logout.
 IDLE_LOCK_SECONDS="$(seconds_or "${BW_IDLE_LOCK:-}" 900)"
 
-# When the vault locks by itself, above. Any word but the three is `idle`, the
-# one that locks soonest, so a mistyped setting never keeps a vault open
-# longer than it was asked to.
-case "${BW_LOCK_ON:-}" in
-    screen|restart) LOCK_ON="$BW_LOCK_ON" ;;
-    *) LOCK_ON=idle ;;
-esac
+# When the vault locks by itself, above: the words, the first the default.
+# Any other word is `idle`, the one that locks soonest, so a mistyped setting
+# never keeps a vault open longer than it was asked to. tools/contract.sh
+# reads this line for contract/lock-on.txt, which JayOS reads of the package
+# it runs to know whether `never` is kept or falls back to `idle`.
+LOCK_ON_WORDS=(idle screen restart never)
+LOCK_ON=idle
+for word in "${LOCK_ON_WORDS[@]}"; do
+    [[ "${BW_LOCK_ON:-}" == "$word" ]] && LOCK_ON="$word"
+done
+unset word
 
 # How long a copied secret stays on the clipboard.
 CLEAR_SECONDS="$(seconds_or "${BW_CLIPBOARD_SECONDS:-}" 30)"
@@ -145,6 +197,22 @@ unset logind_dir
 
 STATE_DIR="$RUNTIME/quickshell/bitwarden"
 SESSION_FILE="$STATE_DIR/session"
+
+# THE SESSION UNDER never, above: the person's state directory, by the XDG
+# rule that a relative $XDG_STATE_HOME is no value at all, under the same
+# names as the runtime directory's.
+STATE_HOME="${XDG_STATE_HOME:-}"
+[[ "$STATE_HOME" == /* ]] || STATE_HOME="$HOME/.local/state"
+NEVER_DIR="$STATE_HOME/quickshell/bitwarden"
+NEVER_SESSION="$NEVER_DIR/session"
+
+# The file the setting keeps the key in, which every read and write of it
+# goes to; a lock wipes both (wipe_session).
+if [[ "$LOCK_ON" == never ]]; then
+    KEY_FILE="$NEVER_SESSION"
+else
+    KEY_FILE="$SESSION_FILE"
+fi
 
 # version answers without making anything. Every other verb keeps its state
 # under the runtime directory, made here as JayOS's paths.sh and bitwarden.sh
@@ -191,18 +259,29 @@ die_json() {
 
 # ── session ──────────────────────────────────────────────────────────────────
 
+# key_in <file>: the key a session file holds, whatever its expiry, or
+# status 1.
+key_in() {
+    [[ -s "$1" ]] || return 1
+    local expires key
+    { read -r expires; read -r key; } < "$1" || return 1
+    [[ -n "$key" ]] || return 1
+    printf '%s' "$key"
+}
+
 read_session() {
-    [[ -s "$SESSION_FILE" ]] || return 1
+    [[ -s "$KEY_FILE" ]] || return 1
 
     local expires key
-    { read -r expires; read -r key; } < "$SESSION_FILE" || return 1
+    { read -r expires; read -r key; } < "$KEY_FILE" || return 1
     [[ -n "$key" ]] || return 1
 
     # Expiry is checked on read rather than by a timer: a timer dies with the
     # shell and would leave the session valid indefinitely after a crash.
-    # Under `screen` and `restart` there is no idle lock, so an expiry is not
-    # read at all; it is still written (touch_session), so a session moved
-    # back to `idle` locks by the time it has actually gone unused.
+    # Under `screen`, `restart` and `never` there is no idle lock, so an
+    # expiry is not read at all; it is still written (touch_session), so a
+    # session moved back to `idle` locks by the time it has actually gone
+    # unused.
     #
     # An idle expiry wipes the key and leaves the SSH keys the vault loaded in
     # the agent. Signing with one -- ssh, a git push, a signed commit -- goes to
@@ -219,21 +298,58 @@ read_session() {
     printf '%s' "$key"
 }
 
+# Written beside the file it replaces and renamed over it, so a reader never
+# finds half a key: in the runtime directory, or under never on the disk,
+# whose directories are made here 0700, as the runtime's are at the start.
 touch_session() {
     local key="$1"
     local expires=$(( $(date +%s) + IDLE_LOCK_SECONDS ))
     local tmp
-    tmp=$(mktemp "$STATE_DIR/session.XXXXXX")
+    if [[ "$KEY_FILE" == "$NEVER_SESSION" ]]; then
+        mkdir -p "$NEVER_DIR" || return 1
+        chmod 700 "$NEVER_DIR" 2>/dev/null || true
+    fi
+    tmp=$(mktemp "${KEY_FILE%/*}/session.XXXXXX") || return 1
     chmod 600 "$tmp"
     printf '%s\n%s\n' "$expires" "$key" > "$tmp"
-    mv -f "$tmp" "$SESSION_FILE"
+    mv -f "$tmp" "$KEY_FILE"
 }
 
-# The session key alone, overwritten before unlinking: unlink alone leaves the
-# key recoverable until the page is reused, and this costs nothing on tmpfs.
+# wipe_file <file>: a session file overwritten before it is unlinked: unlink
+# alone leaves the key recoverable until the page is reused, and this costs
+# nothing on tmpfs. On the disk it reaches the file's blocks where the file
+# system writes in place (THE SESSION UNDER never, above).
+wipe_file() {
+    [[ -f "$1" ]] && head -c 512 /dev/zero > "$1" 2>/dev/null
+    rm -f "${1:?}"
+}
+
+# The session key alone, from both places it may be: whichever the setting
+# keeps it in, and the other, which a change of the setting since the last
+# run may have left.
 wipe_session() {
-    [[ -f "$SESSION_FILE" ]] && head -c 512 /dev/zero > "$SESSION_FILE" 2>/dev/null
-    rm -f "$SESSION_FILE"
+    wipe_file "$SESSION_FILE"
+    wipe_file "$NEVER_SESSION"
+}
+
+# Where the key is, settled for the setting this run has, before anything
+# reads it (THE SESSION UNDER never, above). Under never, a key the runtime
+# directory holds is taken onto the disk, unless the disk holds one already,
+# and wiped where it was, so the two places never hold a key each; its expiry
+# is not read, as a move to screen or restart reads none. Under the other
+# three, a key on the disk is wiped: leaving never locks the vault.
+settle_session() {
+    local key
+    if [[ "$LOCK_ON" == never ]]; then
+        [[ -e "$SESSION_FILE" ]] || return 0
+        if ! key_in "$NEVER_SESSION" >/dev/null && key=$(key_in "$SESSION_FILE"); then
+            touch_session "$key" || return 0
+        fi
+        unset key
+        wipe_file "$SESSION_FILE"
+    elif [[ -e "$NEVER_SESSION" ]]; then
+        wipe_file "$NEVER_SESSION"
+    fi
 }
 
 # A lock somebody or the screen made: the key, and the SSH keys the vault put
@@ -263,6 +379,10 @@ SSH_DIR="$STATE_DIR/ssh"
 # the first, which the popup drew as "Locked" with nothing to do about it.
 LOCKED_WHY="The vault has locked, so unlock it to go on."
 NOCLIP_WHY="The clipboard did not take it. Is wl-clipboard installed?"
+# A key bw gave and nowhere to keep it: the state directory under never, on
+# the disk, can be full or read-only, where the runtime directory's tmpfs is
+# made at the start. It said unlocked, and the next status said locked.
+UNKEPT_WHY="The vault unlocked, but there was nowhere to keep its key, so it stays locked."
 
 # The agent the session's terminals use: SSH_AUTH_SOCK where this process has
 # it, else the one systemd's user manager holds -- the shell is not always
@@ -489,6 +609,10 @@ extension_server() {
 
 # ── commands ─────────────────────────────────────────────────────────────────
 
+# Every verb but version, which makes nothing, finds the key where its
+# setting keeps it.
+[[ "${1:-}" == version ]] || settle_session
+
 case "${1:-status}" in
     status)
         installed || die_json "missing" false "The Bitwarden CLI (bw) is not installed."
@@ -615,7 +739,7 @@ case "${1:-status}" in
             die_json "unauthenticated" true "${err:-Login failed.}"
         fi
 
-        touch_session "$key"
+        touch_session "$key" || { unset key; die_json "locked" true "$UNKEPT_WHY"; }
         unset key
         printf '{"installed":true,"state":"unlocked"}\n'
         ;;
@@ -649,7 +773,7 @@ case "${1:-status}" in
         key=$(BW_NOINTERACTION=true BW_MASTER="$master" bw unlock --passwordenv BW_MASTER --raw 2>/dev/null)
         unset master
         [[ -n "$key" ]] || die_json "locked" true "Signed in, but the master password did not unlock the vault."
-        touch_session "$key"
+        touch_session "$key" || { unset key; die_json "locked" true "$UNKEPT_WHY"; }
         unset key
         printf '{"installed":true,"state":"unlocked"}\n'
         ;;
@@ -685,6 +809,10 @@ case "${1:-status}" in
         # directory -- cron, sudo, a system unit -- the runtime directory's
         # last step is on disk, where the key would outlive the machine, so a
         # run with none leaves the vault locked rather than write it there.
+        # Under never too, where the key does go on the disk: that is the
+        # person's choice made in their session, whose popup is what unlocks,
+        # and a run with no session is one somebody else may have started,
+        # under sudo, with another HOME.
         [[ -n "${XDG_RUNTIME_DIR:-}" ]] \
             || die_json "locked" true "There is no session runtime directory to keep the key in."
 
@@ -726,17 +854,18 @@ case "${1:-status}" in
             esac
         fi
 
-        touch_session "$key"
+        touch_session "$key" || { unset key; die_json "locked" true "$UNKEPT_WHY"; }
         unset key
         printf '{"installed":true,"state":"unlocked"}\n'
         ;;
 
     lock)
         # `lock --screen` is the screen locking, JayOS's lock.sh; plain `lock`
-        # is somebody locking the vault, its popup's Lock. Under `restart` the
-        # screen's lock leaves the vault and its keys as they are, and says
-        # which state that is; somebody's own Lock locks under every setting.
-        if [[ "${2:-}" == --screen && "$LOCK_ON" == restart ]]; then
+        # is somebody locking the vault, its popup's Lock. Under `restart` and
+        # `never` the screen's lock leaves the vault and its keys as they are,
+        # and says which state that is; somebody's own Lock locks under every
+        # setting, and wipes the key from the disk under never.
+        if [[ "${2:-}" == --screen && ( "$LOCK_ON" == restart || "$LOCK_ON" == never ) ]]; then
             if read_session >/dev/null; then
                 printf '{"installed":true,"state":"unlocked"}\n'
             else

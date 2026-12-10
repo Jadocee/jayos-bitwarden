@@ -5,13 +5,15 @@ shell runs for everything its vault popup, its control room's Bitwarden page,
 its setup wizard and its lock screen do with a vault, through the Bitwarden
 CLI, `bw`: signing in, with the master password and a two-step code or with
 the personal API key; unlocking and locking, the session key kept in the
-session's runtime directory and locked again after a while unused; the items
-listed without their secrets; a secret copied to the clipboard, marked so that
-clipboard history keeps it out, cleared after a while and scrubbed from
-cliphist where the mark was not there; TOTP codes, sync and the archive; an
-SSH key loaded into the session's agent until the vault locks; and the browser
-extension's first server. It answers in JSON where the shell parses the
-answer, and takes its two settings from the environment.
+session's runtime directory and locked again after a while unused, at the
+screen's lock or at a restart as the shell's setting says, or kept on the disk
+where the setting is never to lock it; the items listed without their
+secrets; a secret copied to the clipboard, marked so that clipboard history
+keeps it out, cleared after a while and scrubbed from cliphist where the mark
+was not there; TOTP codes, sync and the archive; an SSH key loaded into the
+session's agent until the vault locks; and the browser extension's first
+server. It answers in JSON where the shell parses the answer, and takes its
+three settings from the environment.
 
 These verbs were JayOS's `bitwarden.sh`, which now hands them here.
 `docs/BITWARDEN.md` is the account: each verb, what it asks `bw`, what it

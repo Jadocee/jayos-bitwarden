@@ -66,7 +66,8 @@ REAL_SSH_KEYGEN=$(command -v ssh-keygen 2>/dev/null || true)
 # read is not the cases': a desktop's SSH_AUTH_SOCK names the person's agent.
 KNOBS=(BW_STATUS BW_ERR BW_KEY BW_RC BW_ITEM BW_NOTES BW_VALUE BW_LIST BW_LIST_FILE BW_ARCHIVED
        BW_ARCHIVED_REFUSED BW_LOCK_SEES WL_SENSITIVE_SUPPORTED SYSTEMD_SOCK SSH_AUTH_SOCK
-       BW_IDLE_LOCK BW_CLIPBOARD_SECONDS BW_LOCK_ON BW_MANAGED_STORAGE SSHD_AUTHORIZED_KEYS QS_RUNTIME)
+       BW_IDLE_LOCK BW_CLIPBOARD_SECONDS BW_LOCK_ON BW_MANAGED_STORAGE SSHD_AUTHORIZED_KEYS QS_RUNTIME
+       XDG_STATE_HOME)
 unset "${KNOBS[@]}" SSH_AGENT_PID
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/jayos-bitwarden-cli.XXXXXX")" || exit 2
@@ -1013,8 +1014,8 @@ check "BW_LOCK_ON=idle: the same" "locked|absent" "$(BW_LOCK_ON=idle state_of)"
 check "BW_LOCK_ON=screen: no idle lock, so still unlocked, the session kept" "unlocked|present" \
     "$(BW_LOCK_ON=screen state_of)"
 check "BW_LOCK_ON=restart: the same" "unlocked|present" "$(BW_LOCK_ON=restart state_of)"
-for v in Screen soon '' ' restart'; do
-    check "BW_LOCK_ON='$v': none of the three, so idle" "locked|absent" "$(BW_LOCK_ON="$v" state_of)"
+for v in Screen soon '' ' restart' Never 'never '; do
+    check "BW_LOCK_ON='$v': none of the four, so idle" "locked|absent" "$(BW_LOCK_ON="$v" state_of)"
 done
 before=$(date +%s)
 session_for -5
@@ -1042,6 +1043,132 @@ check "  and with no session there, it says locked and makes nothing" '{"install
     "$OUT|$(is_there "$SESSION")"
 check "the popup's own Lock under restart: locked all the same" "locked|absent|1" "$(BW_LOCK_ON=restart lock_by popup)"
 check "  and under screen" "locked|absent|1" "$(BW_LOCK_ON=screen lock_by popup)"
+
+# ── never: the session on the disk ───────────────────────────────────────────
+#
+# BW_LOCK_ON=never keeps the vault open past the screen's lock, a restart and
+# a sign-in, so its session is kept under the person's state directory rather
+# than the runtime directory, which goes at the last sign-out. Every verb but
+# version settles it first: under never a session the runtime directory holds
+# moves to the disk, and under anything else a session on the disk is wiped,
+# so leaving never locks the vault. A restart is a runtime directory of the
+# suite's own made afresh, empty.
+step "never: the session kept on the disk"
+KEPT="$H/.local/state/quickshell/bitwarden/session"
+key_of() { sed -n 2p "$1" 2>/dev/null; }
+rm -f "$SESSION" "$KEPT"
+BEFORE=$(date +%s)
+BW_LOCK_ON=never BW_KEY=NEVERKEY run $'hunter2\n' unlock
+AFTER=$(date +%s)
+check "an unlock under never keeps the key under the state directory, and none in the runtime directory" \
+    "unlocked|NEVERKEY|absent" "$(jq -r .state <<< "$OUT" 2>&1)|$(key_of "$KEPT")|$(is_there "$SESSION")"
+check "  0600, its directories 0700" "600 700 700" \
+    "$(mode_of "$KEPT") $(mode_of "${KEPT%/*}") $(mode_of "$H/.local/state/quickshell")"
+check "  in the runtime file's two lines, the idle time's expiry first" "yes" \
+    "$(expiry_is 900 "$KEPT" "$BEFORE" "$AFTER")"
+
+# A restart: the runtime directory gone, and made again empty by the session.
+RT2="$WORK/run-after"
+mkdir -p "$RT2"
+chmod 700 "$RT2"
+RUNTIME_DIR="$RT2" BW_LOCK_ON=never BW_STATUS='{"status":"locked","userEmail":"a@b.c"}' run "" status
+check "after a restart, a new runtime directory, the vault is still unlocked" "unlocked" "$(jq -r .state <<< "$OUT" 2>&1)"
+RUNTIME_DIR="$RT2" BW_LOCK_ON=never BW_LIST='[{"id":"x","name":"X","type":1}]' run "" list
+check "  and lists with the kept key, handed to bw in its environment alone" "x|NEVERKEY|0" \
+    "$(jq -r '.[0].id' <<< "$OUT" 2>&1)|$(sed -n 's/^session: //p' "$BW_LOG" | head -n1)|$(grep -c NEVERKEY "$ARGV_LOG")"
+printf '%s\nNEVERKEY\n' "$(( $(date +%s) - 5 ))" > "$KEPT"
+BW_LOCK_ON=never BW_STATUS='{"status":"locked"}' run "" status
+check "  past its idle time it is still unlocked, never having an idle lock" "unlocked|present" \
+    "$(jq -r .state <<< "$OUT" 2>&1)|$(is_there "$KEPT")"
+
+: > "$BW_LOG"
+BW_LOCK_ON=never run "" lock --screen
+check "the screen's lock under never leaves it unlocked, the key kept, bw not asked" "unlocked|NEVERKEY|0" \
+    "$(jq -r .state <<< "$OUT" 2>&1)|$(key_of "$KEPT")|$(grep -c '^argv: lock' "$BW_LOG")"
+BW_LOCK_ON=never BW_LOCK_SEES="$KEPT" run "" lock
+check "the popup's Lock under never wipes the key from the disk before bw lock runs" \
+    'lock saw: no session|absent|{"installed":true,"state":"locked"}' \
+    "$(grep '^lock saw' "$BW_LOG")|$(is_there "$KEPT")|$OUT"
+BW_LOCK_ON=never BW_KEY=NEVERKEY run $'hunter2\n' unlock
+BW_LOCK_ON=never run "" logout
+check "and so does logout" 'absent|{"installed":true,"state":"unauthenticated"}' "$(is_there "$KEPT")|$OUT"
+BW_LOCK_ON=never BW_KEY=NEVERKEY run $'hunter2\n' unlock
+RUN_PATH="$SYS" BW_LOCK_ON=never run "" lock
+check "  and the Lock with no bw at all" "locked|absent" "$(jq -r .state <<< "$OUT" 2>&1)|$(is_there "$KEPT")"
+
+# Into never: a vault unlocked before the change stays unlocked, its key moved.
+rm -f "$KEPT"
+session_for -5
+BW_LOCK_ON=never BW_STATUS='{"status":"locked"}' run "" status
+check "a change to never moves a runtime session to the disk, its expiry not read, as a move to restart reads none" \
+    "unlocked|KEY|absent" "$(jq -r .state <<< "$OUT" 2>&1)|$(key_of "$KEPT")|$(is_there "$SESSION")"
+printf '%s\nOTHERKEY\n' "$(( $(date +%s) + 3600 ))" > "$SESSION"
+BW_LOCK_ON=never BW_STATUS='{"status":"locked"}' run "" status
+check "  where the disk holds a key already, that one is kept and the runtime's wiped" "unlocked|KEY|absent" \
+    "$(jq -r .state <<< "$OUT" 2>&1)|$(key_of "$KEPT")|$(is_there "$SESSION")"
+printf 'garbage\n' > "$SESSION"
+rm -f "$KEPT"
+BW_LOCK_ON=never BW_STATUS='{"status":"locked"}' run "" status
+check "  and a runtime file with no key is wiped, and nothing moved" "locked|absent|absent" \
+    "$(jq -r .state <<< "$OUT" 2>&1)|$(is_there "$KEPT")|$(is_there "$SESSION")"
+
+# Out of never: the key on the disk is wiped, so the vault locks, whatever the
+# verb and whatever bw says, and version, which makes nothing, leaves it.
+for v in idle screen restart '' soon; do
+    BW_LOCK_ON=never BW_KEY=NEVERKEY run $'hunter2\n' unlock
+    BW_LOCK_ON="$v" BW_STATUS='{"status":"locked"}' run "" status
+    check "a change from never to '$v' wipes the key from the disk, and the vault is locked" "locked|absent|absent" \
+        "$(jq -r .state <<< "$OUT" 2>&1)|$(is_there "$KEPT")|$(is_there "$SESSION")"
+done
+BW_LOCK_ON=never BW_KEY=NEVERKEY run $'hunter2\n' unlock
+BW_LOCK_ON=idle BW_STATUS='{"status":"unauthenticated"}' run "" status
+check "  even where bw says signed out, and status reads no session" "unauthenticated|absent" \
+    "$(jq -r .state <<< "$OUT" 2>&1)|$(is_there "$KEPT")"
+BW_LOCK_ON=never BW_KEY=NEVERKEY run $'hunter2\n' unlock
+RUN_PATH="$SYS" BW_LOCK_ON=idle run "" agent
+check "  or the verb needs no bw, and there is none" "absent" "$(is_there "$KEPT")"
+BW_LOCK_ON=never BW_KEY=NEVERKEY run $'hunter2\n' unlock
+BW_LOCK_ON=idle run "" version
+check "  but version, which makes nothing, leaves it" "present" "$(is_there "$KEPT")"
+BW_LOCK_ON=idle run "" lock
+check "  and the overwrite before the unlink reaches the file" "absent" "$(is_there "$KEPT")"
+
+# The state directory: XDG_STATE_HOME where it is absolute, ~/.local/state
+# where it is relative or not given.
+XS="$WORK/xdg-state"
+rm -rf "$XS" "$H/.local/state/quickshell/bitwarden"
+XDG_STATE_HOME="$XS" BW_LOCK_ON=never BW_KEY=NEVERKEY run $'hunter2\n' unlock
+check "XDG_STATE_HOME, an absolute path, is where the key is kept" "NEVERKEY|absent" \
+    "$(key_of "$XS/quickshell/bitwarden/session")|$(is_there "$KEPT")"
+XDG_STATE_HOME="$XS" BW_LOCK_ON=idle run "" status
+check "  and wiped from" "absent" "$(is_there "$XS/quickshell/bitwarden/session")"
+(cd "$WORK" && XDG_STATE_HOME="relative/state" BW_LOCK_ON=never BW_KEY=NEVERKEY run $'hunter2\n' unlock)
+check "a relative XDG_STATE_HOME is no value, so ~/.local/state, and nothing under the directory it ran in" \
+    "NEVERKEY|absent" "$(key_of "$KEPT")|$(is_there "$WORK/relative")"
+BW_LOCK_ON=never run "" lock
+
+# Nowhere to keep it: a state directory that cannot be made. bw gave a key,
+# and the vault is said to stay locked rather than unlocked with nothing kept.
+: > "$WORK/state-is-a-file"
+XDG_STATE_HOME="$WORK/state-is-a-file" BW_LOCK_ON=never BW_KEY=NEVERKEY run $'hunter2\n' unlock
+check "where the state directory cannot be made, the unlock says the vault stays locked" \
+    "locked|The vault unlocked, but there was nowhere to keep its key, so it stays locked.|absent" \
+    "$(jq -r .state <<< "$OUT" 2>&1)|$(jq -r .message <<< "$OUT" 2>&1)|$(is_there "$SESSION")"
+XDG_STATE_HOME="$WORK/state-is-a-file" BW_LOCK_ON=never BW_KEY=NEVERKEY run $'me@example.org\nhunter2\n\n\n' login
+check "  and so does a sign-in" "locked|The vault unlocked, but there was nowhere to keep its key, so it stays locked." \
+    "$(jq -r .state <<< "$OUT" 2>&1)|$(jq -r .message <<< "$OUT" 2>&1)"
+XDG_STATE_HOME="$WORK/state-is-a-file" BW_LOCK_ON=never BW_STATUS='{"status":"locked"}' BW_KEY=NEVERKEY \
+    run $'user.1234\ns3cret\npw\n' apikey
+check "  and one with the API key" "locked|The vault unlocked, but there was nowhere to keep its key, so it stays locked." \
+    "$(jq -r .state <<< "$OUT" 2>&1)|$(jq -r .message <<< "$OUT" 2>&1)"
+session_for 3600
+XDG_STATE_HOME="$WORK/state-is-a-file" BW_LOCK_ON=never BW_STATUS='{"status":"locked"}' run "" status
+check "  and a runtime session it cannot move is left where it was, and read as locked" "locked|present" \
+    "$(jq -r .state <<< "$OUT" 2>&1)|$(is_there "$SESSION")"
+rm -f "$SESSION" "$WORK/state-is-a-file"
+
+check "contract/lock-on.txt is the four words these cases ran, idle, the default, first" "idle screen restart never" \
+    "$(grep -vE '^[[:space:]]*(#|$)' "$CONTRACT/lock-on.txt" | paste -sd' ' -)"
 
 # ── the browser extension's first server ─────────────────────────────────────
 #
@@ -1323,6 +1450,14 @@ else
         "$(in_agent)|$(is_there "$SSH_RECORD")"
     BW_LOCK_ON=screen run "" lock --screen
     check "  and under screen takes it out" "mine@example.org|absent" "$(in_agent)|$(is_there "$SSH_RECORD")"
+    BW_LOCK_ON=never BW_KEY=NEVERKEY run $'hunter2\n' unlock
+    BW_LOCK_ON=never run "" ssh-add ssh-1
+    BW_LOCK_ON=never run "" lock --screen
+    check "  and under never leaves it signing too" "mine@example.org vault@example.org|present" \
+        "$(in_agent)|$(is_there "$SSH_RECORD")"
+    BW_LOCK_ON=never run "" lock
+    check "  until the vault's own Lock, which takes it out with the key on the disk" "mine@example.org|absent|absent" \
+        "$(in_agent)|$(is_there "$SSH_RECORD")|$(is_there "$KEPT")"
 
     session_for 3600
     run "" ssh-add ssh-1

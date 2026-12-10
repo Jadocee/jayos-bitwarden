@@ -31,7 +31,7 @@ command against stand-ins for those, and against a real `ssh-agent`.
 | `server <url>` | the address | `{installed, state, server}` |
 | `logout` | | `{installed, state}` |
 | `unlock` | master password on stdin | `{installed, state}`, or with `message` |
-| `lock [--screen]` | | `{"installed":true,"state":"locked"}`; with `--screen` under `BW_LOCK_ON=restart`, the state as it is |
+| `lock [--screen]` | | `{"installed":true,"state":"locked"}`; with `--screen` under `BW_LOCK_ON=restart` or `never`, the state as it is |
 | `list` | | an array of `{id, name, username, uri, totp, type, favorite, archived, folderId, publicKey, fingerprint, loaded, allowed}` |
 | `copy <id> <field>` | | `<field> copied` |
 | `totp <id>` | | the code |
@@ -78,19 +78,23 @@ timed clear asks `sleep` for, for no value, numbers, a leading zero, and
 `BW_IDLE_LOCK` seconds unused and when the screen locks, as it always did;
 `screen`, when the screen locks and never for idle time; `restart`, at
 neither, so the session lasts until its runtime directory goes, at a restart
-or the last sign-out. Any other value is `idle`, the one that locks soonest,
+or the last sign-out; `never`, at none of them, so the session is kept on the
+disk and lasts until the vault's own Lock or `logout` (below, *Under never,
+the key on the disk*). Any other value is `idle`, the one that locks soonest,
 so a mistyped setting never keeps a vault open longer than asked. The
-vault's own Lock and a sign-out lock it under every one. `lock --screen` is
-the screen's lock, JayOS's `lock.sh`, and changes nothing under `restart`;
-plain `lock` is the popup's. An unlock and every use still write the idle
-time's expiry under all three, and it is read under `idle` alone, so a
-session moved back to `idle` locks once it has gone unused that long.
-**Run**: a session past its idle time unlocked under `screen` and `restart`
-and locked under `idle`, no value and four others; a use under `screen`
-writing the idle expiry; `lock --screen` locking under `idle` and `screen`
-and keeping the session and skipping `bw lock` under `restart`, and saying
-locked with no session; and plain `lock` locking under `restart` and
-`screen`.
+words are `LOCK_ON_WORDS` in the command, which `tools/contract.sh` writes
+into `contract/lock-on.txt`. The vault's own Lock and its logout lock it
+under every one. `lock --screen` is the screen's lock, JayOS's `lock.sh`,
+and changes nothing under `restart` and `never`; plain `lock` is the
+popup's. An unlock and every use still write the idle time's expiry under
+all four, and it is read under `idle` alone, so a session moved back to
+`idle` locks once it has gone unused that long. **Run**: a session past its
+idle time unlocked under `screen`, `restart` and `never` and locked under
+`idle`, no value and six others; a use under `screen` writing the idle
+expiry; `lock --screen` locking under `idle` and `screen` and keeping the
+session and skipping `bw lock` under `restart` and `never`, and saying
+locked with no session; plain `lock` locking under `restart`, `screen` and
+`never`; and `lock-on.txt` the four words.
 
 ## The runtime directory
 
@@ -155,6 +159,59 @@ key under `~/.local/state`; it asks now, as the other two do. **Run**:
 locked, `bw` never asked for a key, and no session written anywhere,
 `unlock` with logind's directory beside it too, and `apikey` and `login`
 signed out; and the control, with the variable, unlocked and the key kept.
+Under `never` too, where the key does go on the disk (below): that is the
+person's choice, made in their session, whose popup is what unlocks, and a
+run with no session may be somebody else's, under sudo with another `HOME`.
+
+**Under never, the key on the disk.** `never` keeps the vault open across
+the screen's lock, a restart and the next sign-in, until its own Lock or a
+logout, as Bitwarden's own apps offer a timeout of "Never", so its session
+has to outlive the runtime directory. It is kept in
+`<state>/quickshell/bitwarden/session`, `<state>` being `$XDG_STATE_HOME`
+where that is an absolute path, else `~/.local/state`: the same two lines and
+the same modes as the runtime directory's, 0600 in directories of 0700, on
+the root file system, which both of JayOS's profiles encrypt with LUKS2.
+Three places were weighed:
+
+| Place | Kept across a restart | Refused or taken, and why |
+|---|---|---|
+| the desktop's Secret Service, through `secret-tool` | yes | refused: JayOS's keyring is gnome-keyring's plain-text kind, which no PAM stack there unlocks, so the key would be written out unencrypted all the same, beside every other application's secrets, and handed by D-Bus to any process of the person's that asks; it would put libsecret, a session bus and gnome-keyring's activation in front of every verb; and a keyring of the person's own, encrypted, would bring up gnome-keyring's own password dialog at the vault's first use after a restart, since nothing unlocks it at a login with no password |
+| the kernel's persistent keyring, `keyctl get_persistent` | no | refused: never on a disk, but gone at a restart, which is half of what `never` is for; it expires after three days unused by default; and keyutils is not a JayOS package |
+| a file under the state directory | yes | taken: nothing but the file system, read by any process of the person's as the runtime directory's file and the plain-text keyring are, and kept ciphertext at rest by the disk's encryption where there is some |
+
+What the file costs is the disk's. The overwrite before the unlink reaches
+the file's blocks on a file system that writes in place, and not on btrfs,
+whose copy-on-write writes the zeros elsewhere and leaves the old blocks
+until they are used again; a snapshot or a backup of the home directory
+copies the file with the rest; and removing the package leaves it, so a
+person who leaves Bitwarden locks the vault first. JayOS's *Vault locks* row
+says plainly what `never` costs.
+
+**Every verb but `version` settles where the key is first**
+(`settle_session`): under `never` a session the runtime directory holds is
+moved to the disk, unless the disk holds one already, and wiped where it was,
+so a vault unlocked before the change stays open, its expiry not read, as a
+move to `restart` reads none; under any other word a session on the disk is
+wiped, so leaving `never` locks the vault rather than leave its key where a
+restart would find it under a setting that no longer keeps it. JayOS runs
+`status` as its setting changes, so either is done then. `lock` and `logout`
+wipe both places. An unlock whose key cannot be kept -- a state directory that
+cannot be made, a full disk -- answers that the vault stays locked, where it
+said unlocked with nothing kept. **Run**: the key, its modes and its lines
+under `never`, and none in the runtime directory; unlocked after a new
+runtime directory, the key handed to `bw` in its environment alone; unlocked
+past its idle time; the screen's lock leaving it, `lock` wiping it before `bw
+lock` runs, with no `bw` too, and `logout`; a runtime session moved in, one
+the disk already holds kept over the runtime's, and a runtime file with no key
+wiped; the key on the disk wiped by a change to each other word, no value and
+another, through `status` where `bw` says signed out and through `agent` with
+no `bw`, and left by `version`; `$XDG_STATE_HOME` taken where absolute and not
+where relative; an unlock with nowhere to keep its key; and the SSH keys left
+by the screen's lock under `never` and taken out by its Lock. **Read**: that
+"session keys are valid until invalidated using `bw lock` or `bw logout`",
+Bitwarden's CLI help page, which says nothing of a restart; that `bw` still
+takes the key after one is neither read nor run, since no real `bw` has run
+here.
 
 ## Signing in
 
@@ -303,12 +360,13 @@ working through the agent read as idle and lost the key mid-work, ahead of the
 lock JayOS's popup said it lasted until. Now `lock`, the screen's lock and
 `logout` take the vault's keys out of the agent, and only those, and an idle
 expiry leaves them signing: the screen's own idle lock is what reaches them
-when nobody is there, and under `BW_LOCK_ON=restart` only the vault's Lock or
-a sign-out does, or the agent's end with the session. **Run**: no lifetime
-under three idle locks and the three settings, against a real `ssh-agent`; a
-key still in the agent after an idle expiry, and out of it at the lock after;
-the screen's lock leaving it under `restart` and taking it out under
-`screen`.
+when nobody is there, and under `BW_LOCK_ON=restart` or `never` only the
+vault's Lock or a sign-out does, or the agent's end with the session. **Run**:
+no lifetime under three idle locks and three settings, against a real
+`ssh-agent`; a key still in the agent after an idle expiry, and out of it at
+the lock after; the screen's lock leaving it under `restart` and `never` and
+taking it out under `screen`; and the vault's Lock under `never` taking it
+out.
 
 **The agent the session's terminals use**: `SSH_AUTH_SOCK` where this process
 has it, else the one systemd's user manager holds, since the shell is not
