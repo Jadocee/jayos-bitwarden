@@ -60,7 +60,8 @@ instead, at its newest, 0.12.0, held to the sha256 that archive has there: a
 different archive under that address stops the release there. 0.11.0 was
 pinned before; the scripts were brought to what 0.12.0 newly warns of, a
 `cp -r` and a `grep -q` at the end of a pipeline under pipefail, read from
-its release, and 0.12.0 has not been run over them here.
+its release. 0.12.0 ran over them in the release workflow for v1.0.0, and
+over 1.1.0's in an Arch container, both clean.
 Without ShellCheck at all, `tools/check.sh` lists it as not exercised; with
 one too old for the option, the check could not run, and exits 2.
 
@@ -84,9 +85,13 @@ command's `VERSION_TEXT` with it), merge to `main`, then `tools/release.sh`,
 then `tools/release.sh --apply`, then JayOS's
 `tools/package-release.sh jayos-bitwarden <version> --apply`.
 
-The first is 1.0.0: the vault's verbs as they left JayOS, with the settings
-taken from the environment and `version` added. Until it is made and pinned,
-JayOS's recipe pins none and JayOS cannot build this package.
+The first was 1.0.0: the vault's verbs as they left JayOS, with the settings
+taken from the environment and `version` added, which JayOS's recipe pins.
+1.1.0 adds `BW_LOCK_ON=never`, with `contract/lock-on.txt` to say so, and
+lays a pasted SSH key out as `ssh-keygen` writes one before the agent reads
+it. A minor release: the contract's files keep their schema, `VERSION` 1, and
+JayOS reads a package with no `lock-on.txt` as 1.0.0, which keeps `idle`,
+`screen` and `restart`.
 
 ## What has run, and what has only been read
 
@@ -100,8 +105,8 @@ with git and keys with ssh-keygen; `tests/shell/test-check.sh`, the check's
 own list of scripts and its ShellCheck step; and `tools/check.sh` over the
 whole, ShellCheck 0.11.0 among it, the archive the workflow pinned then.
 
-Read, not run: ShellCheck 0.12.0, which the workflow pins now, over the
-scripts; makepkg over either recipe; pacman installing what it makes;
-the workflow on GitHub's runners, Ubuntu's ShellCheck among what it would
-find there; `gh release create` against GitHub; and a release of this
-repository, of which none exists yet.
+Run on GitHub: the release workflow for v1.0.0, which verified the tag,
+passed `tools/check.sh` and published the release.
+
+Read, not run: makepkg over either recipe; pacman installing what it makes;
+and the workflow over any tag since v1.0.0.
