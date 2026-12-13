@@ -1398,6 +1398,31 @@ else
     run "" ssh-remove ssh-1
     check "ssh-remove takes it out again" "removed|mine@example.org|absent" \
         "$OUT|$(in_agent)|$(is_there "$SSH_RECORD")"
+
+    # A key pasted into the vault, as a copy through the clipboard leaves it:
+    # the armour's last line with no newline after it, a Windows copy's
+    # carriage returns, blank lines around it, its lines indented. OpenSSH
+    # loaded none of them from stdin, and the item above, read whole from the
+    # key's file, kept the newline that hid it. Each is run after a copy of
+    # its public half, which is the row's first action and was how it was
+    # met.
+    VRAW=$(cat "$WORK/keys/vault")
+    for form in "no final newline" "carriage returns" "blank lines around" "its lines indented"; do
+        case "$form" in
+            "no final newline")   pasted="$VRAW" ;;
+            "carriage returns")   pasted=$(sed 's/$/\r/' "$WORK/keys/vault") ;;
+            "blank lines around") pasted=$'\n\n'"$VRAW"$'\n\n' ;;
+            "its lines indented") pasted=$(sed 's/^/  /' "$WORK/keys/vault") ;;
+        esac
+        BW_ITEM=$(jq -c --arg p "$pasted" '.sshKey.privateKey = $p' <<< "$SSH_ITEM")
+        run "" copy ssh-1 publickey
+        run "" ssh-add ssh-1
+        check "a key pasted with $form goes into the agent, after a copy of its public half" \
+            "added|mine@example.org vault@example.org" "$OUT|$(in_agent)"
+        run "" ssh-remove ssh-1
+    done
+    BW_ITEM="$SSH_ITEM"
+    unset VRAW pasted
     check "and the list says so" "false" "$(loaded_of)"
     run "" ssh-remove ssh-1
     check "a key the vault did not add: said, and exit 1" "1|The vault did not add that key." "$ST|$ERRS"

@@ -368,6 +368,25 @@ the lock after; the screen's lock leaving it under `restart` and `never` and
 taking it out under `screen`; and the vault's Lock under `never` taking it
 out.
 
+**A key pasted into the vault is laid out as `ssh-keygen` writes one** before
+`ssh-add` reads it. A key copied through the clipboard -- from a file or a
+terminal, or into Bitwarden's import from the clipboard -- keeps what the paste
+gave it: most selections end on the armour's last line with no newline after
+it, a Windows copy ends each line with a carriage return, and a paste can bring
+blank lines around it or indent it. OpenSSH loads none of these from stdin,
+and *Add to agent* failed on each with `ssh-add`'s "invalid format" (OpenSSH
+10.6p2; "error in libcrypto" under 9.6), where the same key from its file
+loaded. So `jq` takes each line's carriage return and the blanks at either end
+off, drops the blank lines at the key's two ends, and ends it in one newline,
+on the pipe, so the private half still reaches no variable. A blank line inside
+the key, which an encrypted PEM key's headers end with, is kept. **Run**: each
+form, after a copy of the key's public half, into a real `ssh-agent`, and each
+step of the layout taken out in turn failing its own case; and an Ed25519 key
+and a PEM RSA key in each form, with spaces after each line besides, against
+OpenSSH 9.6 and 10.6p2: the Ed25519 key refused in every form before and
+loaded after, the PEM key, which OpenSSL reads more leniently, refused only
+indented before and loaded in every form after.
+
 **The agent the session's terminals use**: `SSH_AUTH_SOCK` where this process
 has it, else the one systemd's user manager holds, since the shell is not
 always started with the environment a terminal gets, else gcr's socket in the

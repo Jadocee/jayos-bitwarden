@@ -1078,8 +1078,26 @@ case "${1:-status}" in
         # parse, a constraint it does not support. Its stderr carries none of
         # the key, which reaches it on stdin. Worded to follow the popup's
         # "Couldn't add the key to the SSH agent.", which it would repeat.
+        #
+        # Laid out as ssh-keygen writes a key before ssh-add reads it. A key
+        # pasted into the vault -- copied to the clipboard from a file or a
+        # terminal, or through Bitwarden's import from the clipboard -- keeps
+        # what the paste gave it, and OpenSSH loads none of these: the
+        # armour's last line with no newline after it, as most selections
+        # end; a carriage return at each line's end, from a Windows copy;
+        # blank lines before or after; a line indented, or with spaces after
+        # it. Each failed with "invalid format" alone under OpenSSH 10.6p2,
+        # and "error in libcrypto" under 9.6 (both run), where the same key
+        # from its file loaded. So each line
+        # loses its carriage return and the blanks at either end, the blank
+        # lines at either end go, and the key ends in one newline; a blank
+        # line inside, which an encrypted PEM key's headers end with, stays.
+        # All of it in jq, on the pipe, so the private half still reaches no
+        # variable.
         if ! agent_why=$(with_session bw get item "$id" 2>/dev/null \
-                | jq -j '.sshKey.privateKey // empty' 2>/dev/null \
+                | jq -j '.sshKey.privateKey // empty | gsub("\r"; "") | split("\n")
+                         | map(gsub("\\A[ \t]+|[ \t]+\\z"; "")) | join("\n")
+                         | gsub("\\A\n+|\n+\\z"; "") | select(length > 0) | . + "\n"' 2>/dev/null \
                 | SSH_AUTH_SOCK="$sock" ssh-add -q - 2>&1 >/dev/null); then
             unset pub
             agent_why=$(printf '%s\n' "$agent_why" | tr -d '\r' | sed -n '/[^[:space:]]/{p;q;}')
