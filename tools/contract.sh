@@ -9,16 +9,18 @@
 # and the lines above say which file. 2: could not run -- a source this reads
 # is missing -- which is not the same answer as "current".
 #
-# Six files are made here, from the code and never by hand: a contract written
-# by hand beside the code would be a second description of it, and the two
-# would drift. verbs.txt from the dispatch of src/jayos-bitwarden;
+# Seven files are made here, from the code and never by hand: a contract
+# written by hand beside the code would be a second description of it, and the
+# two would drift. verbs.txt from the dispatch of src/jayos-bitwarden;
 # status-keys.txt from the objects its JSON verbs print, status's own first,
 # then die_json's, then the rest; item-keys.txt from the object list's jq
 # program makes of each item; agent-keys.txt from the objects agent prints;
 # runtime.txt from what the command reads and writes -- each environment
-# variable it reads, the state under the runtime directory, the extension's
-# managed-storage file, authorized_keys and gcr's agent socket; and steps.txt
-# from packaging/steps.sh's dispatch.
+# variable it reads, the state under the runtime directory, the session kept
+# under the state directory under never, the extension's managed-storage
+# file, authorized_keys and gcr's agent socket; lock-on.txt from the words
+# the command takes for BW_LOCK_ON, LOCK_ON_WORDS; and steps.txt from
+# packaging/steps.sh's dispatch.
 #
 # files.txt is the other kind: a promise, written by hand, of where the
 # package puts things, which JayOS reads to know where the command is.
@@ -97,11 +99,12 @@ agent_keys() { # agent_keys <code>
 # What the command reads and writes, in the order the code names it: each
 # variable it reads with a default, `${NAME:-...}`, which is how every one of
 # them is read; then the state directory under the runtime directory, the
-# session in it and the SSH keys' public halves; the extension's
-# managed-storage file under the home directory, by the extension's id;
-# authorized_keys; and gcr's agent socket.
+# session in it and the SSH keys' public halves; the directory and the
+# session kept under the person's state directory under never; the
+# extension's managed-storage file under the home directory, by the
+# extension's id; authorized_keys; and gcr's agent socket.
 runtime() { # runtime <code>
-    local text=$1 env state session ssh pub ext_id manifest keys gcr
+    local text=$1 env state session ssh pub never never_session ext_id manifest keys gcr
     env=$(grep -oE '\$\{[A-Z][A-Z0-9_]*:-' <<<"$text" | sed -E 's/^\$\{//; s/:-$//' | awk '!seen[$0]++')
     [[ -n "$env" ]] || die "read no environment variable from src/jayos-bitwarden"
     state=$(sed -n -E 's|^STATE_DIR="\$RUNTIME/quickshell/([^"]+)"$|\1|p' <<<"$text")
@@ -112,6 +115,10 @@ runtime() { # runtime <code>
     [[ -n "$ssh" ]] || die "read no SSH_DIR under STATE_DIR from src/jayos-bitwarden"
     pub=$(grep -oE '> "\$SSH_DIR/\$id(\.[a-z]+)"' <<<"$text" | sed -E 's/.*\$id(\.[a-z]+)"$/\1/' | head -n 1)
     [[ -n "$pub" ]] || die "read no file written under SSH_DIR from src/jayos-bitwarden"
+    never=$(sed -n -E 's|^NEVER_DIR="\$STATE_HOME/([^"]+)"$|\1|p' <<<"$text")
+    [[ -n "$never" ]] || die "read no NEVER_DIR under the state directory from src/jayos-bitwarden"
+    never_session=$(sed -n -E 's|^NEVER_SESSION="\$NEVER_DIR/([^"]+)"$|\1|p' <<<"$text")
+    [[ -n "$never_session" ]] || die "read no NEVER_SESSION under NEVER_DIR from src/jayos-bitwarden"
     ext_id=$(sed -n -E "s|^EXT_ID='([^']+)'\$|\\1|p" <<<"$text")
     [[ -n "$ext_id" ]] || die "read no EXT_ID from src/jayos-bitwarden"
     manifest=$(sed -n -E 's|^EXT_MANIFEST="\$\{BW_MANAGED_STORAGE:-\$HOME/([^}]+)\}/\$EXT_ID\.json"$|\1|p' <<<"$text")
@@ -125,13 +132,21 @@ runtime() { # runtime <code>
     printf 'writes $RUN/%s/\n' "$state"
     printf 'writes $RUN/%s/%s\n' "$state" "$session"
     printf 'writes $RUN/%s/%s/<id>%s\n' "$state" "$ssh" "$pub"
+    printf 'writes $STATE/%s/\n' "$never"
+    printf 'writes $STATE/%s/%s\n' "$never" "$never_session"
     printf 'writes ~/%s/%s.json\n' "$manifest" "$ext_id"
     printf 'reads ~/%s\n' "$keys"
     printf 'reads $XDG_RUNTIME_DIR/%s\n' "$gcr"
 }
 
+# The words BW_LOCK_ON takes, from the one line that lists them, in its
+# order: the first is the default, which any other word is read as.
+lock_on_words() { # lock_on_words <code>
+    sed -n -E 's/^LOCK_ON_WORDS=\(([a-z ]+)\)$/\1/p' <<<"$1" | tr ' ' '\n' | grep -v '^$'
+}
+
 generate() { # generate <dir>
-    local dir=$1 text verbs status item agent reads steps
+    local dir=$1 text verbs status item agent reads words steps
     text=$(code "$CLI")
     verbs=$(dispatch "$text")
     [[ -n "$verbs" ]] || die "read no verbs from src/jayos-bitwarden's dispatch"
@@ -142,6 +157,8 @@ generate() { # generate <dir>
     agent=$(agent_keys "$text")
     [[ -n "$agent" ]] || die "read no keys from the objects src/jayos-bitwarden's agent prints"
     reads=$(runtime "$text") || exit 1
+    words=$(lock_on_words "$text")
+    [[ -n "$words" ]] || die "read no LOCK_ON_WORDS from src/jayos-bitwarden"
     steps=$(sed -n -E 's/^    ([a-z]+)\)[[:space:]]+step_[a-z]+.*;;$/\1/p' "$STEPS")
     [[ -n "$steps" ]] || die "read no verbs from packaging/steps.sh's dispatch"
 
@@ -169,9 +186,16 @@ generate() { # generate <dir>
       printf '%s\n' "# \$TMPDIR, or /tmp. BW_MANAGED_STORAGE and SSHD_AUTHORIZED_KEYS stand in for the directory of"
       printf '%s\n' "# the first and the path of the second. BW_IDLE_LOCK and BW_CLIPBOARD_SECONDS are the shell's"
       printf '%s\n' "# settings, in seconds: 900 and 30 where none is given or a value is not a whole number."
-      printf '%s\n' "# BW_LOCK_ON is the third, when the vault locks by itself: idle, screen or restart, and idle"
-      printf '%s\n' "# where it is none of them."
+      printf '%s\n' "# BW_LOCK_ON is the third, when the vault locks by itself: one of lock-on.txt's words, and"
+      printf '%s\n' "# idle where it is none of them. \$STATE is \$XDG_STATE_HOME where it is an absolute path, else"
+      printf '%s\n' "# ~/.local/state: the person's state directory, on the disk. Under never the session is kept"
+      printf '%s\n' "# there in place of \$RUN, in the same two lines and the same modes, and every run but"
+      printf '%s\n' "# version moves a session \$RUN holds into it; under the other words every such run wipes a"
+      printf '%s\n' "# session kept there, and lock and logout wipe both."
       printf '%s\n' "$reads"; } > "$dir/runtime.txt"
+    { header "The words jayos-bitwarden takes for BW_LOCK_ON, when the vault locks by itself, the first the default, which any other word is read as." \
+          "LOCK_ON_WORDS in src/jayos-bitwarden"
+      printf '%s\n' "$words"; } > "$dir/lock-on.txt"
     { header "The verbs of packaging/steps.sh, which JayOS's recipe calls, with their arguments." \
           "packaging/steps.sh's dispatch"
       local v
@@ -185,7 +209,7 @@ generate "$WORK/new"
 
 if [[ "${1:-}" == --write ]]; then
     cp "$WORK/new"/*.txt "$OUT/" || die "could not write contract/"
-    echo "  contract/: verbs.txt, status-keys.txt, item-keys.txt, agent-keys.txt, runtime.txt and steps.txt rewritten"
+    echo "  contract/: verbs.txt, status-keys.txt, item-keys.txt, agent-keys.txt, runtime.txt, lock-on.txt and steps.txt rewritten"
     exit 0
 fi
 [[ -z "${1:-}" ]] || { echo "usage: tools/contract.sh [--write]" >&2; exit 2; }

@@ -10,19 +10,26 @@
 # $TMPDIR, or /tmp. BW_MANAGED_STORAGE and SSHD_AUTHORIZED_KEYS stand in for the directory of
 # the first and the path of the second. BW_IDLE_LOCK and BW_CLIPBOARD_SECONDS are the shell's
 # settings, in seconds: 900 and 30 where none is given or a value is not a whole number.
-# BW_LOCK_ON is the third, when the vault locks by itself: idle, screen or restart, and idle
-# where it is none of them.
+# BW_LOCK_ON is the third, when the vault locks by itself: one of lock-on.txt's words, and
+# idle where it is none of them. $STATE is $XDG_STATE_HOME where it is an absolute path, else
+# ~/.local/state: the person's state directory, on the disk. Under never the session is kept
+# there in place of $RUN, in the same two lines and the same modes, and every run but
+# version moves a session $RUN holds into it; under the other words every such run wipes a
+# session kept there, and lock and logout wipe both.
 env BW_IDLE_LOCK
 env BW_LOCK_ON
 env BW_CLIPBOARD_SECONDS
 env XDG_RUNTIME_DIR
 env QS_LOGIND_RUNTIME
+env XDG_STATE_HOME
 env SSH_AUTH_SOCK
 env BW_MANAGED_STORAGE
 env SSHD_AUTHORIZED_KEYS
 writes $RUN/bitwarden/
 writes $RUN/bitwarden/session
 writes $RUN/bitwarden/ssh/<id>.pub
+writes $STATE/quickshell/bitwarden/
+writes $STATE/quickshell/bitwarden/session
 writes ~/.mozilla/managed-storage/{446900e4-71c2-419f-a6a7-df9c091e268b}.json
 reads ~/.ssh/authorized_keys
 reads $XDG_RUNTIME_DIR/gcr/ssh

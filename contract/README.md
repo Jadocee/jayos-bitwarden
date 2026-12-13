@@ -7,13 +7,16 @@ shell's settings:
 its vault popup signs in, unlocks, lists, copies, archives and loads SSH keys
 through it; its control room's Bitwarden page and its setup wizard ask
 `status` and `agent`; its lock screen runs `lock --screen`; its install runs
-`extension-server`; and its doctor reads `status` and checks the session
-file's path and mode. It builds this package with a recipe of its own, from
-another repository. These files are what the two sides agree on, in a form
-each side can test against without the other's code. JayOS vendors a copy of
-this directory, records the release it came from and each file's sha256, and
-holds its side to the copy -- a release's copy, since JayOS builds the release
-its recipe pins and vendors the same one (`docs/RELEASES.md`).
+`extension-server`; its doctor reads `status` and checks the session file's
+path and mode; and its `bitwarden.sh lock-on` reads `lock-on.txt` of the
+package installed, under `/usr/share/jayos-bitwarden/contract/`, to know
+whether the setting the shell hands on is one that package keeps. It builds
+this package with a recipe of its own, from another repository. These files
+are what the two sides agree on, in a form each side can test against
+without the other's code. JayOS vendors a copy of this directory, records the
+release it came from and each file's sha256, and holds its side to the copy
+-- a release's copy, since JayOS builds the release its recipe pins and
+vendors the same one (`docs/RELEASES.md`).
 
 | File | What it is | Made by |
 |---|---|---|
@@ -22,7 +25,8 @@ its recipe pins and vendors the same one (`docs/RELEASES.md`).
 | `status-keys.txt` | The keys of the objects `status`, `login`, `apikey`, `server`, `logout`, `unlock` and `lock` print. JayOS may read these and no others. | generated |
 | `item-keys.txt` | The keys of each item in the array `list` prints. JayOS may read these and no others. | generated |
 | `agent-keys.txt` | The keys of the object `agent` prints. JayOS may read these and no others. | generated |
-| `runtime.txt` | What the command reads and writes: the variables it reads, the session and the SSH keys' public halves under the runtime directory, the browser extension's managed-storage file, `authorized_keys` and gcr's agent socket. JayOS's doctor checks the session's path and mode there, and its `bitwarden.sh` wipes a session left there when this package is not installed. | generated |
+| `runtime.txt` | What the command reads and writes: the variables it reads, the session and the SSH keys' public halves under the runtime directory, the session kept under the person's state directory under `never`, the browser extension's managed-storage file, `authorized_keys` and gcr's agent socket. JayOS's doctor checks the session's path and mode there, and its `bitwarden.sh` wipes a session left there when this package is not installed. | generated |
+| `lock-on.txt` | The words `BW_LOCK_ON` takes, the first the default, which any other word is read as. JayOS may hand these and no others, and reads the installed package's copy to know which it keeps: a package with no `lock-on.txt`, 1.0.0, keeps `idle`, `screen` and `restart`. | generated |
 | `steps.txt` | The verbs of `packaging/steps.sh` and their arguments: everything JayOS's recipe calls. | generated |
 | `files.txt` | Every path the package installs, relative to `/`. JayOS reads it for where the command is; `tests/shell/test-packaging.sh` holds `steps.sh package` to it exactly, both ways. | hand |
 
@@ -56,18 +60,24 @@ runs each of them:
   meaning the default; and `BW_LOCK_ON`, when the vault locks by itself:
   `idle`, after `BW_IDLE_LOCK` unused and when the screen locks; `screen`,
   only when the screen locks; `restart`, only when the runtime directory
-  goes; any other value `idle`. Nothing reads `settings.json`.
-- `lock` locks under every setting: the session key wiped, and the SSH keys
-  the vault loaded taken out of the agent. `lock --screen` is the screen
-  locking, and does the same but under `restart`, where it changes nothing
-  and answers `unlocked`, or `locked` where there was no session. An idle
-  expiry wipes the key alone: the SSH keys stay in the agent until a lock or
-  `logout`, and `ssh-add` loads them with no lifetime.
+  goes; `never`, only at `lock` or `logout`, the session kept on the disk;
+  any other value `idle`. Nothing reads `settings.json`.
+- `lock` locks under every setting: the session key wiped, wherever it is
+  kept, and the SSH keys the vault loaded taken out of the agent. `lock
+  --screen` is the screen locking, and does the same but under `restart` and
+  `never`, where it changes nothing and answers `unlocked`, or `locked` where
+  there was no session. An idle expiry wipes the key alone: the SSH keys stay
+  in the agent until a lock or `logout`, and `ssh-add` loads them with no
+  lifetime.
 - `version` prints the package's version, `MAJOR.MINOR.PATCH`, and makes
   nothing.
 - The session is `$RUN/bitwarden/session`, mode 0600, in directories of mode
   0700: two lines, the time it expires in seconds since the epoch, then the
-  key.
+  key. Under `never` it is `$STATE/quickshell/bitwarden/session` in its place,
+  `$STATE` being `$XDG_STATE_HOME` or `~/.local/state`, with the same lines
+  and modes. Every verb but `version` moves a session `$RUN` holds there under
+  `never`, and wipes one kept there under any other setting, so a change of
+  the setting takes effect at the next verb, `status` among them.
 
 The generated files are made by `tools/contract.sh`, which reads the code
 rather than describing it, and which fails when any of them differs from
