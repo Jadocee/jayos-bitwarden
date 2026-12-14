@@ -149,7 +149,7 @@
 
 set -uo pipefail
 
-VERSION_TEXT=1.1.0
+VERSION_TEXT=1.2.0
 
 # seconds_or <value> <default>: the value where it is a whole number of
 # seconds, read in base 10, else the default.
@@ -1042,13 +1042,20 @@ case "${1:-status}" in
     # restore item, which brings one back from the archive as from the trash:
     # bitwarden/clients#16502, read). Premium's, and not an organisation's
     # item: bw's own reason is said where it refuses, as sync's is.
-    archive|unarchive)
+    archive|unarchive|delete)
         installed || exit 1
         id="${2:-}"
         ssh_id_ok "$id" || { echo "usage: $(basename "$0") $1 <id>" >&2; exit 1; }
         read_session >/dev/null || { echo "$LOCKED_WHY" >&2; exit 1; }
-        if [[ "$1" == archive ]]; then verb=(archive item "$id"); done_word=archived
-        else verb=(restore item "$id"); done_word=unarchived; fi
+        # delete is bw's own, without --permanent: the item goes to the
+        # vault's trash, where Bitwarden keeps it 30 days and `bw restore
+        # item` brings it back, as it does from the archive. A permanent
+        # delete is the web vault's, where the trash is in sight.
+        case "$1" in
+            archive) verb=(archive item "$id"); done_word=archived ;;
+            unarchive) verb=(restore item "$id"); done_word=unarchived ;;
+            delete) verb=(delete item "$id"); done_word=deleted ;;
+        esac
         # BW_NOINTERACTION, which bw reads in place of asking (the pull
         # request's own prompts say so), with stdin from nothing: a question
         # put to a popup's process would wait for ever.
@@ -1169,7 +1176,7 @@ case "${1:-status}" in
         ;;
 
     *)
-        echo "usage: $(basename "$0") status|login|apikey|server|logout|unlock|lock|list|copy|totp|sync|archive|unarchive|ssh-add|ssh-remove|agent|extension-server|version" >&2
+        echo "usage: $(basename "$0") status|login|apikey|server|logout|unlock|lock|list|copy|totp|sync|archive|unarchive|delete|ssh-add|ssh-remove|agent|extension-server|version" >&2
         exit 1
         ;;
 esac
