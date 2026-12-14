@@ -919,9 +919,21 @@ case "${1:-status}" in
         # Archived alone. A refused second list is no archive, never a failed
         # list. Joined on stdin, not as arguments: a vault of a few hundred
         # items is past the 128 KiB Linux allows one argument.
-        active=$(with_session bw list items 2>/dev/null) || active=""
+        #
+        # The two at once, not one after the other: each is a bw, a Node
+        # program that takes half a second to start before it reads the
+        # vault, and every list -- the popup's at each open, after an unlock,
+        # a sign-in and a sync -- waited for both in turn. bw locks its data
+        # file for each read and write (proper-lockfile, in its
+        # LowdbStorageService), so two at once take turns at the file and
+        # start, read and decrypt side by side. The archive's list comes
+        # through a pipe of its own, never a file: what bw lists is the vault
+        # decrypted, passwords and all, before jq takes the fields above.
+        exec {archived_fd}< <(with_session bw list items --archived 2>/dev/null)
+        active=$(exec {archived_fd}<&-; with_session bw list items 2>/dev/null) || active=""
+        archived=$(cat <&"$archived_fd") || archived='[]'
+        exec {archived_fd}<&-
         jq -e 'type == "array"' >/dev/null 2>&1 <<<"$active" || { echo '[]'; exit 0; }
-        archived=$(with_session bw list items --archived 2>/dev/null) || archived='[]'
         jq -e 'type == "array"' >/dev/null 2>&1 <<<"$archived" || archived='[]'
         printf '%s\n%s\n' "$active" "$archived" | jq -cs 'add | unique_by(.id)' 2>/dev/null \
             | jq -c --argjson agent "$agent_keys" --argjson allowed "$allowed_keys" '
