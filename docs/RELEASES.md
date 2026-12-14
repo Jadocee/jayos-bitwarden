@@ -91,7 +91,11 @@ taken from the environment and `version` added, which JayOS's recipe pins.
 lays a pasted SSH key out as `ssh-keygen` writes one before the agent reads
 it. A minor release: the contract's files keep their schema, `VERSION` 1, and
 JayOS reads a package with no `lock-on.txt` as 1.0.0, which keeps `idle`,
-`screen` and `restart`.
+`screen` and `restart`. 1.2.0 adds `delete`, an item into the vault's trash
+through `bw delete item`, which JayOS's vault popup offers only where the
+installed package's `contract/verbs.txt` names it, and asks `bw` for the
+vault's and the archive's lists at once. A minor release again: a verb more,
+the contract's schema the same.
 
 ## What has run, and what has only been read
 
@@ -105,8 +109,8 @@ with git and keys with ssh-keygen; `tests/shell/test-check.sh`, the check's
 own list of scripts and its ShellCheck step; and `tools/check.sh` over the
 whole, ShellCheck 0.11.0 among it, the archive the workflow pinned then.
 
-Run on GitHub: the release workflow for v1.0.0, which verified the tag,
-passed `tools/check.sh` and published the release.
+Run on GitHub: the release workflow for v1.0.0 and for v1.1.0, each of which
+verified the tag, passed `tools/check.sh` and published the release.
 
 Read, not run: makepkg over either recipe; pacman installing what it makes;
-and the workflow over any tag since v1.0.0.
+and the workflow over any tag since v1.1.0.
