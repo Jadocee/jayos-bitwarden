@@ -290,9 +290,23 @@ the feature; without either it lists the others again, and a `bw` from before
 it refuses the flag. So both are asked, joined by id, and each item's
 `archivedDate` says which it is; a refused second list is no archive, never a
 failed list. The two are joined on stdin, since a vault of a few hundred items
-is past the 128 KiB Linux allows one argument. **Run**: both lists, a refusal,
-the vault's own items answered twice, a list that does not parse, and 1200
-items. **Read**: the archive, from bitwarden/clients#16502.
+is past the 128 KiB Linux allows one argument. **The two are asked at once**,
+where each waited for the other: a `bw` takes about half a second to start
+before it reads anything, and every list -- JayOS's popup at each open, after
+an unlock, a sign-in and a sync -- paid it twice in turn. `bw` locks its data
+file for each read and write (`LowdbStorageService`, through proper-lockfile),
+so two at once take turns at the file and start, read and decrypt side by
+side. The archive's list comes back through a pipe, never a file, since what
+`bw` lists is the vault decrypted. With a stand-in `bw` that takes half a
+second, a list took about 1,080 ms and takes 560; two runs of a real `bw`
+2026.11.2's `status`, signed out, took 1,000 ms in turn and 570 at once, on
+four cores. **Run**: both lists, each
+started while the other ran and no file of the archive's left, a refusal, the
+vault's own items answered twice, a list that does not parse, and 1200 items.
+**Read**: the archive, from bitwarden/clients#16502, and `bw`'s lock on its
+data file, from `apps/cli/src/platform/services/lowdb-storage.service.ts` and
+the CLI's service container, which turns the lock on, at bitwarden/clients'
+`main`.
 
 ## Copying, the clipboard and its history
 

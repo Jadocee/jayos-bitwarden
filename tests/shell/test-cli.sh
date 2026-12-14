@@ -67,7 +67,7 @@ REAL_SSH_KEYGEN=$(command -v ssh-keygen 2>/dev/null || true)
 KNOBS=(BW_STATUS BW_ERR BW_KEY BW_RC BW_ITEM BW_NOTES BW_VALUE BW_LIST BW_LIST_FILE BW_ARCHIVED
        BW_ARCHIVED_REFUSED BW_LOCK_SEES WL_SENSITIVE_SUPPORTED SYSTEMD_SOCK SSH_AUTH_SOCK
        BW_IDLE_LOCK BW_CLIPBOARD_SECONDS BW_LOCK_ON BW_MANAGED_STORAGE SSHD_AUTHORIZED_KEYS QS_RUNTIME
-       XDG_STATE_HOME)
+       XDG_STATE_HOME BW_LIST_MEET)
 unset "${KNOBS[@]}" SSH_AGENT_PID
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/jayos-bitwarden-cli.XXXXXX")" || exit 2
@@ -175,7 +175,17 @@ case "$1 ${2:-}" in
     "get password"|"get username"|"get totp")
                       [[ -n "${BW_VALUE:-}" ]] || { echo "Not found." >&2; exit 1; }
                       printf '%s' "$BW_VALUE"; exit 0 ;;
-    "list items")     if [[ "${3:-}" == --archived ]]; then
+    "list items")     # Each list waits, where a case asks, for the other to
+                      # have started, and says whether it did: two asked one
+                      # after the other never meet.
+                      if [[ -n "${BW_LIST_MEET:-}" ]]; then
+                          mine=active other=archived
+                          [[ "${3:-}" == --archived ]] && mine=archived other=active
+                          : > "$BW_LIST_MEET.$mine"
+                          for _ in $(seq 50); do [[ -e "$BW_LIST_MEET.$other" ]] && break; sleep 0.1; done
+                          if [[ -e "$BW_LIST_MEET.$other" ]]; then echo "$mine met"; else echo "$mine alone"; fi >> "$BW_LIST_MEET.log"
+                      fi
+                      if [[ "${3:-}" == --archived ]]; then
                           [[ -n "${BW_ARCHIVED_REFUSED:-}" ]] && { echo "error: unknown option '--archived'" >&2; exit 1; }
                           printf '%s' "${BW_ARCHIVED:-[]}"; exit 0
                       fi
@@ -1289,9 +1299,13 @@ step "archived items: listed apart, and archived and brought back through bw"
 session_for 3600
 ACTIVE='[{"id":"a-1","type":1,"name":"Bank","login":{"username":"me"}}]'
 ARCHIVED='[{"id":"z-9","type":1,"name":"Old forum","archivedDate":"2026-11-01T00:00:00.000Z","login":{"username":"me"}}]'
-BW_LIST="$ACTIVE" BW_ARCHIVED="$ARCHIVED" run "" list
-check "both lists are asked for: the vault's, then the archive's" \
-    "list items|list items --archived" "$(argv_of)"
+BW_LIST="$ACTIVE" BW_ARCHIVED="$ARCHIVED" BW_LIST_MEET="$WORK/meet" run "" list
+check "both lists are asked for, the vault's and the archive's" \
+    "list items|list items --archived" "$(argv_of | tr '|' '\n' | LC_ALL=C sort | paste -sd '|' -)"
+check "  at once, each started while the other ran" \
+    "active met|archived met" "$(LC_ALL=C sort "$WORK/meet.log" 2>/dev/null | paste -sd '|' -)"
+check "  and the archive's through a pipe, no file of it left beside the session" "" \
+    "$(find "${SESSION%/*}" -type f ! -name session 2>/dev/null)"
 check "and each item is in the list once, marked by its archivedDate" "a-1:false z-9:true" \
     "$(jq -r '[.[] | "\(.id):\(.archived)"] | join(" ")' <<< "$OUT")"
 # Without Premium bw lists the vault again for --archived: no item is twice,
