@@ -24,7 +24,7 @@
 # whose diff nobody can read.
 
 pkgname=jayos-bitwarden
-pkgver=1.2.0
+pkgver=1.3.0
 pkgrel=1
 pkgdesc="The Bitwarden vault for the JayOS shell: sign-in, unlock and lock, the items without their secrets, an item viewed, edited and made, a secret copied and cleared, SSH keys made and put in the session's agent, and Secrets Manager through bws, from the command the shell runs"
 # One bash script, the same on every architecture.
