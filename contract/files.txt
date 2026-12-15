@@ -10,10 +10,14 @@ usr/share/jayos-bitwarden/contract/README.md
 usr/share/jayos-bitwarden/contract/VERSION
 usr/share/jayos-bitwarden/contract/agent-keys.txt
 usr/share/jayos-bitwarden/contract/files.txt
+usr/share/jayos-bitwarden/contract/item-detail-keys.txt
 usr/share/jayos-bitwarden/contract/item-keys.txt
 usr/share/jayos-bitwarden/contract/lock-on.txt
 usr/share/jayos-bitwarden/contract/runtime.txt
+usr/share/jayos-bitwarden/contract/sm-item-keys.txt
+usr/share/jayos-bitwarden/contract/sm-status-keys.txt
 usr/share/jayos-bitwarden/contract/status-keys.txt
 usr/share/jayos-bitwarden/contract/steps.txt
+usr/share/jayos-bitwarden/contract/totp-keys.txt
 usr/share/jayos-bitwarden/contract/verbs.txt
 usr/share/licenses/jayos-bitwarden/LICENSE

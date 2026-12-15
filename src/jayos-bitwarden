@@ -28,11 +28,21 @@
 #                                       state
 #   jayos-bitwarden list                items as a JSON array -- no secrets; []
 #                                       with no session to list them with
+#   jayos-bitwarden item <id>           one item as JSON, for viewing and
+#                                       editing -- no secrets. Below, ONE ITEM,
+#                                       ITS SECRETS AND ITS EDITS
 #   jayos-bitwarden copy <id> <field>   password | username | totp | notes
 #                                       | number | code (a card) | email (an identity)
-#                                       | publickey | fingerprint (an SSH key),
+#                                       | publickey | fingerprint (an SSH key)
+#                                       | field:<name> (a custom field),
 #                                       onto the clipboard: "<field> copied"
+#   jayos-bitwarden reveal <id> <field> password | totp | number | code
+#                                       | privatekey | field:<name>: the one
+#                                       secret on stdout, for a person who
+#                                       asked to see it
 #   jayos-bitwarden totp <id>           print a code, for display
+#   jayos-bitwarden totp-now <id>       JSON: the code, its period, the seconds
+#                                       it has left and its digits
 #   jayos-bitwarden sync                refresh the vault: "synced"
 #   jayos-bitwarden archive <id>        an item into the vault's archive, out of
 #                                       search and autofill, where the account
@@ -40,9 +50,26 @@
 #                                       ITEMS
 #   jayos-bitwarden unarchive <id>      that item back into the vault:
 #                                       "unarchived"
+#   jayos-bitwarden delete <id>         that item into the vault's trash:
+#                                       "deleted"
+#   jayos-bitwarden edit <id>           a JSON patch on stdin. JSON: the id
+#   jayos-bitwarden create              a new item's JSON on stdin. JSON: its id
 #   jayos-bitwarden ssh-add <id>        an SSH key into the session's agent, until
 #                                       the vault locks: "added"
 #   jayos-bitwarden ssh-remove <id>     that key out of the agent again: "removed"
+#   jayos-bitwarden ssh-create          a new Ed25519 key made into an item,
+#                                       its name on stdin. JSON: its id, public
+#                                       half and fingerprint
+#   jayos-bitwarden ssh-import          a private key on stdin made into an
+#                                       item. JSON as ssh-create's
+#   jayos-bitwarden generate [<flag>...]
+#                                       a new password or passphrase, printed,
+#                                       or with --copy put on the clipboard.
+#                                       Below, GENERATING
+#   jayos-bitwarden sm-<verb> ...       Bitwarden Secrets Manager, through bws:
+#                                       status, token, forget, projects, list,
+#                                       copy, reveal, create, edit and delete.
+#                                       Below, SECRETS MANAGER
 #   jayos-bitwarden agent               JSON: whether this session has an SSH
 #                                       agent, for the setup wizard
 #   jayos-bitwarden extension-server [<url>]
@@ -54,10 +81,18 @@
 #
 # With no verb it answers status. The verbs that answer in JSON exit 0 whatever
 # they say, since what happened is in the answer, which the shell parses
-# whatever the status. The others exit 0 having done what they say, and
-# otherwise non-zero with a line saying why: on stderr, or on stdout for
-# extension-server, whose one line is its answer either way. An unknown verb
-# is the usage on stderr, and 1.
+# whatever the status -- all but item, totp-now, edit, create, ssh-create,
+# ssh-import, generate --copy and the sm- verbs but sm-status, which answer
+# as the others do.
+# The others exit 0 having done what they say, and otherwise non-zero with a
+# line saying why: on stderr, or on stdout for extension-server, whose one
+# line is its answer either way. An unknown verb is the usage on stderr, and 1.
+#
+# NO SECRET IN AN ARGUMENT, this command's or any program's it runs: /proc
+# shows every process's argv to every account on the machine. A secret comes
+# in on stdin, goes to bw and secret-tool on their stdin and to bw and bws in
+# their own environment, and reaches jq and ssh-keygen through a pipe or a
+# file of the runtime directory's, never --arg.
 #
 # MOVED FROM JayOS, with everything of the vault's but its popup, its pages and
 # the browser's own passwords. These verbs were JayOS's
@@ -375,6 +410,15 @@ forget_session() {
 # leave alone a key somebody added there by other means.
 SSH_DIR="$STATE_DIR/ssh"
 
+# A private key laid out as ssh-keygen writes one, as a jq filter over the
+# key's text: each line's carriage return and the blanks at either end taken
+# off, the blank lines at the key's two ends dropped, and one newline after
+# it; a blank line inside, which an encrypted PEM key's headers end with,
+# kept. ssh-add says why (below, at its arm), and ssh-import reads a pasted
+# key through it before ssh-keygen does, for the same reason.
+KEY_LAYOUT='gsub("\r"; "") | split("\n") | map(gsub("\\A[ \t]+|[ \t]+\\z"; "")) | join("\n")
+    | gsub("\\A\n+|\n+\\z"; "") | select(length > 0) | . + "\n"'
+
 # Two reasons several verbs give, said once. "locked" alone was the whole of
 # the first, which the popup drew as "Locked" with nothing to do about it.
 LOCKED_WHY="The vault has locked, so unlock it to go on."
@@ -400,8 +444,11 @@ agent_socket() {
 }
 
 # An item id as bw writes them, so it can name a file: a UUID's letters,
-# digits and dashes, and nothing that climbs out of SSH_DIR.
-ssh_id_ok() { [[ "$1" =~ ^[A-Za-z0-9-]+$ ]]; }
+# digits and dashes, and nothing that climbs out of SSH_DIR. Every verb that
+# takes an item's or a secret's id holds it to this before bw or bws sees it,
+# so a word that is not one -- a path, or an option, which a dash in front
+# would make it to bw and to bws -- is refused here.
+id_ok() { [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9-]*$ ]]; }
 
 forget_ssh_keys() {
     [[ -d "$SSH_DIR" ]] || return 0
@@ -605,6 +652,456 @@ extension_server() {
     rm -f "$tmp"
     echo "could not write $EXT_MANIFEST"
     return 1
+}
+
+# ── one item, its secrets and its edits ──────────────────────────────────────
+#
+# ONE ITEM, ITS SECRETS AND ITS EDITS. `item` is what JayOS's edit form draws:
+# every field of the item but its secrets, which list leaves out for the
+# reason it gives, with whether each secret is there in its place, so that the
+# form can say a password is saved beside a box that does not show it. A
+# hidden custom field's value is null, never its value. A note's text is
+# shown: the list already says an item is a note, and the popup copies it.
+# `reveal` is the one verb that prints a secret, for a person who asked the
+# form to show it, and `copy` puts one on the clipboard. `edit` and `create`
+# take the item as JSON on stdin, merge it with what bw has, and hand it to
+# `bw encode` and `bw edit item` or `bw create item` on their stdin: bw's own
+# way, which reads the encoded JSON from stdin where no argument gives it
+# (edit.command.ts and vault/create.command.ts in bitwarden/clients' apps/cli,
+# read).
+
+# The item `item` prints, as jq makes it of what bw get item answers: a
+# kind's keys under the kind's name, and only for an item of that kind.
+# tools/contract.sh runs this program over an item of each kind for
+# contract/item-detail-keys.txt.
+ITEM_VIEW='
+{
+    id: .id,
+    type: .type,
+    name: (.name // ""),
+    notes: (.notes // ""),
+    favorite: (.favorite // false),
+    folderId: (.folderId // ""),
+    archived: ((.archivedDate // null) != null)
+}
++ (if .type == 1 then {login: {
+    username: (.login.username // ""),
+    uris: [(.login.uris // [])[] | .uri // empty],
+    hasPassword: ((.login.password // "") != ""),
+    hasTotp: ((.login.totp // "") != "")
+}} else {} end)
++ (if .type == 3 then {card: {
+    cardholderName: (.card.cardholderName // ""),
+    brand: (.card.brand // ""),
+    expMonth: (.card.expMonth // ""),
+    expYear: (.card.expYear // ""),
+    hasNumber: ((.card.number // "") != ""),
+    hasCode: ((.card.code // "") != "")
+}} else {} end)
++ (if .type == 4 then {identity: ((.identity // {}) | {
+    title: (.title // ""),
+    firstName: (.firstName // ""),
+    middleName: (.middleName // ""),
+    lastName: (.lastName // ""),
+    username: (.username // ""),
+    company: (.company // ""),
+    email: (.email // ""),
+    phone: (.phone // ""),
+    address1: (.address1 // ""),
+    address2: (.address2 // ""),
+    city: (.city // ""),
+    state: (.state // ""),
+    postalCode: (.postalCode // ""),
+    country: (.country // "")
+})} else {} end)
++ (if .type == 5 then {sshKey: {
+    publicKey: (.sshKey.publicKey // ""),
+    fingerprint: (.sshKey.keyFingerprint // "")
+}} else {} end)
++ {fields: [(.fields // [])[] | {
+    name: (.name // ""),
+    type: .type,
+    value: (if .type == 1 then null else .value end)
+}]}'
+
+# An edit or a new item, as jq makes it of two documents: the item as bw has
+# it, or for create a new one of bw's own shape (item_base), then the JSON
+# given. It prints the item to hand bw, or a string, the reason it is
+# refused; nothing where the first is not an item, as where bw gave none.
+# $mode is edit or create, which also takes type and folderId.
+#
+# A key given is set, "" among the values, which clears it; a key not given
+# is left as bw has it, so a form that sends only what changed changes only
+# that, and bw keeps what the form never shows -- an identity's ssn, a login's
+# passkeys, an address's match rule. A kind's keys are refused on an item of
+# another kind, and any key the form has no box for, so that a typo is said
+# rather than dropped.
+#
+# fields, where given, is the item's fields whole, in the order given. A
+# hidden field sent with a null value keeps the value it has, the nth hidden
+# field of a name taking the nth's of that name, since `item` sends no hidden
+# value to send back: the form can save a field it never showed. bw's own
+# edit keeps a null hidden value only for an account that may not see it
+# (edit.command.ts, read), so the merge does it here for everyone. A linked
+# field, type 3, which `item` shows and nothing here can make, is kept
+# whole, the nth of a name the nth's; one the item does not have is refused.
+ITEM_PATCH='
+def strings_of($o; $keys; $at):
+    ($o | keys_unsorted[] | select(. as $k | $keys | index($k) | not) | "\($at) has no \(.) to set."),
+    ($o | to_entries[] | select(.key as $k | $keys | index($k)) | select(.value | type != "string")
+        | "\($at).\(.key) must be a string.");
+def kind($p; $t; $key; $want; $a; $keys):
+    select($p | has($key)) | $p[$key] as $o
+    | if $t != $want then "That item is not \($a), so it has no \($key) to set."
+      elif ($o | type) != "object" then "\($key) must be an object."
+      else strings_of($o; $keys; $key) end;
+def reasons($mode):
+    .[0] as $c | .[1] as $p | $c.type as $t
+    | (if $mode == "create" then ["type", "name", "notes", "favorite", "folderId", "login", "card", "identity", "fields"]
+       else ["name", "notes", "favorite", "login", "card", "identity", "fields"] end) as $top
+    | if ($p | type) != "object" then "The item must come as one JSON object."
+      else
+        ($p | keys_unsorted[] | select(. as $k | $top | index($k) | not) | "An item has no \(.) to set."),
+        (["name", "notes", "folderId"][] as $k | select($p | has($k)) | select($p[$k] | type != "string")
+            | "\($k) must be a string."),
+        (select($mode == "create" and (($p.name // "") == "")) | "A new item needs a name."),
+        (select($p | has("favorite")) | select($p.favorite | type != "boolean") | "favorite must be true or false."),
+        (select(($p.folderId | type) == "string" and $p.folderId != "")
+            | select($p.folderId | test("^[A-Za-z0-9][A-Za-z0-9-]*$") | not) | "folderId is not the id of a folder."),
+        (select($p | has("login")) | $p.login as $o
+            | if $t != 1 then "That item is not a login, so it has no login to set."
+              elif ($o | type) != "object" then "login must be an object."
+              else strings_of($o | del(.uris); ["username", "password", "totp"]; "login"),
+                   (select($o | has("uris")) | select(($o.uris | type) != "array" or any($o.uris[]; type != "string"))
+                       | "login.uris must be a list of addresses, each a string.")
+              end),
+        kind($p; $t; "card"; 3; "a card"; ["cardholderName", "brand", "expMonth", "expYear", "number", "code"]),
+        kind($p; $t; "identity"; 4; "an identity"; ["title", "firstName", "middleName", "lastName", "username",
+            "company", "email", "phone", "address1", "address2", "city", "state", "postalCode", "country"]),
+        (select($p | has("fields")) | $p.fields as $f
+            | if ($f | type) != "array" then "fields must be a list."
+              else $f[] as $one
+                | if ($one | type) != "object" then "Each field must be an object."
+                  else ($one | keys_unsorted[] | select(. as $k | ["name", "type", "value"] | index($k) | not)
+                            | "A field has no \(.) to set."),
+                       (select($one.name | type != "string") | "The name of a field must be a string."),
+                       (select([0, 1, 2, 3] | index($one.type) | not) | "The type of a field must be 0, 1, 2 or 3."),
+                       (select($one.value != null and ($one.value | type) != "string")
+                           | "The value of a field must be a string, or null."),
+                       (select($one.type == 3)
+                           | select([($c.fields // [])[] | select(.type == 3 and .name == $one.name)] | length == 0)
+                           | "A linked field is only kept, and that item has none named \($one.name).")
+                  end
+              end)
+      end;
+def kept($fields; $type; $name; $nth): [($fields // [])[] | select(.type == $type and .name == $name)][$nth];
+def merged:
+    .[0] as $c | .[1] as $p
+    | $c
+    | reduce ("name", "notes", "favorite") as $k (.; if $p | has($k) then .[$k] = $p[$k] else . end)
+    | if $p | has("folderId") then .folderId = (if $p.folderId == "" then null else $p.folderId end) else . end
+    | if $p | has("login") then
+          .login = ((.login // {}) + ($p.login | del(.uris))
+              + (if $p.login | has("uris") then {uris: [$p.login.uris[] as $u
+                    | ([($c.login.uris // [])[] | select(.uri == $u)][0] // {match: null, uri: $u})]}
+                 else {} end))
+      else . end
+    | if $p | has("card") then .card = ((.card // {}) + $p.card) else . end
+    | if $p | has("identity") then .identity = ((.identity // {}) + $p.identity) else . end
+    | if $p | has("fields") then .fields = (reduce $p.fields[] as $f ({out: [], seen: {}};
+          "\($f.type):\($f.name)" as $at
+          | (.seen[$at] // 0) as $nth
+          | .seen[$at] = $nth + 1
+          | .out += [if $f.type == 3 then kept($c.fields; 3; $f.name; $nth)
+                     elif $f.type == 1 and $f.value == null then
+                         {name: $f.name, value: (kept($c.fields; 1; $f.name; $nth).value // null), type: 1, linkedId: null}
+                     else {name: $f.name, value: $f.value, type: $f.type, linkedId: null} end])
+          | .out)
+      else . end;
+if length != 2 or (.[0] | type) != "object" then empty
+else (first(reasons($mode)) // null) as $why | if $why != null then $why else merged end end'
+
+# The period and digits of an item's TOTP, "<period> <digits>", as bw's SDK
+# reads them from the key (Totp::from_str in bitwarden-vault's totp.rs,
+# read): an otpauth URI's period, at least 1, and digits, at most 10, where it
+# gives them as whole numbers, the last of a name where it names one twice;
+# 30 and 5 for a steam:// key; 30 and 6 otherwise. Nothing where the item has
+# no TOTP. The key itself stays in jq, and only the two numbers come out.
+TOTP_PARAMS='
+def whole($v; $d): if ($v | type) == "string" and ($v | test("^[0-9]{1,9}$")) then ($v | tonumber) else $d end;
+(.login.totp // "") as $k
+| if $k == "" then empty
+  elif ($k | startswith("otpauth://")) then
+      ($k | sub("#.*$"; "") | (capture("\\?(?<q>.*)$").q // "") | split("&")
+          | map(select(. != "") | index("=") as $i
+                | if $i == null then {key: ., value: ""} else {key: .[0:$i], value: .[$i + 1:]} end)
+          | reduce .[] as $e ({}; .[$e.key] = $e.value)) as $q
+      | "\([whole($q.period; 30), 1] | max) \([whole($q.digits; 6), 10] | min)"
+  elif ($k | startswith("steam://")) then "30 5"
+  else "30 6" end'
+
+# A file in the state directory for a program's reason, read once the program
+# has failed: the reasons bw, bws and ssh-keygen give carry no secret, and
+# their stdout is the pipe the item or the secret goes down. /dev/null where
+# none can be made, so the verb still runs and only the reason is lost.
+reason_file() { mktemp "$STATE_DIR/why.XXXXXX" 2>/dev/null || printf '/dev/null'; }
+
+# refuse <sentence>: the reason on stderr, and 1, as every verb that answers
+# on stdout says why it did not.
+refuse() { echo "$1" >&2; exit 1; }
+
+# reason_in <file>: its first line with anything on it, carriage returns
+# dropped, and the file removed.
+reason_in() {
+    [[ -f "$1" ]] || return 0
+    tr -d '\r' < "$1" | sed -n '/[^[:space:]]/{p;q;}'
+    rm -f "$1"
+}
+
+# item_base <type> [<template> <key>]: a new item of bw's own shape, from bw
+# get template item and, where a kind has one, the kind's template under its
+# key, with every example value in them taken out -- a template's login
+# carries a password, "myp@ssword123", and a TOTP key, and a new item made
+# of it as it comes would have them (CipherExport.template and its kinds', in
+# bitwarden/clients' libs/common, read). Empty where bw gives no template.
+# The two are asked at once, as list asks its two lists: each is a bw that
+# takes half a second to start.
+item_base() {
+    local type="$1" sub="${2:-}" key="${3:-}" fd item sub_json='null'
+    if [[ -n "$sub" ]]; then
+        exec {fd}< <(with_session bw get template "$sub" 2>/dev/null </dev/null)
+        item=$(exec {fd}<&-; with_session bw get template item 2>/dev/null </dev/null) || item=""
+        sub_json=$(cat <&"$fd") || sub_json='null'
+        exec {fd}<&-
+    else
+        item=$(with_session bw get template item 2>/dev/null </dev/null) || item=""
+    fi
+    printf '%s\n%s\n' "$item" "${sub_json:-null}" | jq -cs --argjson type "$type" --arg key "$key" '
+        def blank: walk(if type == "string" then null else . end);
+        select(length == 2 and (.[0] | type) == "object")
+        | (.[1] | blank) as $sub
+        | .[0] | blank | .type = $type
+        | if $key != "" then .[$key] = (if ($sub | type) == "object" then $sub else {} end) else . end' 2>/dev/null
+}
+
+# made_id: the id bw create item gave the new item, from its answer on stdin,
+# which is the whole item decrypted, secrets and all, so that only the id
+# leaves jq; nothing where it gave none.
+made_id() { jq -r 'if type == "object" then (.id // empty) else empty end' 2>/dev/null; }
+
+# A new item of bw's shape, from stdin, encoded and made by bw create item:
+# prints the id bw gave it, or nothing, with bw's reason in the file given.
+create_item() { # create_item <reason file>
+    bw encode 2>/dev/null \
+        | with_session env BW_NOINTERACTION=true bw create item 2>"$1" \
+        | made_id
+}
+
+# What ssh-create and ssh-import take, checked before anything is made: a
+# name, notes, and ssh-create's comment, a line, or ssh-import's private key.
+# Prints the reason it is refused, or nothing.
+SSH_INPUT_CHECK='
+(if $verb == "ssh-create" then ["name", "notes", "comment"] else ["name", "notes", "privateKey"] end) as $keys
+| first(
+    (keys_unsorted[] | select(. as $k | $keys | index($k) | not) | "A new SSH key has no \(.) to set."),
+    (to_entries[] | select(.value | type != "string") | "\(.key) must be a string."),
+    (select((.name // "") == "") | "A new SSH key needs a name."),
+    (select(.comment // "" | test("[\\n\\r]")) | "The comment must be one line."),
+    (select($verb == "ssh-import" and (.privateKey // "") == "") | "There is no private key to import.")
+  ) // ""'
+
+# The directory ssh-create and ssh-import keep a key's files in for as long
+# as it takes to read them, this run's own; forget_key_dir shreds each file,
+# where coreutils' shred is there, overwrites it where not, and removes the
+# directory. On the runtime directory's tmpfs an overwrite reaches nothing a
+# reader could find after the unlink, but the key is a private one, and the
+# cost is a few hundred bytes.
+unset KEY_DIR
+KEY_DIR=""
+forget_key_dir() {
+    [[ -n "$KEY_DIR" && -d "$KEY_DIR" ]] || return 0
+    local f size
+    for f in "$KEY_DIR"/*; do
+        [[ -f "$f" ]] || continue
+        command -v shred >/dev/null 2>&1 && shred -u -- "$f" 2>/dev/null
+        if [[ -f "$f" ]]; then
+            size=$(stat -c %s -- "$f" 2>/dev/null) || size=4096
+            head -c "$size" /dev/zero > "$f" 2>/dev/null
+            rm -f -- "$f"
+        fi
+    done
+    rm -rf -- "$KEY_DIR"
+    KEY_DIR=""
+}
+
+# ── generating ───────────────────────────────────────────────────────────────
+#
+# GENERATING: a password or a passphrase from bw generate, which asks for no
+# unlock and no sign-in (its command checks neither, program.ts and
+# tools/generate.command.ts in bitwarden/clients' apps/cli, read), so it
+# works whatever the vault's state; signed in, bw holds what it makes to the
+# account's organisation's generator policies. Each flag here is checked and
+# handed to bw as bw's own: --upper, --lower, --digits and --special as
+# --uppercase, --lowercase, --number and --special, and all four where none
+# is given, since bw's own default leaves the special characters out; a
+# passphrase's --number as --includeNumber. A value goes as --name=value, so
+# a separator that is a dash is never read as an option.
+
+# sep_ok <char>: one printable ASCII character, and not a quote.
+sep_ok() {
+    local LC_ALL=C
+    [[ ${#1} -eq 1 && "$1" == [[:print:]] && "$1" != [\"\'] ]]
+}
+
+# ── Secrets Manager ──────────────────────────────────────────────────────────
+#
+# SECRETS MANAGER, through bws, its CLI, which is optional and looked for on
+# PATH (on Arch, the AUR's bws, or bws-bin, which provides it). bws takes its
+# access token from BWS_ACCESS_TOKEN and its server from BWS_SERVER_URL, each
+# in its environment, as well as from its -t and -u arguments, and signs in
+# itself on every run with what it keeps in ~/.config/bws/state (cli.rs and
+# main.rs of crates/bws in bitwarden/sdk-sm at bws-v2.1.0, read).
+#
+# The token is kept in the session's Secret Service through secret-tool,
+# libsecret's, under the attributes service jayos-bitwarden and kind
+# bws-token, never in a file of this command's: it is given once, on stdin,
+# and has to outlast a restart, and the keyring is where a desktop keeps
+# such a thing for the person. secret-tool store reads it from its stdin and
+# lookup writes it to its stdout (tool/secret-tool.c in libsecret, read).
+# It reaches bws in bws's environment alone, read from the keyring for each
+# run. THE SESSION UNDER never says what the keyring is on JayOS.
+#
+# A SECRET'S VALUE IS NEVER HANDED TO bws. bws 2.1.0 takes a value only as an
+# argument, `bws secret create <KEY> <VALUE> <PROJECT_ID>` and `bws secret
+# edit <ID> --value <VALUE>`, with no stdin and no variable for it, and
+# neither has its main branch since (SecretCommand in cli.rs, read), and an
+# argument is where every account on the machine can read it. So sm-create
+# and an sm-edit that sets a value are refused, saying why, before bws runs:
+# a secret is made or given a new value in Bitwarden's web app. A key, a
+# note and a project, which sm-list shows, go to bws as its arguments.
+SM_ATTRS=(service jayos-bitwarden kind bws-token)
+# This run's own, never inherited: a variable of the caller's of either name
+# would otherwise reach bws as its token, or its server.
+unset SM_TOKEN_GIVEN SM_SERVER
+SM_TOKEN_GIVEN=""
+SM_SERVER=""
+SM_MISSING_WHY="bws is not installed."
+SM_NOKEYRING_WHY="secret-tool is not installed, so there is nowhere to keep the access token. It comes with libsecret (pacman -S libsecret)."
+SM_NOTOKEN_WHY="There is no Secrets Manager access token kept here, so give one first."
+SM_VALUE_WHY="bws takes a secret's value only on its command line, where every account on this computer can read it, so set the value in Bitwarden's web app."
+SM_CREATE_WHY="bws takes a new secret's value only on its command line, where every account on this computer can read it, so add the secret in Bitwarden's web app."
+
+# The keyring item's label, which a keyring's own window shows.
+SM_LABEL="Bitwarden Secrets Manager access token (jayos-bitwarden)"
+
+# What sm-create and sm-edit take: a key, a value, a note and a project's id,
+# each a string, the first three a new secret's needs and at least one for an
+# edit. Prints the reason it is refused, or nothing.
+SM_INPUT_CHECK='
+["key", "value", "note", "projectId"] as $keys
+| first(
+    (keys_unsorted[] | select(. as $k | $keys | index($k) | not) | "A secret has no \(.) to set."),
+    (to_entries[] | select(.value | type != "string") | "\(.key) must be a string."),
+    (select($verb == "sm-create" and (.key // "") == "") | "A new secret needs a key."),
+    (select($verb == "sm-create" and (.value // "") == "") | "A new secret needs a value."),
+    (select($verb == "sm-create" and (.projectId // "") == "") | "A new secret needs a project."),
+    (select($verb == "sm-edit" and has("key") and .key == "") | "The key of a secret cannot be empty."),
+    (select(has("projectId") and .projectId != "" and (.projectId | test("^[A-Za-z0-9][A-Za-z0-9-]*$") | not))
+        | "projectId is not the id of a project."),
+    (select($verb == "sm-edit" and has("projectId") and .projectId == "") | "A secret has to be in a project."),
+    (select($verb == "sm-edit" and length == 0) | "There is nothing to change.")
+  ) // ""'
+
+sm_installed() { command -v bws >/dev/null 2>&1; }
+sm_keyring() { command -v secret-tool >/dev/null 2>&1; }
+
+# The server bws signs in to: BW_SM_SERVER where it is an http or https
+# address, which JayOS hands from its settings, else the vault's own, as bw
+# config server says it, else none. Bitwarden's US cloud is none too: bws
+# goes there by itself, and bw names it https://bitwarden.com, whose /api is
+# no API (getOrSetServer in config.command.ts, and Profile's api_url in
+# bws's config.rs, read). Without the trailing slash bws takes off itself.
+sm_server() {
+    local url="${BW_SM_SERVER:-}"
+    if [[ ! "$url" =~ ^https?://[^[:space:]]+$ ]]; then
+        url=""
+        installed && url=$(BW_NOINTERACTION=true bw config server 2>/dev/null </dev/null | tr -d '\r' | sed -n '1p')
+        [[ "$url" =~ ^https?://[^[:space:]]+$ ]] || url=""
+    fi
+    url="${url%/}"
+    case "$url" in
+        https://bitwarden.com|https://vault.bitwarden.com) url="" ;;
+    esac
+    printf '%s' "$url"
+}
+
+# sm-status's answer, which sm-token and sm-forget give too. The token's
+# presence is secret-tool lookup's status, and what it prints goes nowhere.
+# tools/contract.sh reads the keys of the object below for
+# contract/sm-status-keys.txt.
+sm_status() {
+    local installed=false token=false server
+    sm_installed && installed=true
+    sm_keyring && secret-tool lookup "${SM_ATTRS[@]}" >/dev/null 2>&1 && token=true
+    server=$(sm_server)
+    jq -cn --argjson installed "$installed" --argjson token "$token" --arg server "$server" '{
+        installed: $installed,
+        token: $token,
+        server: $server
+    }'
+}
+
+# What every sm- verb but sm-status, sm-token and sm-forget needs before it
+# runs bws: bws, the keyring, and a token in it. The reason on stderr, and 1,
+# where one is missing; and the server, worked out once for the bws runs that
+# follow, since each asks bw for it.
+sm_ready() {
+    sm_installed || { echo "$SM_MISSING_WHY" >&2; return 1; }
+    sm_keyring || { echo "$SM_NOKEYRING_WHY" >&2; return 1; }
+    secret-tool lookup "${SM_ATTRS[@]}" >/dev/null 2>&1 || { echo "$SM_NOTOKEN_WHY" >&2; return 1; }
+    SM_SERVER=$(sm_server)
+}
+
+# bws_run <arg>...: bws, the kept token in its environment alone, SM_SERVER
+# in its environment where there is one, and none of the caller's
+# BWS_SERVER_URL where there is not; JSON, no colour, and stdin from
+# nothing. SM_TOKEN_GIVEN is a token not yet kept, which sm-token checks
+# before it keeps it.
+bws_run() {
+    local token
+    if [[ -n "$SM_TOKEN_GIVEN" ]]; then
+        token="$SM_TOKEN_GIVEN"
+    else
+        token=$(secret-tool lookup "${SM_ATTRS[@]}" 2>/dev/null) || return 1
+    fi
+    [[ -n "$token" ]] || return 1
+    if [[ -n "$SM_SERVER" ]]; then
+        BWS_ACCESS_TOKEN="$token" BWS_SERVER_URL="$SM_SERVER" bws --color no --output json "$@" </dev/null
+    else
+        (unset BWS_SERVER_URL; BWS_ACCESS_TOKEN="$token" bws --color no --output json "$@" </dev/null)
+    fi
+}
+
+# bws_reason_in <file>: bws's reason from its stderr, and the file removed.
+# color-eyre lays a failure out as "Error:" and then the reason after "0:";
+# a token that names no organisation is logged instead, as "[<time> ERROR
+# bws] <reason>", with bws exiting 0 having printed nothing (main.rs, read),
+# so the log line's prefix is taken off.
+bws_reason_in() {
+    [[ -f "$1" ]] || return 0
+    local why
+    why=$(tr -d '\r' < "$1" | sed -n '/^[[:space:]]*0: /{s///p;q;}')
+    [[ -n "$why" ]] || why=$(tr -d '\r' < "$1" | grep -v '^Error:[[:space:]]*$' | sed -n '/[^[:space:]]/{s/^\[[^]]*\] //;p;q;}')
+    rm -f "$1"
+    printf '%s' "$why"
+}
+
+# sm_failed <file>: bws's reason, or that it gave none, on stderr, and 1.
+sm_failed() {
+    local why
+    why=$(bws_reason_in "$1")
+    echo "${why:-bws did not say why}" >&2
+    exit 1
 }
 
 # ── commands ─────────────────────────────────────────────────────────────────
@@ -958,6 +1455,24 @@ case "${1:-status}" in
             } ]' 2>/dev/null || echo '[]'
         ;;
 
+    item)
+        # ONE ITEM, ITS SECRETS AND ITS EDITS, above: the item through
+        # ITEM_VIEW, on the pipe, so that its secrets never reach a
+        # variable; bw's own reason where it has no such item.
+        installed || exit 1
+        id="${2:-}"
+        id_ok "$id" || { echo "usage: $(basename "$0") item <id>" >&2; exit 1; }
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        errf=$(reason_file)
+        view=$(with_session bw get item "$id" 2>"$errf" </dev/null | jq -c "$ITEM_VIEW" 2>/dev/null) || view=""
+        if [[ -z "$view" ]]; then
+            why=$(reason_in "$errf")
+            refuse "${why:-bw did not say why}"
+        fi
+        rm -f "$errf"
+        printf '%s\n' "$view"
+        ;;
+
     copy)
         installed || exit 1
         id="${2:-}"; field="${3:-password}"
@@ -966,7 +1481,10 @@ case "${1:-status}" in
 
         # A login's three through bw get's own names, and a note's text; a
         # card's number and code and an identity's email have no name of
-        # bw get's, so they are read out of the item, in the pipe alone.
+        # bw get's, so they are read out of the item, in the pipe alone, and
+        # so is a custom field, text or hidden, by its name: the first of
+        # that name, as the item lists them.
+        name=""
         case "$field" in
             password|username|totp|notes)
                 path="" ;;
@@ -974,7 +1492,10 @@ case "${1:-status}" in
             email) path=".identity.email" ;;
             publickey) path=".sshKey.publicKey" ;;
             fingerprint) path=".sshKey.keyFingerprint" ;;
-            *) echo "The field must be password, username, totp, notes, number, code, email, publickey or fingerprint." >&2; exit 1 ;;
+            field:?*)
+                name="${field#field:}"
+                path='first((.fields // [])[] | select(.name == $name and (.type == 0 or .type == 1)) | .value | strings)' ;;
+            *) echo "The field must be password, username, totp, notes, number, code, email, publickey, fingerprint or field:<name>." >&2; exit 1 ;;
         esac
 
         # Captured into a variable rather than piped through a file, and never
@@ -982,10 +1503,14 @@ case "${1:-status}" in
         if [[ -z "$path" ]]; then
             value=$(with_session bw get "$field" "$id" 2>/dev/null)
         else
-            value=$(with_session bw get item "$id" 2>/dev/null | jq -r "$path // empty" 2>/dev/null)
+            value=$(with_session bw get item "$id" 2>/dev/null | jq -r --arg name "$name" "$path // empty" 2>/dev/null)
         fi
         if [[ -z "$value" ]]; then
-            echo "That item has no $field saved." >&2
+            if [[ -n "$name" ]]; then
+                echo "That item has no field named $name." >&2
+            else
+                echo "That item has no $field saved." >&2
+            fi
             exit 1
         fi
 
@@ -1017,10 +1542,64 @@ case "${1:-status}" in
         printf '%s copied\n' "$field"
         ;;
 
+    reveal)
+        # The one secret a person asked the edit form to show, and nothing
+        # else: from bw through jq to stdout, reaching no variable, with one
+        # newline after it, so that a reader takes the value back by taking
+        # the last newline off. A boolean field, whose value item already
+        # shows, is read by name as a text or hidden one is.
+        installed || exit 1
+        id="${2:-}"; field="${3:-}"
+        { id_ok "$id" && [[ -n "$field" ]]; } || { echo "usage: $(basename "$0") reveal <id> <field>" >&2; exit 1; }
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        name=""
+        case "$field" in
+            password) path=".login.password" ;;
+            totp) path=".login.totp" ;;
+            number|code) path=".card.$field" ;;
+            privatekey) path=".sshKey.privateKey" ;;
+            field:?*)
+                name="${field#field:}"
+                path='first((.fields // [])[] | select(.name == $name and (.type == 0 or .type == 1 or .type == 2)) | .value | strings)' ;;
+            *) refuse "The field must be password, totp, number, code, privatekey or field:<name>." ;;
+        esac
+        if ! with_session bw get item "$id" 2>/dev/null </dev/null \
+                | jq -je --arg name "$name" "($path) | strings | select(. != \"\") | . + \"\\n\"" 2>/dev/null; then
+            [[ -n "$name" ]] && refuse "That item has no field named $name."
+            refuse "That item has no $field saved."
+        fi
+        ;;
+
     totp)
         installed || exit 1
         read_session >/dev/null || { echo "$LOCKED_WHY" >&2; exit 1; }
         with_session bw get totp "${2:-}" 2>/dev/null
+        ;;
+
+    totp-now)
+        # The code with what a countdown needs: its period and digits from
+        # the item's key, through TOTP_PARAMS, which lets only the two
+        # numbers out of jq, and the seconds left in this period. The item
+        # and the code are asked at once, each a bw that takes half a second
+        # to start. The code goes out through printf, never jq's arguments,
+        # and is a code's letters and digits alone, so it needs no escaping.
+        installed || exit 1
+        id="${2:-}"
+        id_ok "$id" || { echo "usage: $(basename "$0") totp-now <id>" >&2; exit 1; }
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        exec {params_fd}< <(with_session bw get item "$id" 2>/dev/null </dev/null | jq -r "$TOTP_PARAMS" 2>/dev/null)
+        code=$(exec {params_fd}<&-; with_session bw get totp "$id" 2>/dev/null </dev/null) || code=""
+        params=$(cat <&"$params_fd") || params=""
+        exec {params_fd}<&-
+        period="" digits=""
+        read -r period digits <<<"$params" || true
+        if [[ ! "$period" =~ ^[0-9]+$ || ! "$digits" =~ ^[0-9]+$ || ! "$code" =~ ^[0-9A-Z]+$ ]]; then
+            unset code
+            refuse "That item has no TOTP saved."
+        fi
+        now=$(date +%s)
+        printf '{"code":"%s","period":%s,"remaining":%s,"digits":%s}\n' "$code" "$period" "$(( period - now % period ))" "$digits"
+        unset code
         ;;
 
     sync)
@@ -1045,7 +1624,7 @@ case "${1:-status}" in
     archive|unarchive|delete)
         installed || exit 1
         id="${2:-}"
-        ssh_id_ok "$id" || { echo "usage: $(basename "$0") $1 <id>" >&2; exit 1; }
+        id_ok "$id" || { echo "usage: $(basename "$0") $1 <id>" >&2; exit 1; }
         read_session >/dev/null || { echo "$LOCKED_WHY" >&2; exit 1; }
         # delete is bw's own, without --permanent: the item goes to the
         # vault's trash, where Bitwarden keeps it 30 days and `bw restore
@@ -1068,10 +1647,88 @@ case "${1:-status}" in
         fi
         ;;
 
+    edit)
+        # ONE ITEM, ITS SECRETS AND ITS EDITS, above: the patch checked for
+        # one JSON object before bw is asked anything, merged with the item
+        # bw has through ITEM_PATCH, then bw encode | bw edit item, on their
+        # stdin. bw edit item answers with the whole item, secrets and all,
+        # which goes nowhere. BW_NOINTERACTION, so that bw's question about an
+        # archived item on an account whose Premium has ended is answered
+        # rather than waited on: bw then moves it back into the vault and
+        # says so (promptForArchiveEdit, edit.command.ts, read).
+        installed || exit 1
+        id="${2:-}"
+        id_ok "$id" || { echo "usage: $(basename "$0") edit <id>" >&2; exit 1; }
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        patch=$(cat)
+        printf '%s' "$patch" | jq -se 'length == 1 and (.[0] | type) == "object"' >/dev/null 2>&1 \
+            || refuse "The changes must come on stdin as one JSON object."
+        errf=$(reason_file)
+        merged=$( { with_session bw get item "$id" 2>"$errf" </dev/null; printf '\n%s\n' "$patch"; } \
+                    | jq -cs --arg mode edit "$ITEM_PATCH" 2>/dev/null) || merged=""
+        unset patch
+        if [[ -z "$merged" ]]; then
+            why=$(reason_in "$errf")
+            refuse "${why:-bw did not say why}"
+        fi
+        rm -f "$errf"
+        if [[ "$merged" == \"* ]]; then
+            why=$(printf '%s' "$merged" | jq -r .)
+            unset merged
+            refuse "$why"
+        fi
+        errf=$(reason_file)
+        if ! printf '%s' "$merged" | bw encode 2>/dev/null \
+                | with_session env BW_NOINTERACTION=true bw edit item "$id" >/dev/null 2>"$errf"; then
+            unset merged
+            why=$(reason_in "$errf")
+            refuse "${why:-bw did not say why}"
+        fi
+        unset merged
+        rm -f "$errf"
+        printf '{"id":"%s"}\n' "$id"
+        ;;
+
+    create)
+        # A login, a note, a card or an identity: what was given checked
+        # first against a bare item of its kind, so that nothing is asked of
+        # bw for a request that is refused; then bw's own templates for the
+        # kind, emptied (item_base), the request merged in by ITEM_PATCH, and
+        # bw encode | bw create item. bw's answer is the item decrypted, of
+        # which only its id leaves jq (made_id).
+        installed || exit 1
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        input=$(cat)
+        printf '%s' "$input" | jq -se 'length == 1 and (.[0] | type) == "object"' >/dev/null 2>&1 \
+            || refuse "The item must come on stdin as one JSON object."
+        kind=$(printf '%s' "$input" | jq -r '.type | strings' 2>/dev/null)
+        case "$kind" in
+            login) type=1; tpl=item.login; key=login ;;
+            note) type=2; tpl=item.securenote; key=secureNote ;;
+            card) type=3; tpl=item.card; key=card ;;
+            identity) type=4; tpl=item.identity; key=identity ;;
+            *) unset input; refuse "The type must be login, note, card or identity." ;;
+        esac
+        why=$(printf '{"type":%s}\n%s\n' "$type" "$input" | jq -rs --arg mode create "$ITEM_PATCH | strings" 2>/dev/null)
+        [[ -z "$why" ]] || { unset input; refuse "$why"; }
+        base=$(item_base "$type" "$tpl" "$key")
+        [[ -n "$base" ]] || { unset input; refuse "bw gave no template to make the item from."; }
+        errf=$(reason_file)
+        id=$(printf '%s\n%s\n' "$base" "$input" | jq -cs --arg mode create "$ITEM_PATCH | objects" 2>/dev/null \
+                | create_item "$errf") || id=""
+        unset input
+        if ! id_ok "$id"; then
+            why=$(reason_in "$errf")
+            refuse "${why:-bw did not say why}"
+        fi
+        rm -f "$errf"
+        printf '{"id":"%s"}\n' "$id"
+        ;;
+
     ssh-add)
         installed || exit 1
         id="${2:-}"
-        ssh_id_ok "$id" || { echo "usage: $(basename "$0") ssh-add <id>" >&2; exit 1; }
+        id_ok "$id" || { echo "usage: $(basename "$0") ssh-add <id>" >&2; exit 1; }
         read_session >/dev/null || { echo "$LOCKED_WHY" >&2; exit 1; }
         command -v ssh-add >/dev/null 2>&1 || { echo "ssh-add is not installed, and it comes with openssh (pacman -S openssh)." >&2; exit 1; }
         sock=$(agent_socket)
@@ -1112,11 +1769,9 @@ case "${1:-status}" in
         # lines at either end go, and the key ends in one newline; a blank
         # line inside, which an encrypted PEM key's headers end with, stays.
         # All of it in jq, on the pipe, so the private half still reaches no
-        # variable.
+        # variable: KEY_LAYOUT, which ssh-import lays a pasted key out with too.
         if ! agent_why=$(with_session bw get item "$id" 2>/dev/null \
-                | jq -j '.sshKey.privateKey // empty | gsub("\r"; "") | split("\n")
-                         | map(gsub("\\A[ \t]+|[ \t]+\\z"; "")) | join("\n")
-                         | gsub("\\A\n+|\n+\\z"; "") | select(length > 0) | . + "\n"' 2>/dev/null \
+                | jq -j ".sshKey.privateKey // empty | $KEY_LAYOUT" 2>/dev/null \
                 | SSH_AUTH_SOCK="$sock" ssh-add -q - 2>&1 >/dev/null); then
             unset pub
             agent_why=$(printf '%s\n' "$agent_why" | tr -d '\r' | sed -n '/[^[:space:]]/{p;q;}')
@@ -1133,7 +1788,7 @@ case "${1:-status}" in
 
     ssh-remove)
         id="${2:-}"
-        ssh_id_ok "$id" || { echo "usage: $(basename "$0") ssh-remove <id>" >&2; exit 1; }
+        id_ok "$id" || { echo "usage: $(basename "$0") ssh-remove <id>" >&2; exit 1; }
         f="$SSH_DIR/$id.pub"
         [[ -f "$f" ]] || { echo "The vault did not add that key." >&2; exit 1; }
         sock=$(agent_socket)
@@ -1142,6 +1797,329 @@ case "${1:-status}" in
         fi
         rm -f "$f"
         echo "removed"
+        ;;
+
+    ssh-create|ssh-import)
+        # A new SSH key item, its key made here by ssh-keygen or pasted, in a
+        # directory of the runtime directory's made private (umask 077,
+        # above), which never reaches the disk: each refuses where the
+        # runtime directory is the on-disk stand-in, as unlock does. ssh-keygen
+        # reads the pasted key with -P "", an empty passphrase, so that a key
+        # with one is refused rather than asked about, and gives its public
+        # half and its fingerprint, which bw keeps beside it. The private half
+        # goes from the file to jq, which reads it by its name, and on to bw on
+        # pipes; the files are shredded and the directory removed, at the end
+        # or at whatever stops the run before it (forget_key_dir). A bw from
+        # bitwarden/clients' main reads the key again itself and keeps its
+        # own public half and fingerprint (SshKeyImporter, read), which for
+        # an Ed25519 key are these.
+        installed || exit 1
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        command -v ssh-keygen >/dev/null 2>&1 \
+            || refuse "ssh-keygen is not installed, and it comes with openssh (pacman -S openssh)."
+        (( ! RUNTIME_ON_DISK )) || refuse "There is no session runtime directory to make the key in."
+        input=$(cat)
+        printf '%s' "$input" | jq -se 'length == 1 and (.[0] | type) == "object"' >/dev/null 2>&1 \
+            || refuse "The key must come on stdin as one JSON object."
+        why=$(printf '%s' "$input" | jq -r --arg verb "$1" "$SSH_INPUT_CHECK" 2>/dev/null)
+        [[ -z "$why" ]] || { unset input; refuse "$why"; }
+        trap forget_key_dir EXIT
+        trap 'exit 1' HUP INT TERM
+        KEY_DIR=$(mktemp -d "$STATE_DIR/key.XXXXXX") || { KEY_DIR=""; refuse "There was nowhere to make the key."; }
+        if [[ "$1" == ssh-create ]]; then
+            comment=$(printf '%s' "$input" | jq -r '.comment // ""')
+            if ! ssh-keygen -q -t ed25519 -N "" -C "$comment" -f "$KEY_DIR/key" </dev/null >/dev/null 2>"$KEY_DIR/why"; then
+                why=$(reason_in "$KEY_DIR/why")
+                refuse "ssh-keygen could not make the key${why:+: $why}"
+            fi
+        else
+            printf '%s' "$input" | jq -j ".privateKey // empty | $KEY_LAYOUT" > "$KEY_DIR/key" 2>/dev/null
+            if ! ssh-keygen -y -P "" -f "$KEY_DIR/key" </dev/null >"$KEY_DIR/key.pub" 2>"$KEY_DIR/why"; then
+                why=$(reason_in "$KEY_DIR/why")
+                [[ "$why" == *passphrase* ]] \
+                    && refuse "That key has a passphrase. Take it off with ssh-keygen -p, then import the key again."
+                why=${why#Load key \"*\": }
+                refuse "ssh-keygen could not read that key${why:+: $why}"
+            fi
+        fi
+        rm -f "$KEY_DIR/why"
+        # The public half without the blank ssh-keygen leaves after it where
+        # the comment is empty.
+        pub=$(sed -n '1{s/[[:space:]]*$//;p;}' "$KEY_DIR/key.pub" 2>/dev/null)
+        fp=$(ssh-keygen -l -f "$KEY_DIR/key.pub" </dev/null 2>/dev/null | awk '{ print $2 }')
+        [[ -n "$pub" && -n "$fp" ]] || refuse "ssh-keygen gave no public half or fingerprint for the key."
+        base=$(item_base 5)
+        [[ -n "$base" ]] || refuse "bw gave no template to make the item from."
+        errf=$(reason_file)
+        id=$(printf '%s\n%s\n' "$base" "$input" \
+                | jq -cs --rawfile key "$KEY_DIR/key" --arg pub "$pub" --arg fp "$fp" '
+                    .[0] + {name: .[1].name, notes: (.[1].notes // null),
+                            sshKey: {privateKey: $key, publicKey: $pub, keyFingerprint: $fp}}' 2>/dev/null \
+                | create_item "$errf") || id=""
+        unset input
+        forget_key_dir
+        if ! id_ok "$id"; then
+            why=$(reason_in "$errf")
+            refuse "${why:-bw did not say why}"
+        fi
+        rm -f "$errf"
+        printf '{"id":"%s","publicKey":"%s","fingerprint":"%s"}\n' "$id" "$(json_text "$pub")" "$(json_text "$fp")"
+        ;;
+
+    generate)
+        # GENERATING, above. Every flag checked before bw runs, and a
+        # password's with a passphrase's refused, so that a flag never goes
+        # quietly unused.
+        installed || exit 1
+        shift
+        chars=() length="" words="" sep="" length_given=0 words_given=0 sep_given=0
+        phrase=0 capitalize=0 number=0 copy=0
+        while (( $# )); do
+            case "$1" in
+                --upper) chars+=(--uppercase) ;;
+                --lower) chars+=(--lowercase) ;;
+                --digits) chars+=(--number) ;;
+                --special) chars+=(--special) ;;
+                --passphrase) phrase=1 ;;
+                --capitalize) capitalize=1 ;;
+                --number) number=1 ;;
+                --copy) copy=1 ;;
+                --length|--words|--separator)
+                    (( $# >= 2 )) || refuse "$1 needs a value after it."
+                    case "$1" in
+                        --length) length="$2"; length_given=1 ;;
+                        --words) words="$2"; words_given=1 ;;
+                        --separator) sep="$2"; sep_given=1 ;;
+                    esac
+                    shift ;;
+                *) refuse "generate does not take $1." ;;
+            esac
+            shift
+        done
+        if (( phrase )); then
+            { (( ${#chars[@]} == 0 && ! length_given )); } \
+                || refuse "--length, --upper, --lower, --digits and --special are a password's, and not a passphrase's."
+            args=(generate --passphrase)
+            if (( words_given )); then
+                { [[ "$words" =~ ^[0-9]{1,3}$ ]] && (( 10#$words >= 3 && 10#$words <= 20 )); } \
+                    || refuse "The number of words must be a whole number from 3 to 20."
+                args+=("--words=$((10#$words))")
+            fi
+            if (( sep_given )); then
+                sep_ok "$sep" || refuse "The separator must be one printable character, and not a quote."
+                args+=("--separator=$sep")
+            fi
+            (( capitalize )) && args+=(--capitalize)
+            (( number )) && args+=(--includeNumber)
+        else
+            (( ! words_given && ! sep_given && ! capitalize && ! number )) \
+                || refuse "--words, --separator, --capitalize and --number are a passphrase's, so give --passphrase with them."
+            args=(generate)
+            if (( length_given )); then
+                { [[ "$length" =~ ^[0-9]{1,4}$ ]] && (( 10#$length >= 5 && 10#$length <= 128 )); } \
+                    || refuse "The length must be a whole number from 5 to 128."
+                args+=("--length=$((10#$length))")
+            fi
+            if (( ${#chars[@]} )); then
+                args+=("${chars[@]}")
+            else
+                args+=(--uppercase --lowercase --number --special)
+            fi
+        fi
+        errf=$(reason_file)
+        value=$(BW_NOINTERACTION=true bw "${args[@]}" 2>"$errf" </dev/null) || value=""
+        if [[ -z "$value" ]]; then
+            why=$(reason_in "$errf")
+            refuse "${why:-bw did not say why}"
+        fi
+        rm -f "$errf"
+        # --copy: the password onto the clipboard as a copied secret goes,
+        # marked and cleared after BW_CLIPBOARD_SECONDS, and printed nowhere.
+        if (( copy )); then
+            if ! copy_secret "$value"; then
+                unset value
+                refuse "$NOCLIP_WHY"
+            fi
+            unset value
+            echo '{"copied":true}'
+        else
+            printf '%s\n' "$value"
+            unset value
+        fi
+        ;;
+
+    # SECRETS MANAGER, above. Every one but sm-status and sm-forget needs bws,
+    # and every one but those and sm-token a token kept, each said where it
+    # is missing before anything runs.
+    sm-status)
+        sm_status
+        ;;
+
+    sm-token)
+        # The token on stdin, a line, checked with bws project list, which
+        # any token bws signs in with can answer, with an empty list where it
+        # reaches no project, before it is kept: a token bws refuses is said,
+        # and never kept.
+        sm_installed || refuse "$SM_MISSING_WHY"
+        sm_keyring || refuse "$SM_NOKEYRING_WHY"
+        token=""
+        IFS= read -r token || true
+        token="${token%$'\r'}"
+        [[ -n "$token" ]] || refuse "No access token was given."
+        [[ ! "$token" =~ [[:space:]] ]] || { unset token; refuse "That is not an access token: it has a space in it."; }
+        SM_SERVER=$(sm_server)
+        SM_TOKEN_GIVEN="$token"
+        errf=$(reason_file)
+        answer=$(bws_run project list 2>"$errf") || answer=""
+        SM_TOKEN_GIVEN=""
+        if ! printf '%s' "$answer" | jq -e 'type == "array"' >/dev/null 2>&1; then
+            unset token
+            why=$(bws_reason_in "$errf")
+            refuse "bws did not take that token${why:+: $why}"
+        fi
+        rm -f "$errf"
+        # secret-tool store reads the secret from its stdin to its end, and
+        # replaces an item of the same attributes.
+        errf=$(reason_file)
+        if ! printf '%s' "$token" | secret-tool store --label="$SM_LABEL" "${SM_ATTRS[@]}" >/dev/null 2>"$errf"; then
+            unset token
+            why=$(reason_in "$errf")
+            refuse "The keyring did not keep the token${why:+: $why}"
+        fi
+        unset token
+        rm -f "$errf"
+        sm_status
+        ;;
+
+    sm-forget)
+        # Needs no bws: a person who has taken bws off can still have the
+        # token taken out of the keyring. secret-tool clear fails where there
+        # was nothing to clear, so what lookup says after is the answer.
+        if sm_keyring; then
+            secret-tool clear "${SM_ATTRS[@]}" >/dev/null 2>&1
+            ! secret-tool lookup "${SM_ATTRS[@]}" >/dev/null 2>&1 \
+                || refuse "The keyring did not let go of the token."
+        fi
+        sm_status
+        ;;
+
+    sm-projects)
+        sm_ready || exit 1
+        errf=$(reason_file)
+        out=$(bws_run project list 2>"$errf" \
+                | jq -c 'if type == "array" then [.[] | {id: .id, name: (.name // "")}] else empty end' 2>/dev/null) || out=""
+        [[ -n "$out" ]] || sm_failed "$errf"
+        rm -f "$errf"
+        printf '%s\n' "$out"
+        ;;
+
+    sm-list)
+        # bws secret list answers every secret with its value, decrypted
+        # (list in crates/bws/src/command/secret.rs, read), so the list goes
+        # from bws through jq on a pipe, and only the keys below come out,
+        # each secret's project named from bws project list.
+        # tools/contract.sh reads them for contract/sm-item-keys.txt.
+        sm_ready || exit 1
+        errf=$(reason_file)
+        projects=$(bws_run project list 2>"$errf") || projects=""
+        printf '%s' "$projects" | jq -e 'type == "array"' >/dev/null 2>&1 || sm_failed "$errf"
+        out=$( { printf '%s\n' "$projects"; bws_run secret list 2>"$errf"; } | jq -cs '
+            select(length == 2 and (.[1] | type) == "array")
+            | ([.[0][] | select(.id | type == "string") | {key: .id, value: (.name // "")}] | from_entries) as $names
+            | [ .[1][] | {
+                id: .id,
+                key: (.key // ""),
+                note: (.note // ""),
+                projectId: (.projectId // ""),
+                projectName: ($names[.projectId // ""] // ""),
+                revisionDate: (.revisionDate // "")
+            } ]' 2>/dev/null) || out=""
+        [[ -n "$out" ]] || sm_failed "$errf"
+        rm -f "$errf"
+        printf '%s\n' "$out"
+        ;;
+
+    sm-copy|sm-reveal)
+        # A secret's value from bws secret get: onto the clipboard as a
+        # vault secret goes, marked and cleared, or for sm-reveal straight
+        # to stdout through jq, with one newline after it, as reveal prints.
+        sm_installed || refuse "$SM_MISSING_WHY"
+        id="${2:-}"
+        id_ok "$id" || { echo "usage: $(basename "$0") $1 <id>" >&2; exit 1; }
+        sm_ready || exit 1
+        errf=$(reason_file)
+        if [[ "$1" == sm-reveal ]]; then
+            bws_run secret get "$id" 2>"$errf" \
+                | jq -je '.value | strings | select(. != "") | . + "\n"' 2>/dev/null \
+                || sm_failed "$errf"
+            rm -f "$errf"
+            exit 0
+        fi
+        value=$(bws_run secret get "$id" 2>"$errf" | jq -j '.value | strings' 2>/dev/null) || value=""
+        [[ -n "$value" ]] || sm_failed "$errf"
+        rm -f "$errf"
+        if ! copy_secret "$value"; then
+            unset value
+            refuse "$NOCLIP_WHY"
+        fi
+        unset value
+        echo '{"copied":true}'
+        ;;
+
+    sm-create|sm-edit)
+        # What is given checked first, in SM_INPUT_CHECK. A value is never
+        # handed to bws, which would take it only as an argument (SECRETS
+        # MANAGER, above), so sm-create, which needs one, is refused once its
+        # request is known to be whole, and so is an sm-edit that gives one.
+        # An sm-edit of the key, the note or the project runs bws secret edit
+        # with each as --name=value, so that one starting with a dash is not
+        # read as an option; bws answers with the secret, value and all,
+        # which goes nowhere.
+        sm_installed || refuse "$SM_MISSING_WHY"
+        id=""
+        if [[ "$1" == sm-edit ]]; then
+            id="${2:-}"
+            id_ok "$id" || { echo "usage: $(basename "$0") sm-edit <id>" >&2; exit 1; }
+        fi
+        sm_ready || exit 1
+        input=$(cat)
+        printf '%s' "$input" | jq -se 'length == 1 and (.[0] | type) == "object"' >/dev/null 2>&1 \
+            || refuse "The secret must come on stdin as one JSON object."
+        why=$(printf '%s' "$input" | jq -r --arg verb "$1" "$SM_INPUT_CHECK" 2>/dev/null)
+        [[ -z "$why" ]] || { unset input; refuse "$why"; }
+        [[ "$1" == sm-edit ]] || { unset input; refuse "$SM_CREATE_WHY"; }
+        if printf '%s' "$input" | jq -e 'has("value")' >/dev/null 2>&1; then
+            unset input
+            refuse "$SM_VALUE_WHY"
+        fi
+        args=(secret edit "$id")
+        for k in key note projectId; do
+            printf '%s' "$input" | jq -e --arg k "$k" 'has($k)' >/dev/null 2>&1 || continue
+            # A dot after it, taken off again, so that a note's last newline
+            # is kept where a command substitution would drop it.
+            v=$(printf '%s' "$input" | jq -j --arg k "$k" '.[$k] + "."')
+            v="${v%.}"
+            case "$k" in
+                projectId) args+=("--project-id=$v") ;;
+                *) args+=("--$k=$v") ;;
+            esac
+        done
+        unset input
+        errf=$(reason_file)
+        bws_run "${args[@]}" >/dev/null 2>"$errf" || sm_failed "$errf"
+        rm -f "$errf"
+        printf '{"id":"%s"}\n' "$id"
+        ;;
+
+    sm-delete)
+        sm_installed || refuse "$SM_MISSING_WHY"
+        id="${2:-}"
+        id_ok "$id" || { echo "usage: $(basename "$0") sm-delete <id>" >&2; exit 1; }
+        sm_ready || exit 1
+        errf=$(reason_file)
+        bws_run secret delete "$id" >/dev/null 2>"$errf" || sm_failed "$errf"
+        rm -f "$errf"
+        echo '{"deleted":true}'
         ;;
 
     agent)
@@ -1176,7 +2154,7 @@ case "${1:-status}" in
         ;;
 
     *)
-        echo "usage: $(basename "$0") status|login|apikey|server|logout|unlock|lock|list|copy|totp|sync|archive|unarchive|delete|ssh-add|ssh-remove|agent|extension-server|version" >&2
+        echo "usage: $(basename "$0") status|login|apikey|server|logout|unlock|lock|list|item|copy|reveal|totp|totp-now|sync|archive|unarchive|delete|edit|create|ssh-add|ssh-remove|ssh-create|ssh-import|generate|sm-status|sm-token|sm-forget|sm-projects|sm-list|sm-copy|sm-reveal|sm-create|sm-edit|sm-delete|agent|extension-server|version" >&2
         exit 1
         ;;
 esac

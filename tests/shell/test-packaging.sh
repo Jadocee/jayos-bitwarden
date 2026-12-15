@@ -22,10 +22,11 @@
 # commands of the packages the recipe's depends and optdepends name, each
 # through a shim that writes down its name, so that a command no package
 # there provides is "command not found", and a package there that the command
-# never runs is named. bw, wl-copy, wl-paste, cliphist, ssh-add and systemctl
-# are stand-ins, under their packages' names, so no case reaches a real vault,
-# clipboard or agent; the rest are the machine's own, from /usr/bin where Arch
-# puts them. Then the same verbs again with optdepends' commands gone, which
+# never runs is named. bw, wl-copy, wl-paste, cliphist, ssh-add, systemctl,
+# bws and secret-tool are stand-ins, under their packages' names, so no case
+# reaches a real vault, clipboard, agent, Secrets Manager or keyring; the rest
+# are the machine's own, from /usr/bin where Arch puts them, ssh-keygen among
+# them. Then the same verbs again with optdepends' commands gone, which
 # the command must run only where they are installed.
 #
 # Exit 0 when every case passes, 1 when any fails, 2 when it could not run.
@@ -228,12 +229,14 @@ declare -A PROVIDES=(
     [cliphist]="cliphist"
     [openssh]="scp sftp ssh ssh-add ssh-agent ssh-keygen ssh-keyscan"
     [systemd]="busctl journalctl loginctl systemctl systemd-run"
+    [bws]="bws"
+    [libsecret]="secret-tool"
 )
 declare -A OWNER=()
 for p in "${!PROVIDES[@]}"; do
     for c in ${PROVIDES[$p]}; do OWNER[$c]=$p; done
 done
-STANDINS=(bw wl-copy wl-paste cliphist ssh-add systemctl)
+STANDINS=(bw wl-copy wl-paste cliphist ssh-add systemctl bws secret-tool)
 
 TOUR="$WORK/tour"
 TRACE="$TOUR/trace"
@@ -269,6 +272,35 @@ case "\$1 \${2:-}" in
     "get item") printf '%s' $(printf '%q' "$TOUR_ITEM") ;;
     "get password"|"get totp") printf s3cret ;;
     "list items") printf '%s' $(printf '%q' "[$TOUR_ITEM]") ;;
+    "config server") printf 'https://bitwarden.com\n' ;;
+    "get template") case "\${3:-}" in
+                        item) printf '%s\n' '{"type":1,"name":"Item name","notes":null,"favorite":false,"fields":[],"login":null,"secureNote":null,"card":null,"identity":null,"sshKey":null,"reprompt":0}' ;;
+                        *) printf '%s\n' '{"uris":[],"username":"jdoe","password":"myp@ssword123","totp":null}' ;;
+                    esac ;;
+    "encode "*) base64 -w0; printf '\n' ;;
+    "create item") cat >/dev/null; printf '%s\n' '{"id":"new-1","object":"item"}' ;;
+    "edit item") cat >/dev/null; printf '%s\n' '{"id":"ssh-1","object":"item"}' ;;
+    "generate"*) printf 'Gen3rated-Pa55word\n' ;;
+esac
+exit 0
+EOF
+)"
+standin bws "$(cat <<'EOF'
+while [[ "${1:-}" == --color || "${1:-}" == --output ]]; do shift 2; done
+case "${1:-} ${2:-}" in
+    "project list") printf '%s\n' '[{"id":"p-1","name":"Production"}]' ;;
+    "secret list") printf '%s\n' '[{"id":"s-1","projectId":"p-1","key":"K","value":"v4lue","note":"","revisionDate":"2026-01-01T00:00:00Z"}]' ;;
+    "secret get"|"secret edit") printf '%s\n' '{"id":"s-1","projectId":"p-1","key":"K","value":"v4lue","note":""}' ;;
+    "secret delete") printf '1 secret deleted successfully.\n' ;;
+esac
+exit 0
+EOF
+)"
+standin secret-tool "$(cat <<'EOF'
+case "${1:-}" in
+    store) cat > "$TOUR_KEYRING" ;;
+    lookup) [[ -f "$TOUR_KEYRING" ]] || exit 1; cat "$TOUR_KEYRING" ;;
+    clear) [[ -f "$TOUR_KEYRING" ]] || exit 1; rm -f "$TOUR_KEYRING" ;;
 esac
 exit 0
 EOF
@@ -321,7 +353,7 @@ tour() {
     shift
     local -a envs=(HOME="$TOUR/home" PATH="${TOUR_RUN_PATH:-$TOUR_PATH}" XDG_RUNTIME_DIR="$TOUR/run"
                    QS_LOGIND_RUNTIME="$TOUR/no-logind" TRACE="$TRACE" CLIP="$TOUR/clip" TOUR_PUB="$TOUR_PUB"
-                   SOCK="$SOCK" BW_CLIPBOARD_SECONDS=0 BASH_ENV="$TOUR/bash-env")
+                   SOCK="$SOCK" BW_CLIPBOARD_SECONDS=0 BASH_ENV="$TOUR/bash-env" TOUR_KEYRING="$TOUR/keyring")
     [[ -n "${TOUR_SOCK:-}" ]] && envs+=(SSH_AUTH_SOCK="$TOUR_SOCK")
     printf '%s' "$input" | env -i "${envs[@]}" "$CLI" "$@" >> "$TOUR/out" 2>> "$TOUR/err"
     # A line apiece: totp prints its code with no newline of its own.
@@ -347,12 +379,37 @@ every_verb() {
     tour "" ssh-remove ssh-1
     tour "" ssh-add ssh-1
     TOUR_SOCK="" tour "" agent
+    tour "" item ssh-1
+    tour "" reveal ssh-1 privatekey
+    tour "" copy ssh-1 field:PIN
+    tour "" totp-now ssh-1
+    tour '{"name":"Renamed"}' edit ssh-1
+    tour '{"type":"login","name":"New","login":{"password":"N3w"}}' create
+    tour '{"name":"Made here"}' ssh-create
+    tour "$TOUR_IMPORT" ssh-import
+    tour "" generate --length 20
+    tour "" generate --passphrase --copy
+    tour "0.tour-token" sm-token
+    tour "" sm-status
+    tour "" sm-projects
+    tour "" sm-list
+    tour "" sm-copy s-1
+    tour "" sm-reveal s-1
+    tour '{"note":"moved"}' sm-edit s-1
+    tour "" sm-delete s-1
+    tour "" sm-forget
     tour "" extension-server
     tour "" extension-server ""
     tour "" lock
     tour "" logout
     tour "" frobnicate
 }
+# A private key for ssh-import, made by the machine's ssh-keygen where there
+# is one, or none, which ssh-import refuses having run nothing new.
+TOUR_IMPORT='{"name":"Imported"}'
+if command -v ssh-keygen >/dev/null 2>&1 && ssh-keygen -q -t ed25519 -N '' -C tour -f "$WORK/tour-key" </dev/null >/dev/null 2>&1; then
+    TOUR_IMPORT=$(jq -nc --rawfile k "$WORK/tour-key" '{name: "Imported", privateKey: $k}')
+fi
 if [[ ! -S "$SOCK" ]]; then
     skip "depends against what the command runs not exercised: neither python3 nor ssh-agent could make a socket for the session's agent"
 else
@@ -370,6 +427,18 @@ else
         "password copied|publickey copied|s3cret|synced|archived|unarchived|added|removed|{\"agent\":true}" \
         "$(grep -xE 'password copied|publickey copied|s3cret|synced|archived|unarchived|added|removed|\{"agent":true\}' \
             "$TOUR/out" | awk '!seen[$0]++' | paste -sd'|' -)"
+    # tour_said <word> <file> <pattern>: the word where the file has a line
+    # the pattern matches whole.
+    tour_said() { grep -qxE -- "$3" "$TOUR/$2" && printf '%s' "$1"; }
+    check "  and each of 1.3.0's verbs, the Secrets Manager's among them" \
+        "item|totp|edit|create|generate|copied|token|projects|list|reveal|sm-edit|deleted|forgotten" \
+        "$(tour_said item out '\{"id":"ssh-1",.*"sshKey":.*')|$(tour_said totp err 'That item has no TOTP saved\.')|$(tour_said edit out '\{"id":"ssh-1"\}')|$(tour_said create out '\{"id":"new-1"\}')|$(tour_said generate out 'Gen3rated-Pa55word')|$(tour_said copied out '\{"copied":true\}')|$(tour_said token out '\{"installed":true,"token":true,"server":""\}')|$(tour_said projects out '\[\{"id":"p-1","name":"Production"\}\]')|$(tour_said list out '.*"projectName":"Production".*')|$(tour_said reveal out 'v4lue')|$(tour_said sm-edit out '\{"id":"s-1"\}')|$(tour_said deleted out '\{"deleted":true\}')|$(tour_said forgotten out '\{"installed":true,"token":false,"server":""\}')"
+    if command -v ssh-keygen >/dev/null 2>&1; then
+        check "  and ssh-create and ssh-import, through the machine's ssh-keygen" "2" \
+            "$(grep -c '^{"id":"new-1","publicKey":"ssh-ed25519 ' "$TOUR/out")"
+    else
+        skip "ssh-create and ssh-import on the tour not exercised: no ssh-keygen (openssh)"
+    fi
     check "every command it ran is one a package there provides" "" \
         "$(while IFS= read -r c; do
                [[ " $DEPENDS $OPTIONAL " == *" ${OWNER[$c]:-none} "* ]] || printf '%s ' "$c"

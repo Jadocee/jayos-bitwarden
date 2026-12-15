@@ -10,10 +10,14 @@ screen's lock or at a restart as the shell's setting says, or kept on the disk
 where the setting is never to lock it; the items listed without their
 secrets; a secret copied to the clipboard, marked so that clipboard history
 keeps it out, cleared after a while and scrubbed from cliphist where the mark
-was not there; TOTP codes, sync and the archive; an SSH key loaded into the
-session's agent until the vault locks; and the browser extension's first
-server. It answers in JSON where the shell parses the answer, and takes its
-three settings from the environment.
+was not there; one item shown without its secrets for an edit form, a secret
+the person asked to see, and an item edited or made; TOTP codes, sync and the
+archive; an SSH key made, imported, and loaded into the session's agent until
+the vault locks; a password or passphrase generated; Bitwarden Secrets
+Manager through its own CLI, `bws`, the access token kept in the session's
+keyring; and the browser extension's first server. It answers in JSON where
+the shell parses the answer, takes its settings from the environment, and
+never puts a secret in an argument, its own or another program's.
 
 These verbs were JayOS's `bitwarden.sh`, which now hands them here.
 `docs/BITWARDEN.md` is the account: each verb, what it asks `bw`, what it
@@ -34,8 +38,10 @@ and commit.
 - The Bitwarden CLI, `bw`, and wl-clipboard, which the recipe depends on with
   bash, jq, coreutils, sed, grep and gawk.
 - Optionally cliphist, to take a copied secret back out of clipboard history;
-  openssh, for `ssh-add`; and systemd, whose user manager holds the session's
-  SSH agent where the shell was started without it.
+  openssh, for `ssh-add`, `ssh-create` and `ssh-import`; systemd, whose user
+  manager holds the session's SSH agent where the shell was started without
+  it; and for Secrets Manager, `bws`, the AUR's (`bws-bin` provides it too),
+  and libsecret's `secret-tool`, which keeps its access token.
 - A Bitwarden account, signed in to from the shell's vault popup.
 
 ## Licence

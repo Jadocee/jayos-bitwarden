@@ -15,7 +15,13 @@
 # ~/.local/state: the person's state directory, on the disk. Under never the session is kept
 # there in place of $RUN, in the same two lines and the same modes, and every run but
 # version moves a session $RUN holds into it; under the other words every such run wipes a
-# session kept there, and lock and logout wipe both.
+# session kept there, and lock and logout wipe both. ssh-create and ssh-import make a key's
+# files in a directory mktemp makes in $RUN/bitwarden, shredded and removed before they
+# answer, and refuse where $RUN is the on-disk stand-in. BW_SM_SERVER is the server bws is
+# handed, where it is an http or https address. The Secrets Manager's access token is kept
+# by the Secret Service through secret-tool, under the attributes service jayos-bitwarden
+# and kind bws-token, never in a file of this command's; bws keeps files of its own in
+# ~/.config/bws.
 env BW_IDLE_LOCK
 env BW_LOCK_ON
 env BW_CLIPBOARD_SECONDS
@@ -24,6 +30,7 @@ env QS_LOGIND_RUNTIME
 env XDG_STATE_HOME
 env SSH_AUTH_SOCK
 env BW_MANAGED_STORAGE
+env BW_SM_SERVER
 env SSHD_AUTHORIZED_KEYS
 writes $RUN/bitwarden/
 writes $RUN/bitwarden/session

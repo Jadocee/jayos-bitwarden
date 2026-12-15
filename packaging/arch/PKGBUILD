@@ -26,7 +26,7 @@
 pkgname=jayos-bitwarden
 pkgver=1.2.0
 pkgrel=1
-pkgdesc="The Bitwarden vault for the JayOS shell: sign-in, unlock and lock, the items without their secrets, a secret copied and cleared, and SSH keys in the session's agent, from the command the shell runs"
+pkgdesc="The Bitwarden vault for the JayOS shell: sign-in, unlock and lock, the items without their secrets, an item viewed, edited and made, a secret copied and cleared, SSH keys made and put in the session's agent, and Secrets Manager through bws, from the command the shell runs"
 # One bash script, the same on every architecture.
 arch=('any')
 url="https://github.com/Jadocee/jayos-bitwarden"
@@ -39,9 +39,13 @@ license=('MIT')
 # every verb with these packages' commands alone on PATH, and holds this list
 # and optdepends to what ran. JayOS's recipe copies the lists word for word.
 depends=('bash' 'jq' 'coreutils' 'sed' 'grep' 'gawk' 'bitwarden-cli' 'wl-clipboard')
+# bws is the AUR's, built from Bitwarden's source; no Arch repository carries
+# it, and the AUR's bws-bin, Bitwarden's own build, provides it too.
 optdepends=('cliphist: a copied secret found in clipboard history and taken out of it'
-            'openssh: ssh-add, which loads a vault SSH key into the session agent'
-            "systemd: the agent systemd's user manager holds")
+            'openssh: ssh-add, which loads a vault SSH key into the session agent, and ssh-keygen, which makes or reads one for ssh-create and ssh-import'
+            "systemd: the agent systemd's user manager holds"
+            'bws: the Bitwarden Secrets Manager CLI, which the sm- verbs run'
+            'libsecret: secret-tool, which keeps the Secrets Manager access token in the keyring')
 # git for JayOS's recipe's source line, kept here so that both recipes ask
 # for the same makedepends.
 makedepends=('git')
