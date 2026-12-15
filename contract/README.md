@@ -4,7 +4,7 @@ JayOS's shell runs this package's command from `/usr/bin`. Its `bitwarden.sh`
 hands every verb but `browser-passwords` to `/usr/bin/jayos-bitwarden`, with
 `BW_IDLE_LOCK`, `BW_CLIPBOARD_SECONDS` and `BW_LOCK_ON` exported from the
 shell's settings:
-its vault popup signs in, unlocks, lists, copies, archives and loads SSH keys
+its vault popup signs in, unlocks, lists, copies, archives, deletes and loads SSH keys
 through it; its control room's Bitwarden page and its setup wizard ask
 `status` and `agent`; its lock screen runs `lock --screen`; its install runs
 `extension-server`; its doctor reads `status` and checks the session file's
@@ -42,7 +42,7 @@ runs each of them:
   answer
   `{"installed":false,"state":"missing","message":"The Bitwarden CLI (bw) is not installed."}`;
   `lock` still answers `{"installed":true,"state":"locked"}`; `list` answers
-  `[]`; `copy`, `totp`, `sync`, `archive`, `unarchive` and `ssh-add` exit 1
+  `[]`; `copy`, `totp`, `sync`, `archive`, `unarchive`, `delete` and `ssh-add` exit 1
   and say nothing; and `ssh-remove`, `agent` and `version` need no `bw`.
 - `message` is there where something is to be said, and `reason` comes from
   `login` alone: `choose` where the account has several two-step methods and
@@ -50,7 +50,7 @@ runs each of them:
 - The verbs that answer in JSON exit 0 whatever they say, and `list` answers
   `[]` with no session. The others print one line on stdout and exit 0 having
   done what they say -- `<field> copied`, a TOTP code, `synced`, `archived`,
-  `unarchived`, `added`, `removed` -- and otherwise exit 1 with the reason on
+  `unarchived`, `deleted`, `added`, `removed` -- and otherwise exit 1 with the reason on
   stderr, but for `totp`, which exits with bw's own status, saying nothing,
   where bw gives no code. `extension-server` says what it did in its one line
   on stdout either way, and exits 1 where it could do nothing. An unknown verb

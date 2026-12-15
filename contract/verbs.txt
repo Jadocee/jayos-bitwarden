@@ -13,6 +13,7 @@ totp
 sync
 archive
 unarchive
+delete
 ssh-add
 ssh-remove
 agent

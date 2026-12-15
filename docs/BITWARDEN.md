@@ -37,6 +37,7 @@ command against stand-ins for those, and against a real `ssh-agent`.
 | `totp <id>` | | the code |
 | `sync` | | `synced` |
 | `archive <id>`, `unarchive <id>` | | `archived`, `unarchived` |
+| `delete <id>` | | `deleted` |
 | `ssh-add <id>`, `ssh-remove <id>` | | `added`, `removed` |
 | `agent` | | `{"agent":true}` or `{"agent":false}` |
 | `extension-server [<url>]` | the address, or `bw status`'s | one line of what was done |
@@ -56,7 +57,8 @@ With no `bw` installed, `status`, `login`, `apikey`, `server`, `logout` and
 `unlock` answer
 `{"installed":false,"state":"missing","message":"The Bitwarden CLI (bw) is not installed."}`,
 `lock` still answers locked, `list` answers `[]`, and `copy`, `totp`, `sync`,
-`archive`, `unarchive` and `ssh-add` exit 1 and say nothing. **Run**.
+`archive`, `unarchive`, `delete` and `ssh-add` exit 1 and say nothing.
+**Run**.
 
 ## The settings
 
@@ -424,6 +426,18 @@ where it refuses. **Run**: against a recording `bw`, the two commands, under
 `BW_NOINTERACTION`, and `bw`'s reason, or that it gave none. **Read**, in the
 code: stdin from nothing; and from bitwarden/clients#16502, the commands and
 what they need.
+
+**Deleting moves an item to the vault's trash**: `bw delete item`, without
+`--permanent`, under `BW_NOINTERACTION` with stdin from nothing, as the
+archive's two are. Bitwarden keeps a trashed item 30 days, and `bw restore
+item` or the web vault brings it back; a permanent delete stays the web
+vault's, where the trash is in sight, since nothing in a popup could undo
+one. `bw`'s own reason is said where it refuses, as for an item an
+organisation's policy keeps. **Run**: against a recording `bw`, the command
+with no `--permanent` among its words, under `BW_NOINTERACTION`, `bw`'s reason,
+an id that is not one refused before `bw` runs, and a locked vault deleting
+nothing. **Read**: `bw delete`'s trash and its `--permanent`, from the CLI's
+help and Bitwarden's help centre.
 
 ## The browser extension's first server
 

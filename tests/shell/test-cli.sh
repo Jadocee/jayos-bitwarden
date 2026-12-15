@@ -192,7 +192,7 @@ case "$1 ${2:-}" in
                       # A list too long for one variable comes in a file.
                       [[ -n "${BW_LIST_FILE:-}" ]] && { cat "$BW_LIST_FILE"; exit 0; }
                       printf '%s' "${BW_LIST:-[]}"; exit 0 ;;
-    "archive item"|"restore item")
+    "archive item"|"restore item"|"delete item")
                       [[ -n "${BW_ERR:-}" ]] && printf '%s\n' "$BW_ERR" >&2; exit "${BW_RC:-0}" ;;
 esac
 exit 1
@@ -1343,9 +1343,20 @@ BW_RC=1 run "" archive a-1
 check "  and one with no reason says bw gave none" "bw did not say why|1" "$ERRS|$ST"
 run "" archive 'a-1; rm -rf /'
 check "an id that is not one is refused, and bw is not run" "usage: $(basename "$CLI") archive <id>|" "$ERRS|$(argv_of)"
+# delete is bw delete item, to the vault's trash: never --permanent, which
+# leaves nothing to bring back.
+run "" delete a-1
+check "delete is bw delete item, never --permanent, under BW_NOINTERACTION, and says deleted" \
+    "deleted|delete item a-1|nointeraction=true" "$OUT|$(argv_of)|$(env_of | cut -d' ' -f1)"
+BW_ERR="You do not have permission to delete this item." BW_RC=1 run "" delete a-1
+check "  a refusal is bw's own reason, and a failure" "You do not have permission to delete this item.|1" "$ERRS|$ST"
+run "" delete '../a-1'
+check "  an id that is not one is refused, and bw is not run" "usage: $(basename "$CLI") delete <id>|" "$ERRS|$(argv_of)"
 rm -f "$SESSION"
 run "" archive a-1
 check "a locked vault archives nothing" "1|" "$ST|$(argv_of)"
+run "" delete a-1
+check "  and deletes nothing" "1|" "$ST|$(argv_of)"
 run "" list
 check "and lists nothing" "[]|" "$OUT|$(argv_of)"
 
@@ -1573,7 +1584,7 @@ check "lock still answers locked, and the session is gone" '{"installed":true,"s
 session_for 3600
 RUN_PATH="$SYS" run "" list
 check "list answers an empty list" "[]|0" "$OUT|$ST"
-for verb in copy totp sync archive unarchive ssh-add; do
+for verb in copy totp sync archive unarchive delete ssh-add; do
     RUN_PATH="$SYS" run "" "$verb" id-1 password
     check "$verb exits 1 and says nothing" "1||" "$ST|$OUT|$ERRS"
 done
