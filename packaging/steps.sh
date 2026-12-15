@@ -2,9 +2,12 @@
 #
 # The build, check and install steps of the jayos-bitwarden package.
 #
-#   steps.sh fetch               nothing to fetch: the package is one bash script
-#   steps.sh build               the command, read through bash -n
-#   steps.sh check               tests/shell's suite of the command, over the tree
+#   steps.sh fetch               the Secrets Manager helper's crates, as its
+#                                Cargo.lock pins them
+#   steps.sh build               the command, read through bash -n, and the
+#                                helper, built from those crates alone
+#   steps.sh check               tests/shell's suite of the command, and the
+#                                helper's own tests, over the tree
 #   steps.sh package <pkgdir>    install everything under <pkgdir>
 #
 # Every step works on the tree this script sits in. Exit 0 when the step did
@@ -22,14 +25,16 @@
 # either recipe owns is where its sources come from. jayos-todoist's
 # packaging/steps.sh is the model, for the same reason.
 #
-# FOUR VERBS FOR A PACKAGE WITH NOTHING TO COMPILE. The verbs and their
-# arguments are the interface JayOS's recipe calls, the same four every
-# jayos-* package's steps.sh answers, so that JayOS's recipe for this package
-# has the shape of its others: prepare() fetches, build() builds, check()
-# checks and package() packages. fetch has nothing to do, since a bash script
-# needs nothing downloaded to be built, and build has nothing to compile, so it
-# asks bash whether the command parses: a release that does not is refused
-# before it is packaged rather than found by the shell's first call.
+# FOUR VERBS, THE SAME FOUR EVERY jayos-* PACKAGE'S steps.sh ANSWERS. The
+# verbs and their arguments are the interface JayOS's recipe calls, so that
+# JayOS's recipe for this package has the shape of its others: prepare()
+# fetches, build() builds, check() checks and package() packages. The command
+# is a bash script, which build asks bash to parse, so that a release that
+# does not is refused before it is packaged rather than found by the shell's
+# first call. The Secrets Manager helper, sm/, is Rust, built as Arch builds
+# a Rust package: every crate fetched in prepare() against Cargo.lock, and
+# built, tested and packaged from what was fetched alone (--frozen), so that
+# the build reads no network and no crate the lockfile does not pin.
 # contract/steps.txt lists the verbs; renaming one breaks JayOS's build. What
 # `package` installs is contract/files.txt, which JayOS reads to know where
 # the command is, and tests/shell/test-packaging.sh holds this verb to that
@@ -40,24 +45,51 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)"
 CLI="$ROOT/src/jayos-bitwarden"
 PKG=jayos-bitwarden
+# The Secrets Manager helper: its manifest, where cargo builds it, and the
+# program built. The target directory is set for every cargo run here, so a
+# CARGO_TARGET_DIR of the caller's cannot put the program where package does
+# not look.
+SM_MANIFEST="$ROOT/sm/Cargo.toml"
+SM_TARGET="$ROOT/sm/target"
+SM_BIN="$SM_TARGET/release/jayos-bitwarden-sm"
 # The suites check runs over the command, under tests/shell (step_check says
 # why these and not the others).
 CHECK_SUITES=(test-cli.sh)
 
 die() { echo "steps.sh: $*" >&2; exit 1; }
 
+# sm_cargo <arg>...: cargo over the helper's manifest and target directory,
+# on the stable toolchain where rustup chooses one, as Arch's Rust package
+# guidelines set it; Arch's own rust package ignores the name.
+sm_cargo() {
+    [[ -f "$SM_MANIFEST" ]] || die "no sm/Cargo.toml in $ROOT, so the Secrets Manager helper cannot be built"
+    command -v cargo >/dev/null 2>&1 || die "cargo is not installed, and the Secrets Manager helper is Rust (pacman -S rust)"
+    RUSTUP_TOOLCHAIN="${RUSTUP_TOOLCHAIN:-stable}" CARGO_TARGET_DIR="$SM_TARGET" \
+        cargo "$@" --manifest-path "$SM_MANIFEST"
+}
+
 usage() {
     echo "usage: steps.sh fetch | build | check | package <pkgdir>" >&2
     exit 1
 }
 
+# The crates for the host alone, as Arch's guidelines fetch them, so that a
+# crate for another platform is not downloaded.
 step_fetch() {
-    :
+    local host=""
+    command -v rustc >/dev/null 2>&1 && host=$(rustc -vV 2>/dev/null | sed -n 's/^host: //p')
+    if [[ -n "$host" ]]; then
+        sm_cargo fetch --locked --target "$host" || die "cargo could not fetch the Secrets Manager helper's crates"
+    else
+        sm_cargo fetch --locked || die "cargo could not fetch the Secrets Manager helper's crates"
+    fi
 }
 
 step_build() {
     [[ -f "$CLI" ]] || die "no src/jayos-bitwarden in $ROOT, so nothing can be built"
     bash -n "$CLI" || die "src/jayos-bitwarden does not parse"
+    sm_cargo build --frozen --release || die "the Secrets Manager helper did not build"
+    [[ -f "$SM_BIN" && -x "$SM_BIN" ]] || die "cargo built no sm/target/release/jayos-bitwarden-sm"
 }
 
 step_check() {
@@ -78,6 +110,12 @@ step_check() {
         status=$?
         (( status == 0 )) || die "tests/shell/$suite exited $status against the command about to be packaged"
     done
+    # The helper's own, in the release profile build built, so the crates
+    # are not built again: its checks of a request, and the program as
+    # packaged refusing a server that is not https (sm/tests/release.rs). The
+    # whole program run against a server of the tests' own needs http, which
+    # only a debug build speaks, and is tools/check.sh's.
+    sm_cargo test --frozen --release || die "the Secrets Manager helper's tests failed"
 }
 
 step_package() {
@@ -91,6 +129,13 @@ step_package() {
     # packages' commands (its paths.sh's QS_PKG_BIN, and Paths.qml's pkgBin).
     install -Dm755 "$CLI" "$pkgdir/usr/bin/jayos-bitwarden" \
         || die "could not install src/jayos-bitwarden"
+
+    # /usr/lib/jayos-bitwarden: the command finds its helper at
+    # ../lib/jayos-bitwarden/ from wherever it really is, and never on PATH,
+    # where it is no command a person runs.
+    [[ -f "$SM_BIN" ]] || die "no sm/target/release/jayos-bitwarden-sm to install; run steps.sh build first"
+    install -Dm755 "$SM_BIN" "$pkgdir/usr/lib/$PKG/jayos-bitwarden-sm" \
+        || die "could not install the Secrets Manager helper"
 
     # The contract, for a machine that wants to compare what it runs against
     # what a desktop built on this vendored.

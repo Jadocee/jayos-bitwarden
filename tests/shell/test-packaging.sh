@@ -14,7 +14,9 @@
 # exactly -- a file installed that the list does not name fails, and so does a
 # path the list names that nothing installed -- because JayOS reads that list
 # to find the command. `steps.sh build` and `check` run over scratch trees,
-# check against suites that only answer. The recipe's functions run with a
+# check against suites that only answer, and with a cargo that writes down
+# what it was asked: the helper's real build, tests, Clippy and the
+# libraries it links are tools/check.sh's. The recipe's functions run with a
 # steps.sh that writes down what it was asked.
 #
 # DEPENDS, RUN. Where a compiled package proves what it links with readelf,
@@ -38,7 +40,9 @@ STEPS="$ROOT/packaging/steps.sh"
 RECIPE="$ROOT/packaging/arch/PKGBUILD"
 FILES="$ROOT/contract/files.txt"
 CLI="$ROOT/src/jayos-bitwarden"
-for f in "$STEPS" "$RECIPE" "$FILES" "$CLI" "$ROOT/VERSION" "$ROOT/LICENSE" "$ROOT/contract/steps.txt"; do
+SM="$ROOT/sm"
+for f in "$STEPS" "$RECIPE" "$FILES" "$CLI" "$ROOT/VERSION" "$ROOT/LICENSE" "$ROOT/contract/steps.txt" \
+         "$SM/Cargo.toml" "$SM/Cargo.lock"; do
     [[ -r "$f" ]] || { echo "test-packaging not exercised: cannot read ${f#"$ROOT"/}" >&2; exit 2; }
 done
 
@@ -77,6 +81,8 @@ PKGVER=$(sed -n 's/^pkgver=//p' "$RECIPE")
 check "VERSION is MAJOR.MINOR.PATCH" "1" "$([[ "$VERSION" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]] && echo 1)"
 check "the checkout recipe's pkgver is VERSION's, on one line" "$VERSION" "$PKGVER"
 check "and so is the command's, written out" "$VERSION" "$(sed -n 's/^VERSION_TEXT=//p' "$CLI")"
+check "and the Secrets Manager helper's, in sm/Cargo.toml" "$VERSION" \
+    "$(sed -n '/^\[package\]/,/^\[/{s/^version = "\(.*\)"$/\1/p;}' "$SM/Cargo.toml")"
 check "which \`jayos-bitwarden version\` prints" "$VERSION" \
     "$(env -i HOME="$WORK" PATH="/usr/bin:/bin" XDG_RUNTIME_DIR="$WORK" bash "$CLI" version 2>&1)"
 
@@ -90,6 +96,53 @@ mkdir -p "$TREE/src"
 cp -R "$ROOT/packaging" "$ROOT/contract" "$TREE/"
 cp "$ROOT/LICENSE" "$ROOT/VERSION" "$TREE/"
 cp -p "$CLI" "$TREE/src/"
+# The helper's sources, and not what cargo built here.
+mkdir -p "$TREE/sm"
+cp "$SM/Cargo.toml" "$SM/Cargo.lock" "$TREE/sm/"
+cp -R "$SM/src" "$TREE/sm/"
+
+# path_without <command>...: a directory of links to every program on PATH
+# but those named, printed, for a PATH on which they are not found wherever
+# the machine keeps them.
+path_without() {
+    local dir="$WORK/path-without-$*" d f name
+    dir=${dir// /-}
+    [[ -d "$dir" ]] && { printf '%s' "$dir"; return; }
+    mkdir -p "$dir"
+    IFS=: read -ra dirs <<< "$PATH"
+    for d in "${dirs[@]}"; do
+        for f in "$d"/*; do
+            name=${f##*/}
+            [[ -x "$f" && ! -e "$dir/$name" && " $* " != *" $name "* ]] && ln -s "$f" "$dir/$name"
+        done
+    done
+    printf '%s' "$dir"
+}
+
+# A cargo and a rustc that write down what they were asked and in what
+# environment, and a build that leaves a program where cargo would.
+# CARGO_FAIL makes cargo fail, and CARGO_EMPTY build nothing.
+CARGO_BIN="$WORK/cargo-bin"
+mkdir -p "$CARGO_BIN"
+cat > "$CARGO_BIN/cargo" <<STUB
+#!/usr/bin/env bash
+printf '%s|%s|%s\\n' "\$*" "\${CARGO_TARGET_DIR:-}" "\${RUSTUP_TOOLCHAIN:-}" >> "$WORK/cargo.calls"
+[[ -n "\${CARGO_FAIL:-}" ]] && { echo "error: could not compile" >&2; exit 101; }
+if [[ "\$1" == build && -z "\${CARGO_EMPTY:-}" ]]; then
+    mkdir -p "\$CARGO_TARGET_DIR/release"
+    printf '#!/bin/sh\\necho helper\\n' > "\$CARGO_TARGET_DIR/release/jayos-bitwarden-sm"
+    chmod 755 "\$CARGO_TARGET_DIR/release/jayos-bitwarden-sm"
+fi
+exit 0
+STUB
+printf '#!/usr/bin/env bash\nprintf "rustc 1.100.1\\nhost: x86_64-unknown-linux-gnu\\n"\n' > "$CARGO_BIN/rustc"
+chmod +x "$CARGO_BIN/cargo" "$CARGO_BIN/rustc"
+WITH_CARGO="$CARGO_BIN:$PATH"
+cargo_calls() { paste -sd'#' "$WORK/cargo.calls" 2>/dev/null; }
+# A helper as build leaves it, for the package cases before the build's.
+mkdir -p "$TREE/sm/target/release"
+printf '#!/bin/sh\necho built\n' > "$TREE/sm/target/release/jayos-bitwarden-sm"
+chmod 755 "$TREE/sm/target/release/jayos-bitwarden-sm"
 
 PKG="$WORK/pkg"
 OUT=$(bash "$TREE/packaging/steps.sh" package "$PKG" 2>&1); ST=$?
@@ -101,10 +154,17 @@ EXTRA=$(comm -13 <(printf '%s\n' "$WANT") <(printf '%s\n' "$GOT"))
 MISSING=$(comm -23 <(printf '%s\n' "$WANT") <(printf '%s\n' "$GOT"))
 [[ -n "$EXTRA" ]] && printf '         installed, not listed: %s\n' "${EXTRA//$'\n'/ }"
 [[ -n "$MISSING" ]] && printf '         listed, not installed: %s\n' "${MISSING//$'\n'/ }"
-check "the command is 755, everything else 644" "755|" \
-    "$(stat -c %a "$PKG"/usr/bin/* | paste -sd' ' -)|$(cd "$PKG" && find . -type f ! -path './usr/bin/*' ! -perm 644 | paste -sd' ' -)"
+check "the command and the helper are 755, everything else 644" "755|755|" \
+    "$(stat -c %a "$PKG"/usr/bin/* | paste -sd' ' -)|$(stat -c %a "$PKG"/usr/lib/jayos-bitwarden/* | paste -sd' ' -)|$(cd "$PKG" && find . -type f ! -path './usr/bin/*' ! -path './usr/lib/jayos-bitwarden/*' ! -perm 644 | paste -sd' ' -)"
 check "the command installed is the tree's, byte for byte" "same" \
     "$(cmp -s "$CLI" "$PKG/usr/bin/jayos-bitwarden" && echo same || echo changed)"
+check "the helper installed is the one build left, byte for byte, beside the command's lib" "same" \
+    "$(cmp -s "$TREE/sm/target/release/jayos-bitwarden-sm" "$PKG/usr/lib/jayos-bitwarden/jayos-bitwarden-sm" && echo same || echo changed)"
+mv "$TREE/sm/target/release/jayos-bitwarden-sm" "$WORK/helper.away"
+OUT=$(bash "$TREE/packaging/steps.sh" package "$WORK/pkg-nohelper" 2>&1); ST=$?
+check "package with no helper built: refused" 1 "$ST"
+says "saying to build first" "no sm/target/release/jayos-bitwarden-sm to install; run steps.sh build first" "$OUT"
+mv "$WORK/helper.away" "$TREE/sm/target/release/jayos-bitwarden-sm"
 check "the contract it installs lists itself: files.txt names every file in contract/" "" \
     "$(cd "$ROOT/contract" && for f in *; do grep -qxF "usr/share/jayos-bitwarden/contract/$f" "$FILES" || echo "$f"; done)"
 check "and the contract installed is the tree's, byte for byte" "" \
@@ -125,20 +185,51 @@ mv "$WORK/cli.away" "$TREE/src/jayos-bitwarden"
 echo
 echo "steps.sh fetch and build"
 BEFORE=$(cd "$TREE" && find . -printf '%p %s %T@\n' | sort)
-OUT=$(bash "$TREE/packaging/steps.sh" fetch 2>&1); ST=$?
-check "fetch: nothing to fetch, so exit 0, nothing said and nothing changed" "0||same" \
+: > "$WORK/cargo.calls"
+OUT=$(PATH="$WITH_CARGO" bash "$TREE/packaging/steps.sh" fetch 2>&1); ST=$?
+check "fetch: exit 0, nothing said and nothing in the tree changed" "0||same" \
     "$ST|$OUT|$([[ "$(cd "$TREE" && find . -printf '%p %s %T@\n' | sort)" == "$BEFORE" ]] && echo same || echo changed)"
-OUT=$(bash "$TREE/packaging/steps.sh" build 2>&1); ST=$?
-check "build: the command parses, so exit 0" "0|" "$ST|$OUT"
+check "  cargo fetch --locked of the host's crates alone, over the helper's manifest, on stable" \
+    "fetch --locked --target x86_64-unknown-linux-gnu --manifest-path $TREE/sm/Cargo.toml|$TREE/sm/target|stable" \
+    "$(cargo_calls)"
+: > "$WORK/cargo.calls"
+mv "$CARGO_BIN/rustc" "$WORK/rustc.away"
+OUT=$(PATH="$CARGO_BIN:$(path_without rustc)" bash "$TREE/packaging/steps.sh" fetch 2>&1); ST=$?
+check "  with no rustc to name the host, every platform's" \
+    "0|fetch --locked --manifest-path $TREE/sm/Cargo.toml|$TREE/sm/target|stable" "$ST|$(cargo_calls)"
+mv "$WORK/rustc.away" "$CARGO_BIN/rustc"
+OUT=$(CARGO_FAIL=1 PATH="$WITH_CARGO" bash "$TREE/packaging/steps.sh" fetch 2>&1); ST=$?
+check "a fetch cargo fails: refused, saying so" "1|1" "$ST|$(grep -c "cargo could not fetch the Secrets Manager helper's crates" <<< "$OUT")"
+OUT=$(PATH="$(path_without cargo)" bash "$TREE/packaging/steps.sh" fetch 2>&1); ST=$?
+check "and with no cargo at all: refused, naming the package" "1|1" "$ST|$(grep -c 'cargo is not installed, and the Secrets Manager helper is Rust (pacman -S rust)' <<< "$OUT")"
+
+: > "$WORK/cargo.calls"
+rm -f "$TREE/sm/target/release/jayos-bitwarden-sm"
+OUT=$(CARGO_TARGET_DIR="$WORK/elsewhere" RUSTUP_TOOLCHAIN=1.100.1 PATH="$WITH_CARGO" bash "$TREE/packaging/steps.sh" build 2>&1); ST=$?
+check "build: the command parses and the helper builds, so exit 0" "0|" "$ST|$OUT"
+check "  cargo build --frozen --release, into the tree's sm/target whatever CARGO_TARGET_DIR the caller had, on the toolchain asked for" \
+    "build --frozen --release --manifest-path $TREE/sm/Cargo.toml|$TREE/sm/target|1.100.1" "$(cargo_calls)"
+check "  leaving the program package installs" "yes" "$([[ -x "$TREE/sm/target/release/jayos-bitwarden-sm" ]] && echo yes)"
+OUT=$(CARGO_FAIL=1 PATH="$WITH_CARGO" bash "$TREE/packaging/steps.sh" build 2>&1); ST=$?
+check "a helper that does not build: refused" "1|1" "$ST|$(grep -c 'the Secrets Manager helper did not build' <<< "$OUT")"
+rm -f "$TREE/sm/target/release/jayos-bitwarden-sm"
+OUT=$(CARGO_EMPTY=1 PATH="$WITH_CARGO" bash "$TREE/packaging/steps.sh" build 2>&1); ST=$?
+check "  nor a cargo that says it built and left no program" "1|1" "$ST|$(grep -c 'cargo built no sm/target/release/jayos-bitwarden-sm' <<< "$OUT")"
+mv "$TREE/sm/Cargo.toml" "$WORK/manifest.away"
+OUT=$(PATH="$WITH_CARGO" bash "$TREE/packaging/steps.sh" build 2>&1); ST=$?
+check "  nor a tree with no helper to build" "1|1" "$ST|$(grep -c 'no sm/Cargo.toml in' <<< "$OUT")"
+mv "$WORK/manifest.away" "$TREE/sm/Cargo.toml"
 printf '\ncase x in\n' >> "$TREE/src/jayos-bitwarden"
-OUT=$(bash "$TREE/packaging/steps.sh" build 2>&1); ST=$?
-check "a command that does not parse: refused" 1 "$ST"
+: > "$WORK/cargo.calls"
+OUT=$(PATH="$WITH_CARGO" bash "$TREE/packaging/steps.sh" build 2>&1); ST=$?
+check "a command that does not parse: refused, before the helper is built" "1|" "$ST|$(cargo_calls)"
 says "saying so" "src/jayos-bitwarden does not parse" "$OUT"
 cp -p "$CLI" "$TREE/src/jayos-bitwarden"
 mv "$TREE/src/jayos-bitwarden" "$WORK/cli.away"
-OUT=$(bash "$TREE/packaging/steps.sh" build 2>&1); ST=$?
+OUT=$(PATH="$WITH_CARGO" bash "$TREE/packaging/steps.sh" build 2>&1); ST=$?
 check "and no command at all: refused" "1|1" "$ST|$(grep -c 'no src/jayos-bitwarden' <<< "$OUT")"
 mv "$WORK/cli.away" "$TREE/src/jayos-bitwarden"
+PATH="$WITH_CARGO" bash "$TREE/packaging/steps.sh" build >/dev/null 2>&1
 
 # ── the gates check puts in front of a package ───────────────────────────────
 echo
@@ -153,22 +244,27 @@ for s in $SUITES; do
         "$s" "$WORK/suite.cli" "$WORK/suite.status" > "$TREE/tests/shell/$s"
 done
 : > "$WORK/suite.cli"
-OUT=$(bash "$TREE/packaging/steps.sh" check 2>&1); ST=$?
+: > "$WORK/cargo.calls"
+OUT=$(PATH="$WITH_CARGO" bash "$TREE/packaging/steps.sh" check 2>&1); ST=$?
 check "every suite passing: exit 0" 0 "$ST"
+check "  and the helper's own tests run, in the release profile build built" \
+    "test --frozen --release --manifest-path $TREE/sm/Cargo.toml|$TREE/sm/target|stable" "$(cargo_calls)"
 check "and every suite check runs was handed the tree's command" \
     "$(for s in $SUITES; do printf '%s %s|' "$s" "$TREE/src/jayos-bitwarden"; done | sed 's/|$//')" \
     "$(paste -sd'|' "$WORK/suite.cli")"
 check "which is test-cli.sh, the suite of the command" "test-cli.sh" "$(tr ' ' '\n' <<<"$SUITES" | grep -xF test-cli.sh)"
+OUT=$(CARGO_FAIL=1 PATH="$WITH_CARGO" bash "$TREE/packaging/steps.sh" check 2>&1); ST=$?
+check "the helper's tests failing: refused" "1|1" "$ST|$(grep -c "the Secrets Manager helper's tests failed" <<< "$OUT")"
 echo 1 > "$WORK/suite.status"
-OUT=$(bash "$TREE/packaging/steps.sh" check 2>&1); ST=$?
+OUT=$(PATH="$WITH_CARGO" bash "$TREE/packaging/steps.sh" check 2>&1); ST=$?
 check "a suite failing: refused" 1 "$ST"
 echo 2 > "$WORK/suite.status"
-OUT=$(bash "$TREE/packaging/steps.sh" check 2>&1); ST=$?
+OUT=$(PATH="$WITH_CARGO" bash "$TREE/packaging/steps.sh" check 2>&1); ST=$?
 check "and its 2 is a failure too, over the command about to be packaged" 1 "$ST"
 says "saying the suite's status" "tests/shell/test-cli.sh exited 2" "$OUT"
 rm -f "$WORK/suite.status"
 mv "$TREE/tests/shell/test-cli.sh" "$WORK/suite.away"
-OUT=$(bash "$TREE/packaging/steps.sh" check 2>&1); ST=$?
+OUT=$(PATH="$WITH_CARGO" bash "$TREE/packaging/steps.sh" check 2>&1); ST=$?
 check "a suite that is not there: refused" "1|1" "$ST|$(grep -c 'no tests/shell/test-cli.sh' <<< "$OUT")"
 mv "$WORK/suite.away" "$TREE/tests/shell/test-cli.sh"
 
@@ -191,12 +287,32 @@ check "prepare, build, check and package call fetch, build, check and package <p
 check "every verb it calls is one contract/steps.txt lists" "" \
     "$(cut -d' ' -f1 "$WORK/steps.calls" | while IFS= read -r v; do
         grep -vE '^#' "$ROOT/contract/steps.txt" | cut -d' ' -f1 | grep -xF "$v" >/dev/null || echo "$v"; done)"
-check "arch: any, for a bash script" "any" "$(recipe_array arch | paste -sd' ' -)"
-check "makedepends: git, for JayOS's recipe's source line" "git" "$(recipe_array makedepends | paste -sd' ' -)"
+check "arch: x86_64 and aarch64, for the compiled helper" "x86_64 aarch64" "$(recipe_array arch | paste -sd' ' -)"
+check "makedepends: cargo for the helper, and git for JayOS's recipe's source line" "cargo git" \
+    "$(recipe_array makedepends | paste -sd' ' -)"
 check "checkdepends: openssh, whose agent the check's SSH cases start" "openssh" \
     "$(recipe_array checkdepends | paste -sd' ' -)"
-check "options: !debug, since nothing is compiled" "!debug" "$(recipe_array options | paste -sd' ' -)"
-check "licence: MIT" "MIT" "$(recipe_array license | paste -sd' ' -)"
+check "options: !lto and !debug, the helper's profile doing both" "!lto !debug" "$(recipe_array options | paste -sd' ' -)"
+check "licence: MIT, and the GPL, version 3 alone, that the helper takes Bitwarden's SDK crates under" "MIT GPL-3.0-only" \
+    "$(recipe_array license | paste -sd' ' -)"
+
+# ── the helper's crates ──────────────────────────────────────────────────────
+echo
+echo "sm/Cargo.lock: Bitwarden's GPL crates, and not its SDK-licensed ones"
+# The bitwarden-* crates of sdk-internal at 4.0.0 are "GPL-3.0-only OR
+# LicenseRef-Bitwarden-SDK", and taken under the GPL; the `bitwarden` and
+# `bitwarden-sm` crates are under Bitwarden's SDK licence alone, whose grant
+# is for an application offered to nobody else (sm/Cargo.toml). The names and
+# versions are read here from the lockfile, with no cargo; tools/check.sh
+# reads each crate's licence through cargo metadata.
+LOCKED=$(awk '/^\[\[package\]\]/ { name = "" } /^name = / { gsub(/"/, "", $3); name = $3 }
+              /^version = / && name ~ /^bitwarden/ { gsub(/"/, "", $3); print name " " $3 }' "$SM/Cargo.lock" | sort)
+check "no bitwarden or bitwarden-sm crate in the lockfile" "" "$(awk '$1 == "bitwarden" || $1 == "bitwarden-sm"' <<< "$LOCKED")"
+check "and every Bitwarden crate it does hold is sdk-internal's 4.0.0" "" "$(awk '$2 != "4.0.0"' <<< "$LOCKED")"
+check "  of which there are some, so the rule read a lockfile" "yes" "$([[ $(wc -l <<< "$LOCKED") -gt 5 ]] && echo yes)"
+check "and sm/Cargo.toml pins every one it names, its tests' too, exactly" \
+    'bitwarden-api-api = "=4.0.0"|bitwarden-auth = { version = "=4.0.0"|bitwarden-core = { version = "=4.0.0"|bitwarden-crypto = "=4.0.0"|bitwarden-encoding = "=4.0.0"' \
+    "$(grep -oE '^bitwarden-[a-z-]+ = (\{ version = )?"=4\.0\.0"' "$SM/Cargo.toml" | sort | paste -sd'|' -)"
 check "and no install file: nothing runs when it lands" "" "$(sed -n 's/^install=//p' "$RECIPE")"
 check "every optdepends entry says what it is for" "" \
     "$(recipe_array optdepends | grep -vE '^[a-z0-9-]+: [^ ]' || true)"
@@ -206,6 +322,12 @@ echo
 echo "depends and optdepends, against what the command runs"
 # Each a list of words, so that " $DEPENDS " can be asked for " <package> ".
 DEPENDS=$(recipe_array depends | paste -sd' ' -)
+# The packages depends names for the helper's libraries and the authorities
+# it trusts a server through, which no tour of the command's verbs runs:
+# tools/check.sh holds the program built to linking glibc's and gcc-libs'
+# libraries alone, through readelf, and sm/tests/server.rs runs it with no
+# authorities.
+LINKED="glibc gcc-libs ca-certificates"
 OPTIONAL=$(recipe_array optdepends | sed 's/:.*//' | paste -sd' ' -)
 
 # The commands each package provides that a script might run, on Arch. Not
@@ -348,6 +470,21 @@ printf 'command_not_found_handle() { printf "%%s\\n" "$1" >> %q; return 127; }\n
 
 # tour <stdin> <verb> [<arg>...]: the command, run by its own #! as a package
 # runs it, with nothing but those on PATH; what it said kept for the end.
+# The command as the package lays it out, with a helper that answers as
+# sm/src/main.rs does: found beside the command, not on PATH, and so not a
+# command a package has to provide.
+TOUR_CLI="$TOUR/usr/bin/jayos-bitwarden"
+install -Dm755 "$CLI" "$TOUR_CLI"
+mkdir -p "$TOUR/usr/lib/jayos-bitwarden"
+cat > "$TOUR/usr/lib/jayos-bitwarden/jayos-bitwarden-sm" <<'EOF'
+#!/bin/bash
+cat >/dev/null
+case "${1:-}" in
+    create) printf '{"id":"s-new"}\n' ;;
+    edit) printf '{"id":"%s"}\n' "${2:-}" ;;
+esac
+EOF
+chmod 755 "$TOUR/usr/lib/jayos-bitwarden/jayos-bitwarden-sm"
 tour() {
     local input="$1"
     shift
@@ -355,7 +492,7 @@ tour() {
                    QS_LOGIND_RUNTIME="$TOUR/no-logind" TRACE="$TRACE" CLIP="$TOUR/clip" TOUR_PUB="$TOUR_PUB"
                    SOCK="$SOCK" BW_CLIPBOARD_SECONDS=0 BASH_ENV="$TOUR/bash-env" TOUR_KEYRING="$TOUR/keyring")
     [[ -n "${TOUR_SOCK:-}" ]] && envs+=(SSH_AUTH_SOCK="$TOUR_SOCK")
-    printf '%s' "$input" | env -i "${envs[@]}" "$CLI" "$@" >> "$TOUR/out" 2>> "$TOUR/err"
+    printf '%s' "$input" | env -i "${envs[@]}" "$TOUR_CLI" "$@" >> "$TOUR/out" 2>> "$TOUR/err"
     # A line apiece: totp prints its code with no newline of its own.
     printf '\n' >> "$TOUR/out"
 }
@@ -395,6 +532,7 @@ every_verb() {
     tour "" sm-list
     tour "" sm-copy s-1
     tour "" sm-reveal s-1
+    tour '{"key":"K","value":"v","projectId":"p-1"}' sm-create
     tour '{"note":"moved"}' sm-edit s-1
     tour "" sm-delete s-1
     tour "" sm-forget
@@ -431,8 +569,8 @@ else
     # the pattern matches whole.
     tour_said() { grep -qxE -- "$3" "$TOUR/$2" && printf '%s' "$1"; }
     check "  and each of 1.3.0's verbs, the Secrets Manager's among them" \
-        "item|totp|edit|create|generate|copied|token|projects|list|reveal|sm-edit|deleted|forgotten" \
-        "$(tour_said item out '\{"id":"ssh-1",.*"sshKey":.*')|$(tour_said totp err 'That item has no TOTP saved\.')|$(tour_said edit out '\{"id":"ssh-1"\}')|$(tour_said create out '\{"id":"new-1"\}')|$(tour_said generate out 'Gen3rated-Pa55word')|$(tour_said copied out '\{"copied":true\}')|$(tour_said token out '\{"installed":true,"token":true,"server":""\}')|$(tour_said projects out '\[\{"id":"p-1","name":"Production"\}\]')|$(tour_said list out '.*"projectName":"Production".*')|$(tour_said reveal out 'v4lue')|$(tour_said sm-edit out '\{"id":"s-1"\}')|$(tour_said deleted out '\{"deleted":true\}')|$(tour_said forgotten out '\{"installed":true,"token":false,"server":""\}')"
+        "item|totp|edit|create|generate|copied|token|projects|list|reveal|sm-create|sm-edit|deleted|forgotten" \
+        "$(tour_said item out '\{"id":"ssh-1",.*"sshKey":.*')|$(tour_said totp err 'That item has no TOTP saved\.')|$(tour_said edit out '\{"id":"ssh-1"\}')|$(tour_said create out '\{"id":"new-1"\}')|$(tour_said generate out 'Gen3rated-Pa55word')|$(tour_said copied out '\{"copied":true\}')|$(tour_said token out '\{"installed":true,"token":true,"server":""\}')|$(tour_said projects out '\[\{"id":"p-1","name":"Production"\}\]')|$(tour_said list out '.*"projectName":"Production".*')|$(tour_said reveal out 'v4lue')|$(tour_said sm-create out '\{"id":"s-new"\}')|$(tour_said sm-edit out '\{"id":"s-1"\}')|$(tour_said deleted out '\{"deleted":true\}')|$(tour_said forgotten out '\{"installed":true,"token":false,"server":""\}')"
     if command -v ssh-keygen >/dev/null 2>&1; then
         check "  and ssh-create and ssh-import, through the machine's ssh-keygen" "2" \
             "$(grep -c '^{"id":"new-1","publicKey":"ssh-ed25519 ' "$TOUR/out")"
@@ -443,8 +581,11 @@ else
         "$(while IFS= read -r c; do
                [[ " $DEPENDS $OPTIONAL " == *" ${OWNER[$c]:-none} "* ]] || printf '%s ' "$c"
            done <<<"$RAN")"
-    check "and every package depends names gave it a command it ran" "" \
+    check "the packages depends names that the command does not run are the helper's libraries and authorities alone" "$LINKED" \
+        "$(for p in $DEPENDS; do [[ -n "${PROVIDES[$p]:-}" ]] || printf '%s\n' "$p"; done | paste -sd' ' -)"
+    check "and every other package depends names gave it a command it ran" "" \
         "$(for p in $DEPENDS; do
+               [[ " $LINKED " == *" $p "* ]] && continue
                hit=""
                for c in ${PROVIDES[$p]:-}; do grep -qxF -- "$c" <<<"$RAN" && { hit=1; break; }; done
                [[ -n "$hit" ]] || printf '%s ' "$p"

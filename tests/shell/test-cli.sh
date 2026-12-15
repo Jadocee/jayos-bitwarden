@@ -77,7 +77,7 @@ KNOBS=(BW_STATUS BW_ERR BW_KEY BW_RC BW_ITEM BW_NOTES BW_VALUE BW_LIST BW_LIST_F
        BW_IDLE_LOCK BW_CLIPBOARD_SECONDS BW_LOCK_ON BW_MANAGED_STORAGE SSHD_AUTHORIZED_KEYS QS_RUNTIME
        XDG_STATE_HOME BW_LIST_MEET BW_SERVER BW_GENERATED BW_NO_TEMPLATES BW_SM_SERVER
        BWS_PROJECTS BWS_SECRETS BWS_ERR BWS_RC BWS_GOOD_TOKEN BWS_ORGLESS BWS_SERVER_URL BWS_ACCESS_TOKEN
-       SM_TOKEN_GIVEN SM_SERVER KEY_DIR SECRET_DENY)
+       SM_TOKEN_GIVEN SM_SERVER KEY_DIR SECRET_DENY SMH_ERR SMH_OUT SM_HELPER)
 unset "${KNOBS[@]}" SSH_AGENT_PID
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/jayos-bitwarden-cli.XXXXXX")" || exit 2
@@ -157,7 +157,7 @@ export CLIP="$WORK/clip" HIST="$WORK/hist"
 # what bws and secret-tool were run with; the keyring, a file holding the one
 # secret secret-tool keeps.
 export STDIN_LOG="$WORK/stdin.log" MADE="$WORK/made.json" EDITED="$WORK/edited.json"
-export BWS_LOG="$WORK/bws.log" KEYRING="$WORK/keyring" KEYGEN_LOG="$WORK/ssh-keygen.log"
+export BWS_LOG="$WORK/bws.log" KEYRING="$WORK/keyring" KEYGEN_LOG="$WORK/ssh-keygen.log" SMH_LOG="$WORK/sm-helper.log"
 : > "$ARGV_LOG"
 : > "$STDIN_LOG"
 
@@ -384,6 +384,40 @@ esac
 exit 0
 STUB
 
+# jayos-bitwarden-sm, this package's Secrets Manager helper, as sm/src/main.rs
+# answers: the request on stdin, the token in BWS_ACCESS_TOKEN, and {"id"} on
+# stdout, or one sentence on stderr and 1. It writes down its argv, the token
+# and server it was handed and its stdin, and is found beside the command,
+# never on PATH, so it lives in the command's laid-out tree below.
+SM_STUB=$(cat <<'STUB'
+#!/usr/bin/env bash
+printf 'jayos-bitwarden-sm %s\n' "$*" >> "$ARGV_LOG"
+{
+    printf 'argv:'; printf ' %s' "$@"; printf '\n'
+    printf 'env: token=%s server=%s\n' "${BWS_ACCESS_TOKEN:-}" "${BWS_SERVER_URL:-}"
+    printf 'stdin: %s\n' "$(cat)"
+} >> "$SMH_LOG"
+[[ -n "${SMH_ERR:-}" ]] && { printf '%s\n' "$SMH_ERR" >&2; exit 1; }
+[[ -n "${SMH_OUT+set}" ]] && { printf '%s\n' "$SMH_OUT"; exit 0; }
+case "${1:-}" in
+    create) printf '{"id":"s-new"}\n' ;;
+    edit) printf '{"id":"%s"}\n' "${2:-}" ;;
+    *) echo "usage: jayos-bitwarden-sm create | edit <id>" >&2; exit 1 ;;
+esac
+STUB
+)
+
+# The command as a package lays it out, so that it finds its helper where
+# an installed one does: usr/bin/jayos-bitwarden, and the helper at
+# usr/lib/jayos-bitwarden/. A copy, so the tree's command is never changed,
+# and every case runs it.
+LAID="$WORK/laid/usr"
+install -Dm755 "$CLI" "$LAID/bin/jayos-bitwarden"
+install -d "$LAID/lib/jayos-bitwarden"
+printf '%s\n' "$SM_STUB" > "$LAID/lib/jayos-bitwarden/jayos-bitwarden-sm"
+chmod 755 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-sm"
+CLI="$LAID/bin/jayos-bitwarden"
+
 # secret-tool, as libsecret's tool/secret-tool.c answers (read): store reads
 # the secret from stdin to its end, lookup writes it with no newline and
 # fails where there is none, clear fails where there was nothing to clear.
@@ -472,7 +506,7 @@ SESSION="$RT/quickshell/bitwarden/session"
 mkdir -p "$H" "$RT"
 chmod 700 "$RT"
 JSON_VERBS=" status login apikey server logout unlock lock list agent "
-NEW_JSON_VERBS=" item totp-now edit create ssh-create ssh-import sm-status sm-token sm-forget sm-projects sm-list sm-copy sm-edit sm-delete "
+NEW_JSON_VERBS=" item totp-now edit create ssh-create ssh-import sm-status sm-token sm-forget sm-projects sm-list sm-copy sm-create sm-edit sm-delete "
 : > "$WORK/corpus-new"
 
 # run <stdin> <verb> [<arg>...]: the command, in this suite's home and runtime
@@ -488,7 +522,7 @@ run() {
                    QS_LOGIND_RUNTIME="${LOGIND:-$WORK/no-logind}" BW_LOG="$BW_LOG" ARGV_LOG="$ARGV_LOG"
                    SSHADD_LOG="$SSHADD_LOG" SLEEP_LOG="$SLEEP_LOG" CLIP="$CLIP" HIST="$HIST"
                    STDIN_LOG="$STDIN_LOG" MADE="$MADE" EDITED="$EDITED" BWS_LOG="$BWS_LOG" KEYRING="$KEYRING"
-                   KEYGEN_LOG="$KEYGEN_LOG")
+                   KEYGEN_LOG="$KEYGEN_LOG" SMH_LOG="$SMH_LOG")
     [[ -n "${NO_RUNTIME:-}" ]] || envs+=(XDG_RUNTIME_DIR="${RUNTIME_DIR:-$RT}")
     for k in "${KNOBS[@]}"; do
         [[ -n "${!k+set}" ]] && envs+=("$k=${!k}")
@@ -2235,26 +2269,48 @@ check "  a secret bws has not: its reason, and nothing printed" "1|Resource not 
 run "" sm-copy '--all'
 check "  an id that is not one: the usage, and bws not run" "1|usage: $(basename "$CLI") sm-copy <id>" "$ST|$ERRS"
 
-step "sm-create and sm-edit: never a value on bws's command line"
-: > "$BWS_LOG"; : > "$ARGV_LOG"
-run '{"key":"NEW_KEY","value":"Sm-value-thr33","note":"n","projectId":"p-1"}' sm-create
-check "sm-create: refused, saying why and where to add it, and bws never asked to create" \
-    "1|bws takes a new secret's value only on its command line, where every account on this computer can read it, so add the secret in Bitwarden's web app.||0" \
-    "$ST|$ERRS|$OUT|$(grep -c 'secret create' "$BWS_LOG")"
+step "sm-create and sm-edit: through jayos-bitwarden-sm, the value on its stdin"
+smh_argv() { sed -n 's/^argv: //p' "$SMH_LOG" | paste -sd '|' -; }
+smh_env() { sed -n 's/^env: //p' "$SMH_LOG" | sort -u | paste -sd '|' -; }
+smh_stdin() { sed -n 's/^stdin: //p' "$SMH_LOG" | tail -n1; }
+: > "$BWS_LOG"; : > "$ARGV_LOG"; : > "$SMH_LOG"
+NEW_SECRET='{"key":"NEW_KEY","value":"Sm-value-thr33","note":"n","projectId":"p-1"}'
+BWS_SERVER_URL=https://elsewhere.example run "$NEW_SECRET" sm-create
+check "sm-create: the helper's create, and the id it said" '0|{"id":"s-new"}|create' "$ST|$OUT|$(smh_argv)"
+check "  handed the request whole on its stdin" "$NEW_SECRET" "$(smh_stdin)"
+check "  the kept token in its environment, and no server for the US cloud, not even the caller's" \
+    "token=$TOKEN server=" "$(smh_env)"
+check "  and bws never run" "" "$(bws_argv)"
+: > "$SMH_LOG"
+BW_SM_SERVER=https://sm.example.org/ BWS_SERVER_URL=https://elsewhere.example BWS_ACCESS_TOKEN=0.inherited \
+    run '{"value":"Sm-value-f0ur"}' sm-edit s-1
+check "sm-edit of the value: the helper's edit of that id, and the id said" '0|{"id":"s-1"}|edit s-1' \
+    "$ST|$OUT|$(smh_argv)"
+check "  the server handed as bws is, and none of the caller's token or server" \
+    "token=$TOKEN server=https://sm.example.org" "$(smh_env)"
+check "  and the value on its stdin alone" '{"value":"Sm-value-f0ur"}' "$(smh_stdin)"
+: > "$SMH_LOG"; : > "$BWS_LOG"
+run '{"key":"-DB_PASS","note":"moved","projectId":"p-2"}' sm-edit s-1
+check "sm-edit of the key, note and project: the helper too, one way to change a secret, and no bws" \
+    '0|edit s-1|{"key":"-DB_PASS","note":"moved","projectId":"p-2"}|' "$ST|$(smh_argv)|$(smh_stdin)|$(bws_argv)"
+SMH_ERR="This access token may not change that secret." run '{"value":"v"}' sm-edit s-1
+check "  a refusal of the helper's: its sentence, and nothing on stdout" \
+    "1|This access token may not change that secret.|" "$ST|$ERRS|$OUT"
+SMH_ERR="" SMH_OUT='{"id":"--all"}' run '{"value":"v"}' sm-edit s-1
+check "  an id from the helper that is no id: refused" "1|jayos-bitwarden-sm did not say the secret's id.|" \
+    "$ST|$ERRS|$OUT"
+SMH_OUT='not json' run "$NEW_SECRET" sm-create
+check "  nor an answer that is not its JSON" "1|jayos-bitwarden-sm did not say the secret's id." "$ST|$ERRS"
+SMH_OUT='{"id":"s-9","value":"Sm-value-0ne"}' run "$NEW_SECRET" sm-create
+check "  and only the id said again, whatever else it printed" '0|{"id":"s-9"}' "$ST|$OUT"
+: > "$SMH_LOG"
 run '{"key":"NEW_KEY","value":"v"}' sm-create
-check "  what it was given checked first: no project" "1|A new secret needs a project." "$ST|$ERRS"
+check "  what it was given checked first, the helper not run: no project" "1|A new secret needs a project.|" \
+    "$ST|$ERRS|$(smh_argv)"
 run '{"key":"NEW_KEY","value":"v","projectId":"p-1","colour":"red"}' sm-create
 check "  and a key it does not take" "1|A secret has no colour to set." "$ST|$ERRS"
-run '{"value":"Sm-value-f0ur"}' sm-edit s-1
-check "sm-edit of the value: refused, and bws not asked to edit" \
-    "1|bws takes a secret's value only on its command line, where every account on this computer can read it, so set the value in Bitwarden's web app.|0" \
-    "$ST|$ERRS|$(grep -c 'secret edit' "$BWS_LOG")"
-: > "$BWS_LOG"
-run '{"key":"-DB_PASS","note":"moved","projectId":"p-2"}' sm-edit s-1
-check "sm-edit of the key, note and project: bws secret edit with each as --name=value, and the id said" \
-    '0|--color no --output json secret edit s-1 --key=-DB_PASS --note=moved --project-id=p-2|{"id":"s-1"}' \
-    "$ST|$(bws_argv)|$OUT"
-check "  and the value bws answers with printed nowhere" "0" "$(grep -c 'Sm-value-0ne' <<< "$OUT")"
+run '{"key":"K","projectId":"p-1"}' sm-create
+check "  and a new secret with no value" "1|A new secret needs a value." "$ST|$ERRS"
 run '{}' sm-edit s-1
 check "  nothing to change: said" "1|There is nothing to change." "$ST|$ERRS"
 run '{"projectId":"../p"}' sm-edit s-1
@@ -2263,6 +2319,36 @@ run 'nope' sm-edit s-1
 check "  something that is not one JSON object: refused" "1|The secret must come on stdin as one JSON object." "$ST|$ERRS"
 run '{"key":"K"}' sm-edit
 check "  no id: the usage" "1|usage: $(basename "$CLI") sm-edit <id>" "$ST|$ERRS"
+check "  and none of those reached the helper" "" "$(smh_argv)"
+RUN_PATH="$NOBWS" run "$NEW_SECRET" sm-create
+check "sm-create needs no bws, which it does not run" '0|{"id":"s-new"}' "$ST|$OUT"
+mv "$LAID/lib/jayos-bitwarden/jayos-bitwarden-sm" "$WORK/helper.away"
+run "$NEW_SECRET" sm-create
+check "with no helper beside the command: said, before anything is read" \
+    "1|This package's Secrets Manager helper, jayos-bitwarden-sm, is missing, so install jayos-bitwarden again.|" \
+    "$ST|$ERRS|$OUT"
+cat > "$FAKE/jayos-bitwarden-sm" <<STUB
+#!/usr/bin/env bash
+printf '%s\\n' "\$*" >> "$WORK/onpath.log"
+echo '{"id":"s-path"}'
+STUB
+chmod +x "$FAKE/jayos-bitwarden-sm"
+: > "$WORK/onpath.log"
+run "$NEW_SECRET" sm-create
+check "  and one of that name on PATH is never run, nor handed the token" "1|" "$ST|$(cat "$WORK/onpath.log")"
+rm -f "$FAKE/jayos-bitwarden-sm"
+mv "$WORK/helper.away" "$LAID/lib/jayos-bitwarden/jayos-bitwarden-sm"
+chmod 644 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-sm"
+run "$NEW_SECRET" sm-create
+check "  and one there that cannot be run is missing too" "1|This package's Secrets Manager helper, jayos-bitwarden-sm, is missing, so install jayos-bitwarden again." \
+    "$ST|$ERRS"
+chmod 755 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-sm"
+ln -s "$CLI" "$WORK/jayos-bitwarden-link"
+: > "$SMH_LOG"
+printf '%s' "$NEW_SECRET" | env -i HOME="$H" PATH="$FAKE:$SYS" XDG_RUNTIME_DIR="$RT" ARGV_LOG="$ARGV_LOG" \
+    SMH_LOG="$SMH_LOG" KEYRING="$KEYRING" BWS_LOG="$BWS_LOG" bash "$WORK/jayos-bitwarden-link" sm-create >"$WORK/out" 2>"$WORK/err"
+check "run through a link, the helper is found beside where the command really is" "0|create" "$?|$(smh_argv)"
+rm -f "$WORK/jayos-bitwarden-link"
 check "and no secret's value in any argv, in any case above" "0" \
     "$(grep -cE 'Sm-value-0ne|Sm-value-tw0|Sm-value-thr33|Sm-value-f0ur' "$ARGV_LOG")"
 
@@ -2285,7 +2371,7 @@ check "  and with no secret-tool, nothing to forget" '0|{"installed":true,"token
 
 step "every sm- verb without bws, and without a token"
 printf '%s' "$TOKEN" > "$KEYRING"
-for verb in sm-token sm-projects sm-list sm-copy sm-reveal sm-create sm-edit sm-delete; do
+for verb in sm-token sm-projects sm-list sm-copy sm-reveal sm-delete; do
     : > "$BWS_LOG"
     RUN_PATH="$NOBWS" run '{"key":"K"}' "$verb" s-1
     check "$verb with no bws: bws is not installed., and exit 1" "1|bws is not installed.|" "$ST|$ERRS|$OUT"
@@ -2355,10 +2441,8 @@ check "every answer of item, totp-now, edit, create, ssh-create, ssh-import, gen
     "$(cut -f2- "$WORK/corpus-new" | while IFS= read -r line; do
            [[ "$(jq -s length <<< "$line" 2>/dev/null)" == 1 ]] || printf '%s ' "$line"
        done)"
-# sm-create answers nothing on stdout, refusing every request (SECRETS
-# MANAGER, in the command), and ssh-create and ssh-import ran only with an
-# ssh-keygen.
-WANT_NEW="create edit generate item sm-copy sm-delete sm-edit sm-forget sm-list sm-projects sm-status sm-token totp-now"
+# ssh-create and ssh-import ran only with an ssh-keygen.
+WANT_NEW="create edit generate item sm-copy sm-create sm-delete sm-edit sm-forget sm-list sm-projects sm-status sm-token totp-now"
 [[ -n "$REAL_SSH_KEYGEN" ]] && WANT_NEW+=" ssh-create ssh-import"
 check "  and there were answers of every one of them to read" "$(tr ' ' '\n' <<< "$WANT_NEW" | sort | paste -sd' ' -)" \
     "$(cut -f1 "$WORK/corpus-new" | sort -u | paste -sd' ' -)"

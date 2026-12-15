@@ -66,9 +66,11 @@
 #                                       a new password or passphrase, printed,
 #                                       or with --copy put on the clipboard.
 #                                       Below, GENERATING
-#   jayos-bitwarden sm-<verb> ...       Bitwarden Secrets Manager, through bws:
-#                                       status, token, forget, projects, list,
-#                                       copy, reveal, create, edit and delete.
+#   jayos-bitwarden sm-<verb> ...       Bitwarden Secrets Manager, through bws
+#                                       and, for create and edit, this
+#                                       package's jayos-bitwarden-sm: status,
+#                                       token, forget, projects, list, copy,
+#                                       reveal, create, edit and delete.
 #                                       Below, SECRETS MANAGER
 #   jayos-bitwarden agent               JSON: whether this session has an SSH
 #                                       agent, for the setup wizard
@@ -971,14 +973,20 @@ sep_ok() {
 # It reaches bws in bws's environment alone, read from the keyring for each
 # run. THE SESSION UNDER never says what the keyring is on JayOS.
 #
-# A SECRET'S VALUE IS NEVER HANDED TO bws. bws 2.1.0 takes a value only as an
-# argument, `bws secret create <KEY> <VALUE> <PROJECT_ID>` and `bws secret
-# edit <ID> --value <VALUE>`, with no stdin and no variable for it, and
-# neither has its main branch since (SecretCommand in cli.rs, read), and an
-# argument is where every account on the machine can read it. So sm-create
-# and an sm-edit that sets a value are refused, saying why, before bws runs:
-# a secret is made or given a new value in Bitwarden's web app. A key, a
-# note and a project, which sm-list shows, go to bws as its arguments.
+# A SECRET IS MADE AND CHANGED BY THIS PACKAGE'S OWN HELPER, NOT BY bws.
+# bws 2.1.0 takes a value only as an argument, `bws secret create <KEY>
+# <VALUE> <PROJECT_ID>` and `bws secret edit <ID> --value <VALUE>`, with no
+# stdin and no variable for it, and neither has its main branch since
+# (SecretCommand in cli.rs, read), and an argument is where every account on
+# the machine can read it. So sm-create and sm-edit hand what they were
+# given, value and all, to jayos-bitwarden-sm on its stdin, which signs in
+# with the token as bws does, reading it from BWS_ACCESS_TOKEN and the server
+# from BWS_SERVER_URL, seals the key, the value and the note under the
+# organisation's key, and sends them (sm/src/main.rs). It is installed beside
+# this command, at ../lib/jayos-bitwarden/ from wherever this command really
+# is, and found there rather than on PATH, so that a program of another name
+# earlier on PATH is never handed the token. An edit goes through it whatever
+# it changes, so that a secret is changed one way.
 SM_ATTRS=(service jayos-bitwarden kind bws-token)
 # This run's own, never inherited: a variable of the caller's of either name
 # would otherwise reach bws as its token, or its server.
@@ -988,8 +996,7 @@ SM_SERVER=""
 SM_MISSING_WHY="bws is not installed."
 SM_NOKEYRING_WHY="secret-tool is not installed, so there is nowhere to keep the access token. It comes with libsecret (pacman -S libsecret)."
 SM_NOTOKEN_WHY="There is no Secrets Manager access token kept here, so give one first."
-SM_VALUE_WHY="bws takes a secret's value only on its command line, where every account on this computer can read it, so set the value in Bitwarden's web app."
-SM_CREATE_WHY="bws takes a new secret's value only on its command line, where every account on this computer can read it, so add the secret in Bitwarden's web app."
+SM_NOHELPER_WHY="This package's Secrets Manager helper, jayos-bitwarden-sm, is missing, so install jayos-bitwarden again."
 
 # The keyring item's label, which a keyring's own window shows.
 SM_LABEL="Bitwarden Secrets Manager access token (jayos-bitwarden)"
@@ -1051,15 +1058,37 @@ sm_status() {
     }'
 }
 
-# What every sm- verb but sm-status, sm-token and sm-forget needs before it
-# runs bws: bws, the keyring, and a token in it. The reason on stderr, and 1,
-# where one is missing; and the server, worked out once for the bws runs that
-# follow, since each asks bw for it.
-sm_ready() {
-    sm_installed || { echo "$SM_MISSING_WHY" >&2; return 1; }
+# What a verb that signs in to Secrets Manager needs, whichever program signs
+# in: the keyring, and a token in it. The reason on stderr, and 1, where one
+# is missing; and the server, worked out once for the runs that follow, since
+# each asks bw for it.
+sm_token_ready() {
     sm_keyring || { echo "$SM_NOKEYRING_WHY" >&2; return 1; }
     secret-tool lookup "${SM_ATTRS[@]}" >/dev/null 2>&1 || { echo "$SM_NOTOKEN_WHY" >&2; return 1; }
     SM_SERVER=$(sm_server)
+}
+
+# What every sm- verb that runs bws needs: bws, then sm_token_ready's.
+sm_ready() {
+    sm_installed || { echo "$SM_MISSING_WHY" >&2; return 1; }
+    sm_token_ready
+}
+
+# SM_HELPER: jayos-bitwarden-sm, at ../lib/jayos-bitwarden/ from where this
+# command really is, so /usr/lib/jayos-bitwarden/ for /usr/bin's. Worked out
+# by sm_helper_ready alone, since only sm-create and sm-edit run it and every
+# other verb would pay for two realpaths.
+unset SM_HELPER
+SM_HELPER=""
+
+# What sm-create and sm-edit need: the helper, then sm_token_ready's. No bws,
+# which they do not run.
+sm_helper_ready() {
+    local here
+    here=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
+    SM_HELPER=$(realpath -m -- "$here/../lib/jayos-bitwarden/jayos-bitwarden-sm")
+    [[ -f "$SM_HELPER" && -x "$SM_HELPER" ]] || { echo "$SM_NOHELPER_WHY" >&2; return 1; }
+    sm_token_ready
 }
 
 # bws_run <arg>...: bws, the kept token in its environment alone, SM_SERVER
@@ -1082,6 +1111,19 @@ bws_run() {
     fi
 }
 
+# sm_helper_run <arg>...: jayos-bitwarden-sm, with the environment bws_run
+# gives bws and stdin the caller's: what sm-create or sm-edit was given.
+sm_helper_run() {
+    local token
+    token=$(secret-tool lookup "${SM_ATTRS[@]}" 2>/dev/null) || return 1
+    [[ -n "$token" ]] || return 1
+    if [[ -n "$SM_SERVER" ]]; then
+        BWS_ACCESS_TOKEN="$token" BWS_SERVER_URL="$SM_SERVER" "$SM_HELPER" "$@"
+    else
+        (unset BWS_SERVER_URL; BWS_ACCESS_TOKEN="$token" "$SM_HELPER" "$@")
+    fi
+}
+
 # bws_reason_in <file>: bws's reason from its stderr, and the file removed.
 # color-eyre lays a failure out as "Error:" and then the reason after "0:";
 # a token that names no organisation is logged instead, as "[<time> ERROR
@@ -1096,11 +1138,13 @@ bws_reason_in() {
     printf '%s' "$why"
 }
 
-# sm_failed <file>: bws's reason, or that it gave none, on stderr, and 1.
+# sm_failed <file> [<program>]: the reason bws, or the program named, gave
+# on stderr, or that it gave none, and 1. jayos-bitwarden-sm says one
+# sentence, which bws_reason_in reads as it reads bws's logged one.
 sm_failed() {
     local why
     why=$(bws_reason_in "$1")
-    echo "${why:-bws did not say why}" >&2
+    echo "${why:-${2:-bws} did not say why}" >&2
     exit 1
 }
 
@@ -2067,48 +2111,36 @@ case "${1:-status}" in
         ;;
 
     sm-create|sm-edit)
-        # What is given checked first, in SM_INPUT_CHECK. A value is never
-        # handed to bws, which would take it only as an argument (SECRETS
-        # MANAGER, above), so sm-create, which needs one, is refused once its
-        # request is known to be whole, and so is an sm-edit that gives one.
-        # An sm-edit of the key, the note or the project runs bws secret edit
-        # with each as --name=value, so that one starting with a dash is not
-        # read as an option; bws answers with the secret, value and all,
-        # which goes nowhere.
-        sm_installed || refuse "$SM_MISSING_WHY"
+        # What is given checked first, in SM_INPUT_CHECK, then handed whole to
+        # jayos-bitwarden-sm on its stdin (A SECRET IS MADE AND CHANGED BY
+        # THIS PACKAGE'S OWN HELPER, above): the value goes through printf, a
+        # builtin, and a pipe, and never into an argv. The helper answers
+        # {"id"}, which is checked and said again, so that what reaches the
+        # shell is this command's answer whatever the helper printed.
         id=""
         if [[ "$1" == sm-edit ]]; then
             id="${2:-}"
             id_ok "$id" || { echo "usage: $(basename "$0") sm-edit <id>" >&2; exit 1; }
         fi
-        sm_ready || exit 1
+        sm_helper_ready || exit 1
         input=$(cat)
         printf '%s' "$input" | jq -se 'length == 1 and (.[0] | type) == "object"' >/dev/null 2>&1 \
             || refuse "The secret must come on stdin as one JSON object."
         why=$(printf '%s' "$input" | jq -r --arg verb "$1" "$SM_INPUT_CHECK" 2>/dev/null)
         [[ -z "$why" ]] || { unset input; refuse "$why"; }
-        [[ "$1" == sm-edit ]] || { unset input; refuse "$SM_CREATE_WHY"; }
-        if printf '%s' "$input" | jq -e 'has("value")' >/dev/null 2>&1; then
-            unset input
-            refuse "$SM_VALUE_WHY"
-        fi
-        args=(secret edit "$id")
-        for k in key note projectId; do
-            printf '%s' "$input" | jq -e --arg k "$k" 'has($k)' >/dev/null 2>&1 || continue
-            # A dot after it, taken off again, so that a note's last newline
-            # is kept where a command substitution would drop it.
-            v=$(printf '%s' "$input" | jq -j --arg k "$k" '.[$k] + "."')
-            v="${v%.}"
-            case "$k" in
-                projectId) args+=("--project-id=$v") ;;
-                *) args+=("--$k=$v") ;;
-            esac
-        done
-        unset input
         errf=$(reason_file)
-        bws_run "${args[@]}" >/dev/null 2>"$errf" || sm_failed "$errf"
+        if [[ "$1" == sm-create ]]; then
+            said=$(printf '%s' "$input" | sm_helper_run create 2>"$errf")
+        else
+            said=$(printf '%s' "$input" | sm_helper_run edit "$id" 2>"$errf")
+        fi
+        status=$?
+        unset input
+        (( status == 0 )) || sm_failed "$errf" jayos-bitwarden-sm
         rm -f "$errf"
-        printf '{"id":"%s"}\n' "$id"
+        made=$(jq -er 'select(type == "object") | .id | strings' <<< "$said" 2>/dev/null) || made=""
+        id_ok "$made" || refuse "jayos-bitwarden-sm did not say the secret's id."
+        printf '{"id":"%s"}\n' "$made"
         ;;
 
     sm-delete)

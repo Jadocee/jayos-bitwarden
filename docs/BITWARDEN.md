@@ -54,8 +54,8 @@ command against stand-ins for those, and against a real `ssh-agent`.
 | `sm-list` | | an array of `{id, key, note, projectId, projectName, revisionDate}` |
 | `sm-copy <id>` | | `{"copied":true}` |
 | `sm-reveal <id>` | | the secret's value, then a newline |
-| `sm-create` | a key, value, note and project as JSON on stdin | refused, below |
-| `sm-edit <id>` | a key, note and project as JSON on stdin | `{id}` |
+| `sm-create` | a key, value, note and project as JSON on stdin | `{id}` |
+| `sm-edit <id>` | a key, value, note or project as JSON on stdin | `{id}` |
 | `sm-delete <id>` | | `{"deleted":true}` |
 | `agent` | | `{"agent":true}` or `{"agent":false}` |
 | `extension-server [<url>]` | the address, or `bw status`'s | one line of what was done |
@@ -75,9 +75,10 @@ case to the same lists.
 
 **No secret goes in an argument**, this command's or any program's it runs:
 `/proc` shows every process's argv to every account on the machine. A secret
-comes in on stdin, goes to `bw` and `secret-tool` on their stdin and to `bw`
-and `bws` in their own environment, and reaches `jq` through a pipe or a file
-of the runtime directory's. **Run**: every secret the cases use -- a master
+comes in on stdin, goes to `bw`, `secret-tool` and `jayos-bitwarden-sm` on
+their stdin and to `bw`, `bws` and `jayos-bitwarden-sm` in their own
+environment, and reaches `jq` through a pipe or a file of the runtime
+directory's. **Run**: every secret the cases use -- a master
 password, a session key, a new password, a hidden field's value, a TOTP key,
 a private key, a generated password, an access token, a Secrets Manager value
 -- looked for in what every stand-in was handed as its argv, and found in
@@ -554,27 +555,73 @@ with its value, so the list goes through `jq` on a pipe and only the id, key,
 note, project and its name and when it last changed come out.
 **`sm-copy`** puts a secret's value on the clipboard as a vault secret goes,
 and **`sm-reveal`** prints it with a newline, as `reveal` does.
-**`sm-delete`** deletes a secret. Every one but `sm-status` and `sm-forget`
-needs `bws`, and every one but those and `sm-token` a token kept, each said
-before anything runs: `bws is not installed.`, and `There is no Secrets
-Manager access token kept here, so give one first.` **Run**: against a `bws`
+**`sm-delete`** deletes a secret. Every one but `sm-status`, `sm-forget`,
+`sm-create` and `sm-edit` needs `bws`, and every one but `sm-status`,
+`sm-forget` and `sm-token` a token kept, each said before anything runs:
+`bws is not installed.`, and `There is no Secrets Manager access token kept
+here, so give one first.` **Run**: against a `bws`
 and a `secret-tool` that write down their argv, their stdin and `bws`'s
 environment: each verb without `bws`, without a token and with both; the
 token on `secret-tool`'s stdin and in `bws`'s environment, kept exactly, in no
 argv; and no value in `sm-list`'s answer or in any argv.
 
-**A secret's value is never handed to `bws`, so `sm-create` is refused, and
-so is an `sm-edit` that sets a value.** `bws` 2.1.0 takes a value only as an
-argument, `bws secret create <KEY> <VALUE> <PROJECT_ID>` and `bws secret edit
-<ID> --value <VALUE>`, with no stdin and no variable for it, and its `main`
-branch is the same; an argument is where every account on the machine can
-read it. So a secret is made, or given a new value, in Bitwarden's web app.
-Each is refused once what was given is known to be whole, before `bws` runs,
-saying so. An `sm-edit` of the key, the note or the project runs `bws secret
-edit` with each as `--name=value`: `bws` takes them no other way, and
-`sm-list` shows them. **Run**: the refusals, `bws` never asked to create or to
-edit a value, and the edit of the other three. **Read**: `SecretCommand` in
-`crates/bws/src/cli.rs`, at `bws-v2.1.0` and at `main`.
+**A secret is made and changed by this package's own helper,
+`jayos-bitwarden-sm`, so its value is never handed to `bws`.** `bws` 2.1.0
+takes a value only as an argument, `bws secret create <KEY> <VALUE>
+<PROJECT_ID>` and `bws secret edit <ID> --value <VALUE>`, with no stdin and no
+variable for it, and its `main` branch is the same; an argument is where every
+account on the machine can read it. `sm-create` and `sm-edit` check what they
+were given, then hand it whole to the helper on its stdin, the token in its
+environment as `bws` has it, `BWS_ACCESS_TOKEN`, and the server as
+`BWS_SERVER_URL`; the helper's `{id}` is checked and said again. The helper is
+installed at `/usr/lib/jayos-bitwarden/` and found at `../lib/jayos-bitwarden/`
+from wherever the command really is, never on `PATH`, so a program of its name
+earlier on `PATH` is never handed the token. An edit goes through it whatever
+it changes, the key, the note and the project as well as the value, so a
+secret is changed one way. Neither needs `bws`. **Run**: against a stand-in
+helper beside a laid-out copy of the command that writes down its argv, its
+environment and its stdin: the request on its stdin and in no argv, the token
+and server in its environment and none of the caller's, its refusal said, an
+answer that is not its JSON or names no id refused, and a helper missing,
+not executable, or only on `PATH`, said as missing.
+
+**The helper is Rust, in `sm/`, built on Bitwarden's own SDK crates, and only
+their GPL ones.** `bitwarden-core`, `bitwarden-auth`, `bitwarden-crypto` and
+`bitwarden-api-api` at 4.0.0, from `bitwarden/sdk-internal`, are licensed
+`GPL-3.0-only OR LicenseRef-Bitwarden-SDK`, as is every `bitwarden-*` crate
+they bring, and the helper takes them under the GPL. The `bitwarden` and
+`bitwarden-sm` crates that `bws` is built on are under the Bitwarden SDK
+License Agreement alone, whose grant is for an application offered to nobody
+else, and are not used. It signs in with the access token through
+`bitwarden-core`'s `login_access_token`, holding the session in
+`bitwarden-auth`'s `SecretsManagerTokenHandler`, keeps no state file, seals the
+key, the value and the note under the organisation's key with
+`bitwarden-crypto`, as the web app sends them, and sends them through
+`bitwarden-api-api`: `POST organizations/<org>/secrets` for a new secret, after
+`GET projects/<id>` says the project is the token's organisation's, and `GET`
+then `PUT secrets/<id>` for a change, what is not changed sent back sealed as
+the server holds it, never decrypted, and `valueChanged` saying whether the
+value is new. It refuses a request that is not one JSON object of strings, a
+server that is not `https` in a release build -- the SDK's client takes no
+other outside a debug build -- and over 1 MiB on stdin, and says a missing
+trust store, a refused token, a secret it cannot see or may not change, and a
+server it cannot reach, each in one sentence. It is not dumpable, so the
+account's other processes cannot read its memory or its environment through
+`/proc`. **Run**: its checks of a request, and the program whole, built for
+debug, against a server of the tests' own on `127.0.0.1` that answers as
+Bitwarden's identity and API servers do: an access token signed in with, the
+organisation's key handed over sealed under the token's, and what is sent
+read back and decrypted with that key, for a new secret, a new value, and a
+new key and project; a project of another organisation, a secret it cannot
+see or may not change, a refused token, no token, a token that is not one, a
+request too long, a server that is not there and no certificate authorities.
+In a release build, an `http` server refused before anything is sent. Mutated,
+those failed on each of ten changes. `makepkg` built the package in an Arch
+container, its check passing, and `tools/check.sh` reads the crates' licences
+from `cargo metadata` and the libraries the program links with `readelf`:
+glibc's and gcc-libs' alone. **Read, not run**: a real Bitwarden server, and
+whether `PR_SET_DUMPABLE` makes `/proc/<pid>/environ` root's, since the tests
+run as root.
 
 ## SSH keys in the session's agent
 

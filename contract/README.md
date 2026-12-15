@@ -100,11 +100,11 @@ runs each of them:
   `sm-token` answers
   `There is no Secrets Manager access token kept here, so give one first.`
   with none kept, or a sentence naming libsecret with no `secret-tool`, each
-  on stderr, and 1. `sm-create` refuses every request it can read, and
-  `sm-edit` one that gives a `value`, since `bws` takes a value only as an
-  argument (`docs/BITWARDEN.md`, *Secrets Manager*): JayOS sends `sm-edit`
-  the key, the note and the project alone, and offers a new secret and a new
-  value in Bitwarden's web app.
+  on stderr, and 1. `sm-create` and `sm-edit` need no `bws`: they hand the
+  request, value and all, to the package's own `jayos-bitwarden-sm` on its
+  stdin (`docs/BITWARDEN.md`, *Secrets Manager*), and say
+  `This package's Secrets Manager helper, jayos-bitwarden-sm, is missing, so
+  install jayos-bitwarden again.` where it is not beside the command.
 - The settings come from the environment alone: `BW_IDLE_LOCK`, 900, and
   `BW_CLIPBOARD_SECONDS`, 30, each in seconds, a value that is not `^[0-9]+$`
   meaning the default; and `BW_LOCK_ON`, when the vault locks by itself:

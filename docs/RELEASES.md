@@ -104,8 +104,11 @@ stdin; `ssh-create` and `ssh-import`, a key made or read by `ssh-keygen`;
 `generate`; and the `sm-` verbs, through Bitwarden's `bws`, the access token
 kept by `secret-tool`. `contract/item-detail-keys.txt`, `totp-keys.txt`,
 `sm-status-keys.txt` and `sm-item-keys.txt` list their answers' keys, and
-`runtime.txt` names `BW_SM_SERVER`. `sm-create`, and an `sm-edit` of a value,
-are refused, since `bws` takes a secret's value only as an argument; and an
+`runtime.txt` names `BW_SM_SERVER`. `sm-create` and `sm-edit` go through the
+package's own `jayos-bitwarden-sm`, Rust built on Bitwarden's GPL SDK crates,
+which takes the value on its stdin where `bws` takes it only as an argument,
+so the package is built for `x86_64` and `aarch64`, makes with cargo, and is
+licensed MIT and GPL-3.0-only; and an
 id that starts with a dash is refused by every verb that takes an id the way
 `archive` does, theirs among them. `bws` and libsecret join optdepends, and
 openssh's says ssh-keygen. A minor release once more: verbs and contract

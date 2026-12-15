@@ -1,0 +1,57 @@
+# jayos-bitwarden-sm: a Secrets Manager secret made or changed with its value
+# read from stdin, for jayos-bitwarden's sm-create and sm-edit (src/main.rs
+# says why a program of its own, and docs/BITWARDEN.md, *Secrets Manager*).
+#
+# BUILT ON BITWARDEN'S OWN SDK CRATES, AND ONLY ITS GPL ONES. bitwarden-core,
+# bitwarden-auth, bitwarden-crypto and bitwarden-api-api at 4.0.0, from
+# bitwarden/sdk-internal,
+# are licensed "GPL-3.0-only OR LicenseRef-Bitwarden-SDK", and so is every
+# bitwarden-* crate they bring; this package takes them under the GPL. The
+# `bitwarden` and `bitwarden-sm` crates, which bws is built on, are under the
+# Bitwarden SDK License Agreement alone, whose grant is for an application not
+# offered to anybody else, and are not used. tests/shell/test-packaging.sh
+# holds the lockfile to that.
+#
+# EXACT VERSIONS. The SDK's crates describe themselves as internal to
+# Bitwarden's own clients, and a minor release may change what this uses;
+# Cargo.lock pins every other crate, and these three are pinned here too so
+# that `cargo update` cannot move them.
+[package]
+name = "jayos-bitwarden-sm"
+version = "1.3.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+description = "A Bitwarden Secrets Manager secret made or changed, its value read from stdin"
+
+[dependencies]
+bitwarden-api-api = "=4.0.0"
+# Its SecretsManagerTokenHandler holds the session an access token signs in
+# to and attaches it to each request; bitwarden-core's Client::new has a
+# handler that holds nothing, and panics when the sign-in hands it a token.
+bitwarden-auth = { version = "=4.0.0", features = ["secrets"] }
+# "internal" as well as "secrets": with "secrets" alone bitwarden-core 4.0.0
+# does not compile, its set_login_method matching on LoginMethod::User, a
+# variant it builds either way, only under "internal" (src/client/internal.rs).
+bitwarden-core = { version = "=4.0.0", features = ["internal", "secrets"] }
+bitwarden-crypto = "=4.0.0"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt", "net", "time"] }
+uuid = "1"
+
+[dev-dependencies]
+bitwarden-encoding = "=4.0.0"
+reqwest = { version = "0.13", default-features = false }
+
+[profile.release]
+# One small program run once per change: size and a stripped binary over a
+# faster build.
+codegen-units = 1
+lto = "thin"
+strip = true
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
