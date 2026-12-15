@@ -33,32 +33,65 @@ command against stand-ins for those, and against a real `ssh-agent`.
 | `unlock` | master password on stdin | `{installed, state}`, or with `message` |
 | `lock [--screen]` | | `{"installed":true,"state":"locked"}`; with `--screen` under `BW_LOCK_ON=restart` or `never`, the state as it is |
 | `list` | | an array of `{id, name, username, uri, totp, type, favorite, archived, folderId, publicKey, fingerprint, loaded, allowed}` |
+| `item <id>` | | the item without its secrets, `contract/item-detail-keys.txt`'s keys |
 | `copy <id> <field>` | | `<field> copied` |
+| `reveal <id> <field>` | | the one secret, then a newline |
 | `totp <id>` | | the code |
+| `totp-now <id>` | | `{code, period, remaining, digits}` |
 | `sync` | | `synced` |
 | `archive <id>`, `unarchive <id>` | | `archived`, `unarchived` |
 | `delete <id>` | | `deleted` |
+| `edit <id>` | the changes as JSON on stdin | `{id}` |
+| `create` | the new item as JSON on stdin | `{id}` |
 | `ssh-add <id>`, `ssh-remove <id>` | | `added`, `removed` |
+| `ssh-create` | a name, notes and a comment as JSON on stdin | `{id, publicKey, fingerprint}` |
+| `ssh-import` | a name, notes and a private key as JSON on stdin | `{id, publicKey, fingerprint}` |
+| `generate [<flag>...]` | | a password or passphrase, or `{"copied":true}` with `--copy` |
+| `sm-status` | | `{installed, token, server}` |
+| `sm-token` | the access token on stdin | `{installed, token, server}` |
+| `sm-forget` | | `{installed, token, server}` |
+| `sm-projects` | | an array of `{id, name}` |
+| `sm-list` | | an array of `{id, key, note, projectId, projectName, revisionDate}` |
+| `sm-copy <id>` | | `{"copied":true}` |
+| `sm-reveal <id>` | | the secret's value, then a newline |
+| `sm-create` | a key, value, note and project as JSON on stdin | `{id}` |
+| `sm-edit <id>` | a key, value, note or project as JSON on stdin | `{id}` |
+| `sm-delete <id>` | | `{"deleted":true}` |
 | `agent` | | `{"agent":true}` or `{"agent":false}` |
 | `extension-server [<url>]` | the address, or `bw status`'s | one line of what was done |
 | `version` | | the package's version |
 
-With no verb it answers `status`. The verbs that answer in JSON exit 0
-whatever they say; the others exit 0 having done what they say and 1 with the
-reason on stderr, but for `totp`, which exits with bw's own status, and
-`extension-server`, whose one line on stdout is its answer either way. An
-unknown verb is the usage on stderr, and 1. **Run**: every verb, each answer
-and status named here. `contract/verbs.txt`, `status-keys.txt`,
-`item-keys.txt` and `agent-keys.txt` list the verbs and keys, made from the
-code by `tools/contract.sh`, and the suite holds what the command printed in
-every case to the same lists.
+With no verb it answers `status`. The verbs 1.2.0 had that answer in JSON
+exit 0 whatever they say; the others, and every verb 1.3.0 added, `sm-status`
+apart, exit 0 having done what they say and 1 with the reason on stderr, but
+for `totp`, which exits with bw's own status, and `extension-server`, whose
+one line on stdout is its answer either way. An unknown verb is the usage on
+stderr, and 1. **Run**: every verb, each answer and status named here.
+`contract/verbs.txt`, `status-keys.txt`, `item-keys.txt`, `agent-keys.txt`,
+`item-detail-keys.txt`, `totp-keys.txt`, `sm-status-keys.txt` and
+`sm-item-keys.txt` list the verbs and keys, made from the code by
+`tools/contract.sh`, and the suite holds what the command printed in every
+case to the same lists.
+
+**No secret goes in an argument**, this command's or any program's it runs:
+`/proc` shows every process's argv to every account on the machine. A secret
+comes in on stdin, goes to `bw`, `secret-tool` and `jayos-bitwarden-sm` on
+their stdin and to `bw`, `bws` and `jayos-bitwarden-sm` in their own
+environment, and reaches `jq` through a pipe or a file of the runtime
+directory's. **Run**: every secret the cases use -- a master
+password, a session key, a new password, a hidden field's value, a TOTP key,
+a private key, a generated password, an access token, a Secrets Manager value
+-- looked for in what every stand-in was handed as its argv, and found in
+none.
 
 With no `bw` installed, `status`, `login`, `apikey`, `server`, `logout` and
 `unlock` answer
 `{"installed":false,"state":"missing","message":"The Bitwarden CLI (bw) is not installed."}`,
-`lock` still answers locked, `list` answers `[]`, and `copy`, `totp`, `sync`,
-`archive`, `unarchive`, `delete` and `ssh-add` exit 1 and say nothing.
-**Run**.
+`lock` still answers locked, `list` answers `[]`, and `item`, `copy`,
+`reveal`, `totp`, `totp-now`, `sync`, `archive`, `unarchive`, `delete`,
+`edit`, `create`, `ssh-add`, `ssh-create`, `ssh-import` and `generate` exit 1
+and say nothing. The `sm-` verbs need `bws` instead (below, *Secrets
+Manager*). **Run**.
 
 ## The settings
 
@@ -354,6 +387,242 @@ plainly -- no mark, and no clear -- since they are meant to be pasted
 somewhere, a slow paste among them. **Run**: each field, and a public half
 still on the clipboard after a clear that would have taken a secret at once.
 
+## One item: viewing, revealing and editing
+
+**`item` is what JayOS's edit form draws**: every field of an item but its
+secrets, which `list` leaves out for its reason, with whether each is saved in
+their place -- `login.hasPassword` and `hasTotp`, `card.hasNumber` and
+`hasCode` -- so that the form can say a password is saved beside a box that
+does not show it. A kind's keys are there for an item of that kind alone:
+`login` for a login, `card`, `identity` and `sshKey` likewise, none for a
+note. An identity's ssn, passport and licence numbers are not shown, and a
+hidden custom field's value is `null`, never its value. A note's text is:
+the list already says an item is a note, and the popup copies it. The item
+goes from `bw get item` through `jq` on a pipe, so its secrets reach no
+variable. **Run**: a login, a card, an identity, an SSH key and an archived
+note, each answer whole, and none of their secrets in it.
+
+**`reveal` is the one verb that prints a secret**, for a person who asked the
+edit form to show it: a login's password or TOTP key -- the key, not a code
+-- a card's number or code, an SSH key's private half, or a custom field by
+its name. The value goes from `bw` through `jq` to stdout, reaching no
+variable, with one newline after it, so a reader takes the value back by
+taking the last newline off. **Run**: each, counted byte by byte, a private
+key whose own last newline is kept, and the item in no argv.
+
+**`copy <id> field:<name>`** puts a custom field on the clipboard, a text or a
+hidden one, the first of that name, as a password goes: marked, and cleared
+`BW_CLIPBOARD_SECONDS` later. **Run**: the value copied, marked and cleared,
+a boolean field and a missing one refused.
+
+**`totp-now` is a code with what a countdown needs**: the code from `bw get
+totp`, the period and digits from the item's key as Bitwarden's SDK reads
+them -- an otpauth URI's `period`, at least 1, and `digits`, at most 10, 30
+and 5 for a Steam key, 30 and 6 otherwise -- and the seconds left in this
+period. The key stays in `jq`, and only the two numbers come out. The item
+and the code are asked at once, each a `bw` that takes half a second to
+start. **Run**: each kind of key, the seconds left, and the key in no argv
+and not in the answer. **Read**: `Totp::from_str` in `totp.rs` of the
+`bitwarden-vault` crate, 1.0.0 as crates.io has it, which `bw`'s TOTP service
+calls through Bitwarden's SDK (`totp.service.ts` in bitwarden/clients'
+`libs/common`).
+
+**`edit` takes the changes as one JSON object on stdin** and merges them with
+the item `bw` has: a key given is set, `""` among the values, which clears it,
+and a key not given is left as it is, so a form that sends only what changed
+changes only that, and `bw` keeps what the form never shows -- an identity's
+ssn, a login's passkeys, an address's match rule. A kind's keys are refused on
+an item of another kind, and so is a key the form has no box for, so a typo
+is said rather than dropped. `fields`, where given, replaces the item's
+fields whole; a hidden field sent with a `null` value keeps the value it has,
+the nth of a name the nth's, since `item` sends none to send back, and a
+linked field, which `item` shows and nothing here makes, is kept with its
+link. The merged item goes to `bw encode` and `bw edit item` on their stdin,
+`bw`'s own way, under `BW_NOINTERACTION` so that `bw`'s question about an
+archived item on an account whose Premium has ended is answered rather than
+waited on. **Run**: against a recording `bw`, the item handed to `bw edit
+item`, key by key; the new password on `bw encode`'s stdin and in no argv; a
+refused patch handing `bw edit item` nothing. **Read**: that `bw edit item`
+and `bw create item` read the encoded JSON from stdin where no argument gives
+it, and that `bw`'s own edit keeps a `null` hidden value only for an account
+that may not see it, in `edit.command.ts` and `vault/create.command.ts` at
+bitwarden/clients' `main`.
+
+**`create` makes a login, a note, a card or an identity** from `bw get
+template item` and the kind's template, with every example value in them
+taken out -- a template's login carries `myp@ssword123` and a TOTP key, and
+an item made of it as it comes would have them -- then the request merged in
+as `edit` merges, and `bw encode | bw create item`. What was given is checked
+before `bw` is asked anything. `bw create item` answers with the whole item
+decrypted, of which only its id leaves `jq`. **Run**: each kind, none of the
+templates' examples in what `bw` was handed, the password in no argv and not
+in the answer. **Read**: the templates, `CipherExport.template()` and its
+kinds', in bitwarden/clients' `libs/common`.
+
+## A new SSH key
+
+**`ssh-create` makes an Ed25519 key with `ssh-keygen`**, with no passphrase
+and the comment given, and **`ssh-import` reads a pasted private key** -- laid
+out first as `ssh-add`'s pasted key is (below) -- with `ssh-keygen -y -P ""`,
+an empty passphrase, so that a key with one is refused, saying how to take it
+off, rather than asked about. Each makes an SSH key item of the three parts,
+the public half and fingerprint being `ssh-keygen`'s, through `bw encode |
+bw create item`, and answers with the new id, the public half and the
+fingerprint. The key's files are in a directory of the runtime directory's,
+made private, and shredded and removed at the end or whatever stops the run
+before it; a run whose runtime directory is the on-disk stand-in makes none.
+The private half goes from the file to `jq`, which reads it by its name, and
+on to `bw` on pipes. A `bw` from bitwarden/clients' `main` reads the key again
+and keeps its own public half and fingerprint, which for an Ed25519 key are
+these, and refuses ECDSA keys unless a flag of Bitwarden's is on. **Run**,
+with the real `ssh-keygen`: a key made, its fingerprint `ssh-keygen`'s, the
+private half in no argv and nothing of it left behind, a refusal from `bw`
+leaving nothing either; a key pasted with carriage returns, indented and with
+no last newline, read whole; a key with a passphrase refused; something that
+is no key said in `ssh-keygen`'s words without the file's path; and no
+`ssh-keygen`, or the runtime directory on the disk, refused before anything
+is made. **Read**: `SshKeyImporter` in bitwarden/clients' `libs/common`.
+
+## Generating
+
+**`generate` asks `bw generate`**, which checks neither an unlock nor a
+sign-in, so it works whatever the vault's state, and signed in holds what it
+makes to the account's organisation's generator policies. Each flag is
+checked and handed on as `bw`'s own: `--length` 5 to 128, `--upper`,
+`--lower`, `--digits` and `--special` as `--uppercase`, `--lowercase`,
+`--number` and `--special`, all four where none is given, since `bw`'s own
+default leaves the special characters out; `--passphrase` with `--words` 3 to
+20, `--separator` one printable character and not a quote, `--capitalize`,
+and `--number` as `--includeNumber`. A password's flag with `--passphrase`,
+or a passphrase's without it, is refused, so that no flag goes quietly
+unused. A value goes as `--name=value`, so a separator that is a dash is not
+read as an option. The password is printed with a newline, or with `--copy`
+put on the clipboard as a copied secret goes, marked and cleared, and
+`{"copied":true}` printed. **Run**: each mapping, both ends of each range and
+past them, each refusal, `--copy`, a locked vault, no session handed to `bw`,
+and the password in no argv. **Read**: `program.ts` and
+`tools/generate.command.ts` in bitwarden/clients' `apps/cli`.
+
+## Secrets Manager
+
+**Through `bws`, Bitwarden's Secrets Manager CLI**, which is optional and
+looked for on `PATH`. No Arch repository carries it: the AUR's `bws` builds
+it from Bitwarden's `bitwarden/sdk-sm`, and its `bws-bin` packages
+Bitwarden's own build and provides `bws`, both at 2.1.0. `bws` takes its
+access token from `BWS_ACCESS_TOKEN` and its server from `BWS_SERVER_URL`,
+in its environment, as well as from its `-t` and `-u` arguments, signs in on
+every run, and keeps what it signed in with, encrypted with the token, in
+`~/.config/bws/state`. Each run here is `bws --color no --output json`, stdin
+from nothing. **Read**: `cli.rs`, `main.rs`, `config.rs`, `state.rs`,
+`render.rs` and `command/secret.rs` of `crates/bws` at `bws-v2.1.0`, the
+`bitwarden-sm` and `bitwarden-cli` crates it builds on, and the AUR's two
+recipes.
+
+**The access token is kept in the session's Secret Service, through
+`secret-tool`**, libsecret's, under the attributes `service jayos-bitwarden`
+and `kind bws-token`, never in a file of this command's: it is given once and
+has to outlast a restart, which the vault's session key does only under
+`never`, and the keyring is where a desktop keeps such a thing for the person.
+What the table under *Under never* says of JayOS's keyring holds of it: it is
+written there unencrypted, read by any process of the person's that asks, and
+a keyring of the person's own, encrypted, asks for its password at the first
+`sm-` verb after a restart. `secret-tool store` reads the token from its stdin
+to its end, and `lookup` writes it to its stdout; the token reaches `bws` in
+`bws`'s environment alone, read from the keyring for each run. **Read**:
+`tool/secret-tool.c` in libsecret.
+
+**The server** is `BW_SM_SERVER` where it is an `http` or `https` address,
+which JayOS hands from its settings, else the vault's own as `bw config
+server` says it, without its trailing slash, else none, and Bitwarden's US
+cloud is none too: `bws` goes there by itself, and `bw` names it
+`https://bitwarden.com`, whose `/api` is no API. A server goes to `bws` as
+`BWS_SERVER_URL`, and where there is none the caller's `BWS_SERVER_URL` is
+taken out of `bws`'s environment. **Run**: each, and none of the caller's
+`BWS_SERVER_URL`, `BWS_ACCESS_TOKEN`, or this command's own names for the
+token and server, reaching `bws`. **Read**: `getOrSetServer` in
+`config.command.ts`, and `Profile`'s `api_url` in `bws`'s `config.rs`.
+
+**`sm-status`** says whether `bws` is installed, whether a token is kept, and
+the server, and needs neither to answer. **`sm-token`** reads the token, a
+line, from stdin, checks it with `bws project list` -- what every token can
+do -- and keeps it only where `bws` took it, answering as `sm-status` does; a
+token `bws` refuses, or one it logs as having no organisation while it exits
+0, is said in `bws`'s words. **`sm-forget`** takes the token out of the
+keyring, and needs no `bws`, so a person who has taken `bws` off can still
+forget it. **`sm-projects`** and **`sm-list`** list the projects and the
+secrets, and `sm-list` never a value: `bws secret list` answers every secret
+with its value, so the list goes through `jq` on a pipe and only the id, key,
+note, project and its name and when it last changed come out.
+**`sm-copy`** puts a secret's value on the clipboard as a vault secret goes,
+and **`sm-reveal`** prints it with a newline, as `reveal` does.
+**`sm-delete`** deletes a secret. Every one but `sm-status`, `sm-forget`,
+`sm-create` and `sm-edit` needs `bws`, and every one but `sm-status`,
+`sm-forget` and `sm-token` a token kept, each said before anything runs:
+`bws is not installed.`, and `There is no Secrets Manager access token kept
+here, so give one first.` **Run**: against a `bws`
+and a `secret-tool` that write down their argv, their stdin and `bws`'s
+environment: each verb without `bws`, without a token and with both; the
+token on `secret-tool`'s stdin and in `bws`'s environment, kept exactly, in no
+argv; and no value in `sm-list`'s answer or in any argv.
+
+**A secret is made and changed by this package's own helper,
+`jayos-bitwarden-sm`, so its value is never handed to `bws`.** `bws` 2.1.0
+takes a value only as an argument, `bws secret create <KEY> <VALUE>
+<PROJECT_ID>` and `bws secret edit <ID> --value <VALUE>`, with no stdin and no
+variable for it, and its `main` branch is the same; an argument is where every
+account on the machine can read it. `sm-create` and `sm-edit` check what they
+were given, then hand it whole to the helper on its stdin, the token in its
+environment as `bws` has it, `BWS_ACCESS_TOKEN`, and the server as
+`BWS_SERVER_URL`; the helper's `{id}` is checked and said again. The helper is
+installed at `/usr/lib/jayos-bitwarden/` and found at `../lib/jayos-bitwarden/`
+from wherever the command really is, never on `PATH`, so a program of its name
+earlier on `PATH` is never handed the token. An edit goes through it whatever
+it changes, the key, the note and the project as well as the value, so a
+secret is changed one way. Neither needs `bws`. **Run**: against a stand-in
+helper beside a laid-out copy of the command that writes down its argv, its
+environment and its stdin: the request on its stdin and in no argv, the token
+and server in its environment and none of the caller's, its refusal said, an
+answer that is not its JSON or names no id refused, and a helper missing,
+not executable, or only on `PATH`, said as missing.
+
+**The helper is Rust, in `sm/`, built on Bitwarden's own SDK crates, and only
+their GPL ones.** `bitwarden-core`, `bitwarden-auth`, `bitwarden-crypto` and
+`bitwarden-api-api` at 4.0.0, from `bitwarden/sdk-internal`, are licensed
+`GPL-3.0-only OR LicenseRef-Bitwarden-SDK`, as is every `bitwarden-*` crate
+they bring, and the helper takes them under the GPL. The `bitwarden` and
+`bitwarden-sm` crates that `bws` is built on are under the Bitwarden SDK
+License Agreement alone, whose grant is for an application offered to nobody
+else, and are not used. It signs in with the access token through
+`bitwarden-core`'s `login_access_token`, holding the session in
+`bitwarden-auth`'s `SecretsManagerTokenHandler`, keeps no state file, seals the
+key, the value and the note under the organisation's key with
+`bitwarden-crypto`, as the web app sends them, and sends them through
+`bitwarden-api-api`: `POST organizations/<org>/secrets` for a new secret, after
+`GET projects/<id>` says the project is the token's organisation's, and `GET`
+then `PUT secrets/<id>` for a change, what is not changed sent back sealed as
+the server holds it, never decrypted, and `valueChanged` saying whether the
+value is new. It refuses a request that is not one JSON object of strings, a
+server that is not `https` in a release build -- the SDK's client takes no
+other outside a debug build -- and over 1 MiB on stdin, and says a missing
+trust store, a refused token, a secret it cannot see or may not change, and a
+server it cannot reach, each in one sentence. It is not dumpable, so the
+account's other processes cannot read its memory or its environment through
+`/proc`. **Run**: its checks of a request, and the program whole, built for
+debug, against a server of the tests' own on `127.0.0.1` that answers as
+Bitwarden's identity and API servers do: an access token signed in with, the
+organisation's key handed over sealed under the token's, and what is sent
+read back and decrypted with that key, for a new secret, a new value, and a
+new key and project; a project of another organisation, a secret it cannot
+see or may not change, a refused token, no token, a token that is not one, a
+request too long, a server that is not there and no certificate authorities.
+In a release build, an `http` server refused before anything is sent. Mutated,
+those failed on each of ten changes. `makepkg` built the package in an Arch
+container, its check passing, and `tools/check.sh` reads the crates' licences
+from `cargo metadata` and the libraries the program links with `readelf`:
+glibc's and gcc-libs' alone. **Read, not run**: a real Bitwarden server, and
+whether `PR_SET_DUMPABLE` makes `/proc/<pid>/environ` root's, since the tests
+run as root.
+
 ## SSH keys in the session's agent
 
 **Through the CLI the popup already uses**, not the desktop application's
@@ -385,7 +654,7 @@ taking it out under `screen`; and the vault's Lock under `never` taking it
 out.
 
 **A key pasted into the vault is laid out as `ssh-keygen` writes one** before
-`ssh-add` reads it. A key copied through the clipboard -- from a file or a
+`ssh-add` reads it, and before `ssh-import` hands it to `ssh-keygen`. A key copied through the clipboard -- from a file or a
 terminal, or into Bitwarden's import from the clipboard -- keeps what the paste
 gave it: most selections end on the armour's last line with no newline after
 it, a Windows copy ends each line with a carriage return, and a paste can bring
@@ -469,12 +738,14 @@ name without it, a person's or an administrator's, is never written over.
 ## What has run, and what has only been read
 
 Run here, on Ubuntu 24.04 with bash 5.2.21, jq 1.7, GNU sed 4.9 and grep
-3.11, coreutils 9.4, mawk 1.3.4 as `awk` and OpenSSH 9.6p1:
+3.11, coreutils 9.4, mawk 1.3.4 as `awk` and OpenSSH 9.6p1, and for 1.3.0
+again in an Arch container with bash 5.3.20, jq 1.8.2, gawk as `awk`,
+OpenSSH 10.6p2 and ShellCheck 0.12.0:
 
 - `tests/shell/test-cli.sh`, every verb above, against stand-ins for `bw`,
-  `wl-copy`, `wl-paste`, `cliphist` and `systemctl`, a real `ssh-agent` and
-  the real `ssh-add` and `ssh-keygen`, under a PATH made of the machine's own
-  with the real ones of those left out;
+  `bws`, `secret-tool`, `wl-copy`, `wl-paste`, `cliphist` and `systemctl`, a
+  real `ssh-agent` and the real `ssh-add` and `ssh-keygen`, under a PATH made
+  of the machine's own with the real ones of those left out;
 - `tests/shell/test-packaging.sh`, the package installed into a scratch
   directory and held to `contract/files.txt`, the steps and the recipe's
   functions, and every verb run with nothing on PATH but the commands of the
@@ -485,9 +756,10 @@ Run here, on Ubuntu 24.04 with bash 5.2.21, jq 1.7, GNU sed 4.9 and grep
   and what its ShellCheck step answers, against stand-ins and the real one;
 - `tools/contract.sh`, and ShellCheck 0.11.0 over every script.
 
-Read, not run: a real `bw` and Bitwarden's servers; a Wayland clipboard,
-`cliphist`, JayOS's clipboard history and wl-clip-persist; systemd's user
-manager and gcr's agent; gawk, which Arch's `awk` is, where mawk ran here;
-the browser extension and Firefox reading the managed-storage file; makepkg
-over either recipe, and pacman installing what it makes; and the release
-workflow on GitHub's runners.
+Read, not run: a real `bw` and Bitwarden's servers; a real `bws`, Bitwarden's
+Secrets Manager and its server; `secret-tool` and a Secret Service holding the
+token; a Wayland clipboard, `cliphist`, JayOS's clipboard history and
+wl-clip-persist; systemd's user manager and gcr's agent; the browser extension
+and Firefox reading the managed-storage file; makepkg over either recipe, and
+pacman installing what it makes; and the release workflow on GitHub's
+runners.

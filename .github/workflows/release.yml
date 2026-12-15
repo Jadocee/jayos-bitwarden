@@ -71,6 +71,10 @@ jobs:
           tar -xJf "$RUNNER_TEMP/shellcheck.tar.xz" -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/shellcheck-v0.12.0" >> "$GITHUB_PATH"
 
+      # cargo and readelf, which the Secrets Manager helper's step runs, are
+      # the runner's own: GitHub's Ubuntu image carries rustup's stable Rust
+      # and binutils, and the helper's crates come from crates.io as its
+      # Cargo.lock pins them.
       - name: The package's check, at the tag
         run: tools/check.sh
 

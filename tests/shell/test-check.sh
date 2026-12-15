@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
-# tools/check.sh's own gates: which files it reads as scripts, and what its
-# ShellCheck step answers.
+# tools/check.sh's own gates: which files it reads as scripts, what its
+# ShellCheck step answers, and what its Secrets Manager helper step answers.
 #
 #   tests/shell/test-check.sh
 #
@@ -9,6 +9,7 @@
 # ShellCheck that checked nothing clean, still ends on "ok, nothing to fix",
 # and is then evidence for a tree it never examined. The two functions,
 # scripts() and shellcheck_step(), are lifted out of tools/check.sh by name
+# and so is sm_helper(),
 # and run, rather than tools/check.sh whole, which runs every suite and this
 # one among them. (A comment line whose first word is ShellCheck's name is
 # read as a directive, so prose here wraps before it.)
@@ -49,7 +50,7 @@ extract() { # extract <name>: the function, from its opening line to the } that 
         on && /^\}$/ { exit }
     ' "$CHECK"
 }
-for fn in scripts shellcheck_step; do
+for fn in scripts shellcheck_step sm_helper; do
     [[ -n "$(extract "$fn")" ]] || { echo "  test-check: $fn() not found in tools/check.sh" >&2; exit 1; }
 done
 eval "$(extract scripts)"
@@ -184,6 +185,81 @@ else
     out=$(cd "$SEEDED" && PATH="$(dirname "$REAL"):$NO_SC" shellcheck_step 2>&1); st=$?
     check "an unquoted expansion (SC2086, an info): the step passes, since info is taste" "0" "$st"
 fi
+
+# ── the Secrets Manager helper's step ────────────────────────────────────────
+echo
+echo "the Secrets Manager helper's step"
+# A cargo whose every subcommand passes but metadata, which prints the JSON
+# in $SMC/metadata, and build, which leaves a program for readelf; and a
+# readelf that prints the NEEDED lines in $SMC/needed. Each writes down what
+# it was asked.
+eval "$(extract sm_helper)"
+SMC="$WORK/sm-stand-ins"
+mkdir -p "$SMC/with" "$SMC/repo/sm"
+: > "$SMC/repo/sm/Cargo.toml"
+cat > "$SMC/with/cargo" <<STUB
+#!/usr/bin/env bash
+printf '%s\\n' "\$1" >> "$SMC/calls"
+case "\$1" in
+    metadata) cat "$SMC/metadata" ;;
+    build) mkdir -p sm/target/release && : > sm/target/release/jayos-bitwarden-sm ;;
+    *) exit "\$(cat "$SMC/fail-\$1" 2>/dev/null || echo 0)" ;;
+esac
+STUB
+cat > "$SMC/with/readelf" <<STUB
+#!/usr/bin/env bash
+while IFS= read -r lib; do printf ' 0x0000000000000001 (NEEDED)             Shared library: [%s]\\n' "\$lib"; done < "$SMC/needed"
+STUB
+chmod +x "$SMC/with/cargo" "$SMC/with/readelf"
+GPL="GPL-3.0-only OR LicenseRef-Bitwarden-SDK"
+crates() { jq -nc --arg l "$1" '{packages: [{name: "bitwarden-core", version: "4.0.0", license: $GPL},
+                                           {name: "bitwarden-crypto", version: "4.0.0", license: $l},
+                                           {name: "serde", version: "1.0.0", license: "MIT OR Apache-2.0"}]}' --arg GPL "$GPL"; }
+NO_CARGO=$(cd "$WORK" && mkdir -p no-cargo && cd no-cargo && for c in bash jq grep sed sort paste tr wc cat mkdir; do
+               p=$(command -v "$c") && ln -sf "$p" "$c"; done; pwd)
+sm_says() { # sm_says: the step's status, then its output, run in the stand-in repository
+    local out st
+    out=$(cd "$SMC/repo" && PATH="$SMC/with:$NO_CARGO" sm_helper 2>&1); st=$?
+    printf '%s\n%s' "$st" "$out"
+}
+crates "$GPL" > "$SMC/metadata"
+printf 'libc.so.6\nlibgcc_s.so.1\nlibm.so.6\nld-linux-x86-64.so.2\n' > "$SMC/needed"
+: > "$SMC/calls"
+said=$(sm_says)
+check "every crate under the GPL and only glibc's and gcc-libs' libraries: 0" "0" "$(head -n1 <<< "$said")"
+check "  format, Clippy, both profiles' tests, metadata and the release build, each asked" "fmt clippy test test metadata build" \
+    "$(paste -sd' ' "$SMC/calls")"
+check "  saying how many Bitwarden crates, and which libraries" "1|1" \
+    "$(grep -c '^  2 Bitwarden crates, each GPL-3.0-only OR LicenseRef-Bitwarden-SDK$' <<< "$said")|$(grep -c 'links ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libm.so.6: ' <<< "$said")"
+crates "LicenseRef-Bitwarden-SDK" > "$SMC/metadata"
+said=$(sm_says)
+check "a Bitwarden crate under the SDK licence alone: 1, naming it" "1|1" \
+    "$(head -n1 <<< "$said")|$(grep -c 'bitwarden-crypto 4.0.0 LicenseRef-Bitwarden-SDK' <<< "$said")"
+printf '{"packages":[{"name":"serde","version":"1","license":"MIT"}]}' > "$SMC/metadata"
+said=$(sm_says)
+check "metadata naming no Bitwarden crate: 2, examined nothing" "2" "$(head -n1 <<< "$said")"
+crates "$GPL" > "$SMC/metadata"
+printf 'libc.so.6\nlibssl.so.3\n' > "$SMC/needed"
+said=$(sm_says)
+check "a library neither glibc nor gcc-libs provides: 1, naming it" "1|1" \
+    "$(head -n1 <<< "$said")|$(grep -c 'links a library neither glibc nor gcc-libs provides: libssl.so.3' <<< "$said")"
+: > "$SMC/needed"
+said=$(sm_says)
+check "  and none at all read: 2" "2" "$(head -n1 <<< "$said")"
+printf 'libc.so.6\n' > "$SMC/needed"
+for sub in fmt clippy test; do
+    echo 1 > "$SMC/fail-$sub"
+    said=$(sm_says)
+    check "cargo $sub failing: 1" "1" "$(head -n1 <<< "$said")"
+    rm -f "$SMC/fail-$sub"
+done
+said=$(cd "$SMC/repo" && PATH="$NO_CARGO" sm_helper 2>&1); st=$?
+check "no cargo: 0, with a counted skip naming the package" "0|1" \
+    "$st|$(grep -c '^  skip the Secrets Manager helper not exercised: cargo is not installed (pacman -S rust)$' <<< "$said")"
+rm -f "$SMC/with/readelf"
+said=$(sm_says)
+check "no readelf: 0, with a counted skip" "0|1" \
+    "$(head -n1 <<< "$said")|$(grep -c '^  skip the helper.s libraries not exercised: readelf is not installed' <<< "$said")"
 
 echo
 SKIPPED=""

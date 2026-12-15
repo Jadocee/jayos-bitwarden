@@ -7,20 +7,26 @@
 #
 # Exit 0: contract/ is what the code says (or was rewritten). 1: it is not,
 # and the lines above say which file. 2: could not run -- a source this reads
-# is missing -- which is not the same answer as "current".
+# is missing, or jq, which runs ITEM_VIEW -- which is not the same answer as
+# "current".
 #
-# Seven files are made here, from the code and never by hand: a contract
+# Eleven files are made here, from the code and never by hand: a contract
 # written by hand beside the code would be a second description of it, and the
 # two would drift. verbs.txt from the dispatch of src/jayos-bitwarden;
 # status-keys.txt from the objects its JSON verbs print, status's own first,
 # then die_json's, then the rest; item-keys.txt from the object list's jq
 # program makes of each item; agent-keys.txt from the objects agent prints;
-# runtime.txt from what the command reads and writes -- each environment
-# variable it reads, the state under the runtime directory, the session kept
-# under the state directory under never, the extension's managed-storage
-# file, authorized_keys and gcr's agent socket; lock-on.txt from the words
-# the command takes for BW_LOCK_ON, LOCK_ON_WORDS; and steps.txt from
-# packaging/steps.sh's dispatch.
+# item-detail-keys.txt from ITEM_VIEW, the jq program item prints an item
+# with, run over an item of each kind, since which keys it prints depends on
+# the kind; totp-keys.txt from the object totp-now prints;
+# sm-status-keys.txt from the object sm_status prints, which sm-status,
+# sm-token and sm-forget answer; sm-item-keys.txt from the object sm-list's
+# jq program makes of each secret; runtime.txt from what the command reads
+# and writes -- each environment variable it reads, the state under the
+# runtime directory, the session kept under the state directory under never,
+# the extension's managed-storage file, authorized_keys and gcr's agent
+# socket; lock-on.txt from the words the command takes for BW_LOCK_ON,
+# LOCK_ON_WORDS; and steps.txt from packaging/steps.sh's dispatch.
 #
 # files.txt is the other kind: a promise, written by hand, of where the
 # package puts things, which JayOS reads to know where the command is.
@@ -42,6 +48,7 @@ OUT="$ROOT/contract"
 for f in "$CLI" "$STEPS"; do
     [[ -r "$f" ]] || { echo "contract not exercised: cannot read ${f#"$ROOT"/}" >&2; exit 2; }
 done
+command -v jq >/dev/null 2>&1 || { echo "contract not exercised: jq is not installed" >&2; exit 2; }
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/jayos-bitwarden-contract.XXXXXX")" || exit 2
 trap 'rm -rf "${WORK:?}"' EXIT
@@ -96,6 +103,48 @@ agent_keys() { # agent_keys <code>
     sed -n '/^    agent)$/,/^        ;;$/p' <<<"$1" | grep -E "echo '\\{" | keys_of
 }
 
+# What item prints of an item, as key paths -- login.username, fields[].name
+# -- each once, in the order ITEM_VIEW prints them: the program, from
+# `ITEM_VIEW='` to the line that closes its quote, run over an item of each
+# kind it reads, with a field and an address so that the lists' keys are
+# reached. fields, which every item ends with, is put after the last kind's
+# keys, so that the list read with another kind's keys left out is the order
+# one item prints. A key for a kind no item below is of would go unlisted, so
+# a kind ITEM_VIEW takes up is a kind added here.
+item_detail_keys() { # item_detail_keys <code>
+    local prog
+    prog=$(sed -n "/^ITEM_VIEW='\$/,/'\$/p" <<<"$1" | sed "1d; \$s/'\$//")
+    [[ -n "$prog" ]] || return 0
+    {
+        printf '%s\n' '{"id":"l","type":1,"login":{"uris":[{"uri":"u"}]},"fields":[{"name":"f","type":1,"value":"v"}]}'
+        printf '%s\n' '{"id":"c","type":3,"card":{}}'
+        printf '%s\n' '{"id":"i","type":4,"identity":{}}'
+        printf '%s\n' '{"id":"k","type":5,"sshKey":{}}'
+        printf '%s\n' '{"id":"n","type":2}'
+    } | jq -c "$prog" 2>/dev/null \
+        | jq -r '[paths | select(.[-1] | type == "string") | map(if type == "number" then "[]" else . end) | join(".")] | .[]' \
+        | sed 's/\.\[\]/[]/g' | awk '!seen[$0]++' \
+        | awk '/^fields/ { last[n++] = $0; next } { print } END { for (i = 0; i < n; i++) print last[i] }'
+}
+
+# The object totp-now prints, from its arm's printf.
+totp_keys() { # totp_keys <code>
+    sed -n '/^    totp-now)$/,/^        ;;$/p' <<<"$1" | grep -E "printf '\\{" | keys_of
+}
+
+# The object sm_status prints: a key a line, in its jq object.
+sm_status_keys() { # sm_status_keys <code>
+    sed -n '/^sm_status() {$/,/^}$/p' <<<"$1" | sed -n -E 's/^[[:space:]]+([a-zA-Z]+): \$.*/\1/p'
+}
+
+# The object sm-list's jq program makes of each secret: a key a line, from
+# the `| [ .[1][] | {` that opens it to the `} ]'` that closes it.
+sm_item_keys() { # sm_item_keys <code>
+    sed -n '/^    sm-list)$/,/^        ;;$/p' <<<"$1" \
+        | sed -n '/| \[ \.\[1\]\[\] | {$/,/} \]'"'"'/p' \
+        | sed -n -E 's/^[[:space:]]+([a-zA-Z]+): .*/\1/p' | awk '!seen[$0]++'
+}
+
 # What the command reads and writes, in the order the code names it: each
 # variable it reads with a default, `${NAME:-...}`, which is how every one of
 # them is read; then the state directory under the runtime directory, the
@@ -146,7 +195,7 @@ lock_on_words() { # lock_on_words <code>
 }
 
 generate() { # generate <dir>
-    local dir=$1 text verbs status item agent reads words steps
+    local dir=$1 text verbs status item agent detail totp sm_status sm_item reads words steps
     text=$(code "$CLI")
     verbs=$(dispatch "$text")
     [[ -n "$verbs" ]] || die "read no verbs from src/jayos-bitwarden's dispatch"
@@ -156,6 +205,14 @@ generate() { # generate <dir>
     [[ -n "$item" ]] || die "read no keys from the object src/jayos-bitwarden's list makes of an item"
     agent=$(agent_keys "$text")
     [[ -n "$agent" ]] || die "read no keys from the objects src/jayos-bitwarden's agent prints"
+    detail=$(item_detail_keys "$text")
+    [[ -n "$detail" ]] || die "read no keys from what src/jayos-bitwarden's ITEM_VIEW makes of an item"
+    totp=$(totp_keys "$text")
+    [[ -n "$totp" ]] || die "read no keys from the object src/jayos-bitwarden's totp-now prints"
+    sm_status=$(sm_status_keys "$text")
+    [[ -n "$sm_status" ]] || die "read no keys from the object src/jayos-bitwarden's sm_status prints"
+    sm_item=$(sm_item_keys "$text")
+    [[ -n "$sm_item" ]] || die "read no keys from the object src/jayos-bitwarden's sm-list makes of a secret"
     reads=$(runtime "$text") || exit 1
     words=$(lock_on_words "$text")
     [[ -n "$words" ]] || die "read no LOCK_ON_WORDS from src/jayos-bitwarden"
@@ -174,6 +231,18 @@ generate() { # generate <dir>
     { header "The keys of the object \`jayos-bitwarden agent\` prints." \
           "agent's arm in src/jayos-bitwarden"
       printf '%s\n' "$agent"; } > "$dir/agent-keys.txt"
+    { header "The keys of the object \`jayos-bitwarden item <id>\` prints, as paths, in the order it prints them: login, card, identity and sshKey and the keys under each only for an item of that kind, and fields[] each field of the list." \
+          "ITEM_VIEW in src/jayos-bitwarden, run over an item of each kind"
+      printf '%s\n' "$detail"; } > "$dir/item-detail-keys.txt"
+    { header "The keys of the object \`jayos-bitwarden totp-now <id>\` prints, in the order it prints them." \
+          "totp-now's arm in src/jayos-bitwarden"
+      printf '%s\n' "$totp"; } > "$dir/totp-keys.txt"
+    { header "The keys of the object \`jayos-bitwarden sm-status\` prints, which sm-token and sm-forget print too, in the order they print them." \
+          "sm_status in src/jayos-bitwarden"
+      printf '%s\n' "$sm_status"; } > "$dir/sm-status-keys.txt"
+    { header "The keys of each secret in the array \`jayos-bitwarden sm-list\` prints, in the order it prints them: never a value." \
+          "the jq program of sm-list's arm in src/jayos-bitwarden"
+      printf '%s\n' "$sm_item"; } > "$dir/sm-item-keys.txt"
     { header "What jayos-bitwarden reads and writes, one a line as <kind> <what>: env, a variable it reads; writes, a file or directory of its own, which it reads back too; reads, one it only reads." \
           "src/jayos-bitwarden"
       printf '%s\n' "# \$RUN is \$XDG_RUNTIME_DIR/quickshell, the runtime directory found in JayOS's paths.sh's three"
@@ -191,7 +260,13 @@ generate() { # generate <dir>
       printf '%s\n' "# ~/.local/state: the person's state directory, on the disk. Under never the session is kept"
       printf '%s\n' "# there in place of \$RUN, in the same two lines and the same modes, and every run but"
       printf '%s\n' "# version moves a session \$RUN holds into it; under the other words every such run wipes a"
-      printf '%s\n' "# session kept there, and lock and logout wipe both."
+      printf '%s\n' "# session kept there, and lock and logout wipe both. ssh-create and ssh-import make a key's"
+      printf '%s\n' "# files in a directory mktemp makes in \$RUN/bitwarden, shredded and removed before they"
+      printf '%s\n' "# answer, and refuse where \$RUN is the on-disk stand-in. BW_SM_SERVER is the server bws is"
+      printf '%s\n' "# handed, where it is an http or https address. The Secrets Manager's access token is kept"
+      printf '%s\n' "# by the Secret Service through secret-tool, under the attributes service jayos-bitwarden"
+      printf '%s\n' "# and kind bws-token, never in a file of this command's; bws keeps files of its own in"
+      printf '%s\n' "# ~/.config/bws."
       printf '%s\n' "$reads"; } > "$dir/runtime.txt"
     { header "The words jayos-bitwarden takes for BW_LOCK_ON, when the vault locks by itself, the first the default, which any other word is read as." \
           "LOCK_ON_WORDS in src/jayos-bitwarden"
@@ -209,7 +284,7 @@ generate "$WORK/new"
 
 if [[ "${1:-}" == --write ]]; then
     cp "$WORK/new"/*.txt "$OUT/" || die "could not write contract/"
-    echo "  contract/: verbs.txt, status-keys.txt, item-keys.txt, agent-keys.txt, runtime.txt, lock-on.txt and steps.txt rewritten"
+    echo "  contract/: verbs.txt, status-keys.txt, item-keys.txt, agent-keys.txt, item-detail-keys.txt, totp-keys.txt, sm-status-keys.txt, sm-item-keys.txt, runtime.txt, lock-on.txt and steps.txt rewritten"
     exit 0
 fi
 [[ -z "${1:-}" ]] || { echo "usage: tools/contract.sh [--write]" >&2; exit 2; }

@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 #
-# jayos-bitwarden, the command: every verb run against stand-ins for bw, the
-# clipboard and its history, in a home and a runtime directory of the suite's
-# own, and the SSH verbs against a real ssh-agent the suite starts.
+# jayos-bitwarden, the command: every verb run against stand-ins for bw, bws,
+# secret-tool, the clipboard and its history, in a home and a runtime
+# directory of the suite's own, the SSH verbs against a real ssh-agent the
+# suite starts, and ssh-create and ssh-import against the real ssh-keygen.
 #
 #   tests/shell/test-cli.sh
 #
@@ -24,17 +25,24 @@
 # them, since a function run in this shell can be waited for where the
 # background work of a command that has exited cannot.
 #
-# NO CASE REACHES A REAL VAULT, CLIPBOARD OR AGENT. The command runs under a
-# PATH made of the machine's own, directory by directory in PATH's order, with
-# bw, wl-copy, wl-paste, cliphist, ssh-add, ssh-agent and systemctl left out,
+# NO CASE REACHES A REAL VAULT, CLIPBOARD, AGENT, SECRETS MANAGER OR
+# KEYRING. The command runs under a PATH made of the machine's own, directory
+# by directory in PATH's order, with bw, wl-copy, wl-paste, cliphist,
+# ssh-add, ssh-agent, systemctl, ssh-keygen, bws and secret-tool left out,
 # and the stand-ins in a directory of the suite's own ahead of it. systemctl
 # is left out with the rest because the command asks systemd's user manager
-# for SSH_AUTH_SOCK, which on a desktop names the person's own agent. Every run
+# for SSH_AUTH_SOCK, which on a desktop names the person's own agent, and
+# secret-tool because it would reach the person's own keyring. Every run
 # names a runtime directory, and a logind directory, of the suite's own, so
-# that no case reaches /run/user/$EUID either. The one real program the SSH
-# cases run is an ssh-agent started here on a socket in this suite's
-# directory, through a stand-in ssh-add that writes down its argv and runs the
-# real one.
+# that no case reaches /run/user/$EUID either. The real programs the SSH
+# cases run are an ssh-agent started here on a socket in this suite's
+# directory, through a stand-in ssh-add that writes down its argv and runs
+# the real one, and ssh-keygen, through a stand-in that does the same.
+#
+# NO SECRET IN AN ARGV. Every stand-in writes its argv to one log, and the
+# cases look there for each secret they hand the command -- a password, a
+# hidden field, a private key, a token, a Secrets Manager value -- and find
+# none, where bw encode's, secret-tool's and the item's own stdin carry them.
 #
 # JAYOS_BITWARDEN_CLI names the command to run, src/jayos-bitwarden unless set:
 # packaging/steps.sh's check names the one it is about to package.
@@ -46,7 +54,7 @@ CLI="${JAYOS_BITWARDEN_CLI:-$ROOT/src/jayos-bitwarden}"
 CONTRACT="$ROOT/contract"
 
 [[ -r "$CLI" ]] || { echo "  test-cli not exercised: cannot read $CLI" >&2; exit 2; }
-for f in verbs.txt status-keys.txt item-keys.txt agent-keys.txt; do
+for f in verbs.txt status-keys.txt item-keys.txt agent-keys.txt item-detail-keys.txt totp-keys.txt sm-status-keys.txt sm-item-keys.txt; do
     [[ -r "$CONTRACT/$f" ]] || { echo "  test-cli not exercised: cannot read contract/$f" >&2; exit 2; }
 done
 if ! command -v jq >/dev/null 2>&1; then
@@ -67,7 +75,9 @@ REAL_SSH_KEYGEN=$(command -v ssh-keygen 2>/dev/null || true)
 KNOBS=(BW_STATUS BW_ERR BW_KEY BW_RC BW_ITEM BW_NOTES BW_VALUE BW_LIST BW_LIST_FILE BW_ARCHIVED
        BW_ARCHIVED_REFUSED BW_LOCK_SEES WL_SENSITIVE_SUPPORTED SYSTEMD_SOCK SSH_AUTH_SOCK
        BW_IDLE_LOCK BW_CLIPBOARD_SECONDS BW_LOCK_ON BW_MANAGED_STORAGE SSHD_AUTHORIZED_KEYS QS_RUNTIME
-       XDG_STATE_HOME BW_LIST_MEET)
+       XDG_STATE_HOME BW_LIST_MEET BW_SERVER BW_GENERATED BW_NO_TEMPLATES BW_SM_SERVER
+       BWS_PROJECTS BWS_SECRETS BWS_ERR BWS_RC BWS_GOOD_TOKEN BWS_ORGLESS BWS_SERVER_URL BWS_ACCESS_TOKEN
+       SM_TOKEN_GIVEN SM_SERVER KEY_DIR SECRET_DENY SMH_ERR SMH_OUT SM_HELPER)
 unset "${KNOBS[@]}" SSH_AGENT_PID
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/jayos-bitwarden-cli.XXXXXX")" || exit 2
@@ -134,7 +144,7 @@ machine_path() {
     printf '%s' "$out"
 }
 
-LEFT_OUT=(bw wl-copy wl-paste cliphist ssh-add ssh-agent systemctl)
+LEFT_OUT=(bw wl-copy wl-paste cliphist ssh-add ssh-agent systemctl ssh-keygen bws secret-tool)
 SYS=$(machine_path "$WORK/sys" "${LEFT_OUT[@]}")
 SYS_NOJQ=$(machine_path "$WORK/sys-nojq" "${LEFT_OUT[@]}" jq)
 
@@ -143,18 +153,29 @@ FAKE="$WORK/fake"
 mkdir -p "$FAKE"
 export BW_LOG="$WORK/bw.log" ARGV_LOG="$WORK/argv.log" SSHADD_LOG="$WORK/ssh-add.log" SLEEP_LOG="$WORK/sleep.log"
 export CLIP="$WORK/clip" HIST="$WORK/hist"
+# What bw encode, bw create item and bw edit item were handed on stdin, and
+# what bws and secret-tool were run with; the keyring, a file holding the one
+# secret secret-tool keeps.
+export STDIN_LOG="$WORK/stdin.log" MADE="$WORK/made.json" EDITED="$WORK/edited.json"
+export BWS_LOG="$WORK/bws.log" KEYRING="$WORK/keyring" KEYGEN_LOG="$WORK/ssh-keygen.log" SMH_LOG="$WORK/sm-helper.log"
 : > "$ARGV_LOG"
+: > "$STDIN_LOG"
 
 # bw: writes down its argv, and whether its environment held BW_NOINTERACTION,
 # the master password, the API key and a session, then answers what the case
 # says, as bw answers under BW_NOINTERACTION (login.command.ts and
 # unlock.command.ts in bitwarden/clients, read).
+#
+# The entry is written in one write: list and totp-now run two bw at once,
+# and an entry written a piece at a time was interleaved with the other's,
+# so that neither line read as an argv.
 cat > "$FAKE/bw" <<'STUB'
 #!/usr/bin/env bash
-{ printf 'argv:'; printf ' %s' "$@"; printf '\n'
-  printf 'env: nointeraction=%s master=%s id=%s secret=%s\n' \
-      "${BW_NOINTERACTION:-}" "${BW_MASTER:-}" "${BW_CLIENTID:-}" "${BW_CLIENTSECRET:-}"
-  printf 'session: %s\n' "${BW_SESSION:-}"; } >> "$BW_LOG"
+entry=$(printf 'argv:'; printf ' %s' "$@"; printf '\n'
+        printf 'env: nointeraction=%s master=%s id=%s secret=%s\n' \
+            "${BW_NOINTERACTION:-}" "${BW_MASTER:-}" "${BW_CLIENTID:-}" "${BW_CLIENTSECRET:-}"
+        printf 'session: %s' "${BW_SESSION:-}")
+printf '%s\n' "$entry" >> "$BW_LOG"
 printf 'bw %s\n' "$*" >> "$ARGV_LOG"
 case "$1 ${2:-}" in
     "status "*)       printf '%s' "${BW_STATUS:-}"; exit 0 ;;
@@ -168,9 +189,48 @@ case "$1 ${2:-}" in
                       exit 0 ;;
     "logout "*)       exit 0 ;;
     "sync "*)         [[ -n "${BW_ERR:-}" ]] && printf '%s\n' "$BW_ERR" >&2; exit "${BW_RC:-0}" ;;
-    "config server")  [[ -n "${BW_ERR:-}" ]] && { printf '%s\n' "$BW_ERR"; exit 1; }
+    "config server")  # With no address, the server bw is set to, as getOrSetServer
+                      # says it: bitwarden.com where none is set.
+                      [[ -z "${3:-}" ]] && { printf '%s\n' "${BW_SERVER:-https://bitwarden.com}"; exit 0; }
+                      [[ -n "${BW_ERR:-}" ]] && { printf '%s\n' "$BW_ERR"; exit 1; }
                       printf 'Saved setting `config`.\n'; exit 0 ;;
-    "get item")       printf '%s' "${BW_ITEM:-}"; exit 0 ;;
+    "get template")   # bw's own templates, example values and all, as
+                      # CipherExport.template() and its kinds' make them.
+                      [[ -n "${BW_NO_TEMPLATES:-}" ]] && { echo "Not found." >&2; exit 1; }
+                      case "${3:-}" in
+                          item) printf '%s\n' '{"passwordHistory":[],"revisionDate":null,"creationDate":null,"deletedDate":null,"archivedDate":null,"organizationId":null,"collectionIds":null,"folderId":null,"type":1,"name":"Item name","notes":"Some notes about this item.","favorite":false,"fields":[],"login":null,"secureNote":null,"card":null,"identity":null,"sshKey":null,"reprompt":0}' ;;
+                          item.login) printf '%s\n' '{"uris":[],"username":"jdoe","password":"myp@ssword123","totp":"JBSWY3DPEHPK3PXP","fido2Credentials":[]}' ;;
+                          item.securenote) printf '%s\n' '{"type":0}' ;;
+                          item.card) printf '%s\n' '{"cardholderName":"John Doe","brand":"visa","number":"4242424242424242","expMonth":"04","expYear":"2023","code":"123"}' ;;
+                          item.identity) printf '%s\n' '{"title":"Mr","firstName":"John","middleName":"William","lastName":"Doe","address1":"123 Any St","address2":"Apt #123","address3":null,"city":"New York","state":"NY","postalCode":"10001","country":"US","company":"Acme Inc.","email":"john@company.com","phone":"5555551234","ssn":"000-123-4567","username":"jdoe","passportNumber":"US-123456789","licenseNumber":"D123-12-123-12333"}' ;;
+                          *) echo "Unknown template object." >&2; exit 1 ;;
+                      esac
+                      exit 0 ;;
+    "encode "*)       # Base 64 of stdin, as EncodeCommand writes it, with the
+                      # line processResponse puts after it.
+                      in=$(cat; printf .); in=${in%.}
+                      printf 'encode: %s\n' "$in" >> "$STDIN_LOG"
+                      printf '%s' "$in" | base64 -w0; printf '\n'; exit 0 ;;
+    "create item"|"edit item")
+                      # The encoded JSON on stdin, decoded and kept; the answer
+                      # is the whole item, secrets and all, as bw's is.
+                      in=$(cat)
+                      printf '%s: %s\n' "$1" "$in" >> "$STDIN_LOG"
+                      [[ -n "${BW_ERR:-}" ]] && { printf '%s\n' "$BW_ERR" >&2; exit "${BW_RC:-1}"; }
+                      json=$(printf '%s' "$in" | base64 -d 2>/dev/null) || { echo "Error parsing the encoded request data." >&2; exit 1; }
+                      if [[ "$1" == create ]]; then
+                          printf '%s\n' "$json" > "$MADE"
+                          printf '%s' "$json" | jq -c '. + {id: "new-1", object: "item"}'
+                      else
+                          printf '%s\n' "$json" > "$EDITED"
+                          printf '%s' "$json" | jq -c '. + {object: "item"}'
+                      fi
+                      exit 0 ;;
+    "generate"*)      [[ -n "${BW_ERR:-}" ]] && printf '%s\n' "$BW_ERR" >&2
+                      printf '%s\n' "${BW_GENERATED-Gen3rated-Pa55word}"; exit "${BW_RC:-0}" ;;
+    "get item")       # No item and a reason: bw's "Not found.", as bw says it.
+                      [[ -z "${BW_ITEM:-}" && -n "${BW_ERR:-}" ]] && { printf '%s\n' "$BW_ERR" >&2; exit 1; }
+                      printf '%s' "${BW_ITEM:-}"; exit 0 ;;
     "get notes")      printf '%s' "${BW_NOTES:-}"; exit 0 ;;
     "get password"|"get username"|"get totp")
                       [[ -n "${BW_VALUE:-}" ]] || { echo "Not found." >&2; exit 1; }
@@ -288,6 +348,125 @@ echo "Failed to connect to bus: No medium found" >&2
 exit 1
 STUB
 
+# bws, as crates/bws at bws-v2.1.0 answers (read): its global options first,
+# then project list, secret list -- every secret with its value -- secret get,
+# edit and delete; a token it does not know refused as color-eyre lays a
+# failure out, and one that names no organisation logged, with nothing
+# printed and status 0. It writes down its argv and the token and server its
+# environment held.
+cat > "$FAKE/bws" <<'STUB'
+#!/usr/bin/env bash
+entry=$(printf 'argv:'; printf ' %s' "$@"; printf '\n'
+        printf 'env: token=%s server=%s' "${BWS_ACCESS_TOKEN:-}" "${BWS_SERVER_URL:-}")
+printf '%s\n' "$entry" >> "$BWS_LOG"
+printf 'bws %s\n' "$*" >> "$ARGV_LOG"
+while [[ "${1:-}" == --color || "${1:-}" == --output ]]; do shift 2; done
+fail() { printf 'Error: \n   0: %s\n\nLocation:\n   crates/bws/src/main.rs:69\n' "$1" >&2; exit 1; }
+[[ -n "${BWS_ACCESS_TOKEN:-}" ]] || fail "Missing access token"
+[[ "$BWS_ACCESS_TOKEN" == "${BWS_GOOD_TOKEN:-0.good-token}" ]] || fail "Access token is not in a valid format"
+if [[ -n "${BWS_ORGLESS:-}" ]]; then
+    echo "[2026-12-15T00:00:00Z ERROR bws] Access token isn't associated to an organization." >&2
+    exit 0
+fi
+[[ -n "${BWS_ERR:-}" ]] && fail "$BWS_ERR"
+case "${1:-} ${2:-}" in
+    "project list") printf '%s\n' "${BWS_PROJECTS:-[]}" ;;
+    "secret list")  printf '%s\n' "${BWS_SECRETS:-[]}" ;;
+    "secret get")   out=$(printf '%s' "${BWS_SECRETS:-[]}" | jq -c --arg id "${3:-}" '.[] | select(.id == $id)')
+                    [[ -n "$out" ]] || fail "Resource not found."
+                    printf '%s\n' "$out" ;;
+    "secret edit")  out=$(printf '%s' "${BWS_SECRETS:-[]}" | jq -c --arg id "${3:-}" '.[] | select(.id == $id)')
+                    [[ -n "$out" ]] || fail "Resource not found."
+                    printf '%s\n' "$out" ;;
+    "secret delete") printf '1 secret deleted successfully.\n' ;;
+    *) fail "unexpected $*" ;;
+esac
+exit 0
+STUB
+
+# jayos-bitwarden-sm, this package's Secrets Manager helper, as sm/src/main.rs
+# answers: the request on stdin, the token in BWS_ACCESS_TOKEN, and {"id"} on
+# stdout, or one sentence on stderr and 1. It writes down its argv, the token
+# and server it was handed and its stdin, and is found beside the command,
+# never on PATH, so it lives in the command's laid-out tree below.
+SM_STUB=$(cat <<'STUB'
+#!/usr/bin/env bash
+printf 'jayos-bitwarden-sm %s\n' "$*" >> "$ARGV_LOG"
+{
+    printf 'argv:'; printf ' %s' "$@"; printf '\n'
+    printf 'env: token=%s server=%s\n' "${BWS_ACCESS_TOKEN:-}" "${BWS_SERVER_URL:-}"
+    printf 'stdin: %s\n' "$(cat)"
+} >> "$SMH_LOG"
+[[ -n "${SMH_ERR:-}" ]] && { printf '%s\n' "$SMH_ERR" >&2; exit 1; }
+[[ -n "${SMH_OUT+set}" ]] && { printf '%s\n' "$SMH_OUT"; exit 0; }
+case "${1:-}" in
+    create) printf '{"id":"s-new"}\n' ;;
+    edit) printf '{"id":"%s"}\n' "${2:-}" ;;
+    *) echo "usage: jayos-bitwarden-sm create | edit <id>" >&2; exit 1 ;;
+esac
+STUB
+)
+
+# The command as a package lays it out, so that it finds its helper where
+# an installed one does: usr/bin/jayos-bitwarden, and the helper at
+# usr/lib/jayos-bitwarden/. A copy, so the tree's command is never changed,
+# and every case runs it.
+LAID="$WORK/laid/usr"
+install -Dm755 "$CLI" "$LAID/bin/jayos-bitwarden"
+install -d "$LAID/lib/jayos-bitwarden"
+printf '%s\n' "$SM_STUB" > "$LAID/lib/jayos-bitwarden/jayos-bitwarden-sm"
+chmod 755 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-sm"
+CLI="$LAID/bin/jayos-bitwarden"
+
+# secret-tool, as libsecret's tool/secret-tool.c answers (read): store reads
+# the secret from stdin to its end, lookup writes it with no newline and
+# fails where there is none, clear fails where there was nothing to clear.
+# The keyring is one file, for the one item this command keeps.
+cat > "$FAKE/secret-tool" <<'STUB'
+#!/usr/bin/env bash
+printf 'secret-tool %s\n' "$*" >> "$ARGV_LOG"
+verb=$1; shift
+label=""
+[[ "${1:-}" == --label=* ]] && { label=${1#--label=}; shift; }
+[[ "$*" == "service jayos-bitwarden kind bws-token" ]] || { echo "secret-tool: no such attributes: $*" >&2; exit 1; }
+case "$verb" in
+    store)  [[ -n "$label" ]] || { echo "secret-tool: must specify a label for the new item" >&2; exit 2; }
+            in=$(cat; printf .); in=${in%.}
+            printf 'store: %s\n' "$in" >> "$STDIN_LOG"
+            [[ -n "${SECRET_DENY:-}" ]] && { echo "secret-tool: Cannot create an item in a locked collection" >&2; exit 1; }
+            printf '%s' "$in" > "$KEYRING" ;;
+    lookup) [[ -f "$KEYRING" ]] || exit 1
+            cat "$KEYRING" ;;
+    clear)  [[ -f "$KEYRING" ]] || exit 1
+            rm -f "$KEYRING" ;;
+    *)      exit 2 ;;
+esac
+exit 0
+STUB
+
+# ssh-keygen, writing down its argv and handing the call to the real one, so
+# a key's private half can be shown to reach no argv; only where there is a
+# real one.
+if [[ -n "$REAL_SSH_KEYGEN" ]]; then
+    cat > "$FAKE/ssh-keygen" <<STUB
+#!/usr/bin/env bash
+{ printf 'ssh-keygen'; printf ' %s' "\$@"; printf '\n'; } >> "\$KEYGEN_LOG"
+printf 'ssh-keygen %s\n' "\$*" >> "\$ARGV_LOG"
+exec "$REAL_SSH_KEYGEN" "\$@"
+STUB
+fi
+
+# jq and env, writing down their argv and handing the call to the machine's
+# own: the two programs the command hands words to as arguments -- jq's
+# --arg, env's NAME=value -- so that a secret handed either way would be
+# found in the log the cases read, as one handed to a stand-in is. Every
+# other program the command runs reads what it works on from stdin.
+for prog in jq env; do
+    real=$(PATH="$SYS" command -v "$prog") || continue
+    printf '#!/bin/sh\nprintf "%%s %%s\\n" %s "$*" >> "$ARGV_LOG"\nexec %s "$@"\n' "$prog" "$real" > "$FAKE/$prog"
+done
+unset prog real
+
 # ssh-add, writing down its argv and handing the call to the real one, so the
 # private half can be shown to reach no argv; only where there is a real one.
 if [[ -n "$REAL_SSH_ADD" ]]; then
@@ -327,6 +506,8 @@ SESSION="$RT/quickshell/bitwarden/session"
 mkdir -p "$H" "$RT"
 chmod 700 "$RT"
 JSON_VERBS=" status login apikey server logout unlock lock list agent "
+NEW_JSON_VERBS=" item totp-now edit create ssh-create ssh-import sm-status sm-token sm-forget sm-projects sm-list sm-copy sm-create sm-edit sm-delete "
+: > "$WORK/corpus-new"
 
 # run <stdin> <verb> [<arg>...]: the command, in this suite's home and runtime
 # directory, under the suite's PATH or RUN_PATH; its stdout in $OUT, its
@@ -339,7 +520,9 @@ run() {
     shift
     local -a envs=(HOME="${HOME_DIR:-$H}" PATH="${RUN_PATH:-$FAKE:$SYS}"
                    QS_LOGIND_RUNTIME="${LOGIND:-$WORK/no-logind}" BW_LOG="$BW_LOG" ARGV_LOG="$ARGV_LOG"
-                   SSHADD_LOG="$SSHADD_LOG" SLEEP_LOG="$SLEEP_LOG" CLIP="$CLIP" HIST="$HIST")
+                   SSHADD_LOG="$SSHADD_LOG" SLEEP_LOG="$SLEEP_LOG" CLIP="$CLIP" HIST="$HIST"
+                   STDIN_LOG="$STDIN_LOG" MADE="$MADE" EDITED="$EDITED" BWS_LOG="$BWS_LOG" KEYRING="$KEYRING"
+                   KEYGEN_LOG="$KEYGEN_LOG" SMH_LOG="$SMH_LOG")
     [[ -n "${NO_RUNTIME:-}" ]] || envs+=(XDG_RUNTIME_DIR="${RUNTIME_DIR:-$RT}")
     for k in "${KNOBS[@]}"; do
         [[ -n "${!k+set}" ]] && envs+=("$k=${!k}")
@@ -352,6 +535,12 @@ run() {
     if [[ "$JSON_VERBS" == *" ${1:-status} "* ]]; then
         while IFS= read -r k; do printf '%s\t%s\n' "${1:-status}" "$k"; done < "$WORK/out" >> "$WORK/corpus"
     fi
+    # The new verbs' answers apart from the first ones', whose cases read the
+    # corpus above as the first verbs' alone. generate answers JSON only with
+    # --copy, and its password is no JSON.
+    if [[ "$NEW_JSON_VERBS" == *" ${1:-status} "* || ( "${1:-}" == generate && " $* " == *" --copy "* ) ]]; then
+        while IFS= read -r k; do printf '%s\t%s\n' "$1" "$k"; done < "$WORK/out" >> "$WORK/corpus-new"
+    fi
 }
 argv_of() { sed -n 's/^argv: //p' "$BW_LOG" | paste -sd '|' -; }
 env_of()  { sed -n 's/^env: //p' "$BW_LOG" | head -n1; }
@@ -362,7 +551,7 @@ mode_of() { stat -c %a "$1" 2>/dev/null || echo none; }
 
 # ── the PATH, before anything runs under it ──────────────────────────────────
 step "the PATH every case runs under"
-check "reaches none of the machine's bw, wl-copy, wl-paste, cliphist, ssh-add, ssh-agent or systemctl" "" \
+check "reaches none of the machine's bw, wl-copy, wl-paste, cliphist, ssh-add, ssh-agent, systemctl, ssh-keygen, bws or secret-tool" "" \
     "$(for c in "${LEFT_OUT[@]}"; do PATH="$SYS" command -v "$c"; done)"
 check "and the stand-ins are what it finds in front of it" "$FAKE/bw $FAKE/wl-copy $FAKE/cliphist $FAKE/systemctl" \
     "$(PATH="$FAKE:$SYS" command -v bw wl-copy cliphist systemctl | paste -sd' ' -)"
@@ -809,7 +998,7 @@ check "with the master password in bw's environment and in no argv" "unlock --pa
 step "what status says when bw says nothing it can read"
 unknown() { printf '{"installed":true,"state":"unknown","message":"Could not read the vault state: %s."}' "$1"; }
 rm -f "$SESSION"
-RUN_PATH="$FAKE:$SYS_NOJQ" BW_STATUS='{"status":"locked"}' run "" status
+RUN_PATH="$(fake_without jq):$SYS_NOJQ" BW_STATUS='{"status":"locked"}' run "" status
 check "with no jq: unknown, saying so, not unauthenticated" "$(unknown "jq is not installed")" "$OUT"
 BW_STATUS='' run "" status
 check "bw status printing nothing: unknown, with why -- not \"\", which read as not signed in" \
@@ -1275,7 +1464,7 @@ check "an identity's email is found" "$NOCLIP" \
 RUN_PATH="$NOWL" BW_NOTES="the router's password is on the fridge" run "" copy id-4 notes
 check "a note's text through bw get notes" "get notes id-4" "$(argv_of)"
 check "and a field it does not know is refused" \
-    "The field must be password, username, totp, notes, number, code, email, publickey or fingerprint." \
+    "The field must be password, username, totp, notes, number, code, email, publickey, fingerprint or field:<name>." \
     "$(copy_says '{}' id-5 cvv)"
 BW_VALUE=jay run "" copy id-6 username
 check "a username through bw get username, copied and said" "username copied|get username id-6|jay" \
@@ -1352,6 +1541,9 @@ BW_ERR="You do not have permission to delete this item." BW_RC=1 run "" delete a
 check "  a refusal is bw's own reason, and a failure" "You do not have permission to delete this item.|1" "$ERRS|$ST"
 run "" delete '../a-1'
 check "  an id that is not one is refused, and bw is not run" "usage: $(basename "$CLI") delete <id>|" "$ERRS|$(argv_of)"
+run "" archive '--help'
+check "  and one that starts with a dash, which bw would read as an option" "usage: $(basename "$CLI") archive <id>|" \
+    "$ERRS|$(argv_of)"
 rm -f "$SESSION"
 run "" archive a-1
 check "a locked vault archives nothing" "1|" "$ST|$(argv_of)"
@@ -1570,6 +1762,633 @@ else
     unset BW_ITEM BW_LIST SSH_AUTH_SOCK
 fi
 
+# ── one item, its secrets and its edits ──────────────────────────────────────
+#
+# item, reveal, copy's custom field, totp-now, edit and create, over the
+# recording bw: what each asks bw, what it prints, and that no secret reaches
+# an argv -- the item's, the new password, a hidden field's value -- while
+# stdin carries what bw needs. bw encode's, create's and edit's stdin is
+# written down, and what create and edit were handed is decoded and kept.
+LOCKED_SAYS="The vault has locked, so unlock it to go on."
+step "item: one item for the edit form, without its secrets"
+session_for 3600
+LOGIN='{"id":"i-1","type":1,"name":"Mail","notes":"the notes","favorite":true,"folderId":"fold-1","login":{"username":"me@example.org","password":"Old-pa55word","totp":"otpauth://totp/Mail?secret=JBSWY3DPEHPK3PXP&period=60&digits=8","uris":[{"match":2,"uri":"https://mail.example.org"},{"match":null,"uri":"https://other.example.org"}]},"fields":[{"name":"PIN","value":"4321","type":1,"linkedId":null},{"name":"PIN","value":"8765","type":1,"linkedId":null},{"name":"Recovery","value":"recovery words","type":0,"linkedId":null},{"name":"Admin","value":"true","type":2,"linkedId":null},{"name":"Who","value":null,"type":3,"linkedId":100}]}'
+: > "$ARGV_LOG"
+BW_ITEM="$LOGIN" run "" item i-1
+check "a login: bw get item, and one line of JSON with every field but its secrets" \
+    '0|get item i-1|{"id":"i-1","type":1,"name":"Mail","notes":"the notes","favorite":true,"folderId":"fold-1","archived":false,"login":{"username":"me@example.org","uris":["https://mail.example.org","https://other.example.org"],"hasPassword":true,"hasTotp":true},"fields":[{"name":"PIN","type":1,"value":null},{"name":"PIN","type":1,"value":null},{"name":"Recovery","type":0,"value":"recovery words"},{"name":"Admin","type":2,"value":"true"},{"name":"Who","type":3,"value":null}]}' \
+    "$ST|$(argv_of)|$OUT"
+check "  no password, no TOTP key and no hidden field's value in it" "0|0|0|0" \
+    "$(grep -c 'Old-pa55word' <<< "$OUT")|$(grep -c JBSWY3DPEHPK3PXP <<< "$OUT")|$(grep -c 4321 <<< "$OUT")|$(grep -c 8765 <<< "$OUT")"
+BW_ITEM='{"id":"c-1","type":3,"name":"Visa","card":{"cardholderName":"J Doe","brand":"Visa","number":"4111111111111111","expMonth":"04","expYear":"2030","code":"987"}}' run "" item c-1
+check "a card: its holder, brand and expiry, and whether a number and a code are saved, but neither" \
+    '{"cardholderName":"J Doe","brand":"Visa","expMonth":"04","expYear":"2030","hasNumber":true,"hasCode":true}|0|false' \
+    "$(jq -c .card <<< "$OUT")|$(grep -cE '4111111111111111|987' <<< "$OUT")|$(jq -c 'has("login")' <<< "$OUT")"
+BW_ITEM='{"id":"d-1","type":4,"name":"Me","identity":{"title":"Dr","firstName":"Jay","lastName":"Doe","email":"jay@example.org","ssn":"000-11-2222","passportNumber":"P123","licenseNumber":"L456"}}' run "" item d-1
+check "an identity: its fourteen fields, and no ssn, passport or licence number" \
+    'title firstName middleName lastName username company email phone address1 address2 city state postalCode country|0' \
+    "$(jq -r '.identity | keys_unsorted | join(" ")' <<< "$OUT")|$(grep -cE '000-11-2222|P123|L456' <<< "$OUT")"
+BW_ITEM='{"id":"k-1","type":5,"name":"Deploy","sshKey":{"privateKey":"-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n","publicKey":"ssh-ed25519 AAAAKEY","keyFingerprint":"SHA256:abc"}}' run "" item k-1
+check "an SSH key: its public half and fingerprint, and not its private one" \
+    '{"publicKey":"ssh-ed25519 AAAAKEY","fingerprint":"SHA256:abc"}|0' \
+    "$(jq -c .sshKey <<< "$OUT")|$(grep -c 'PRIVATE KEY' <<< "$OUT")"
+BW_ITEM='{"id":"n-1","type":2,"name":"Router","notes":"on the fridge","secureNote":{"type":0},"archivedDate":"2026-11-01T00:00:00.000Z"}' run "" item n-1
+check "a note: its text, archived, and no kind's keys at all, with fields an empty list" \
+    'on the fridge|true|id type name notes favorite folderId archived fields|[]' \
+    "$(jq -r .notes <<< "$OUT")|$(jq -r .archived <<< "$OUT")|$(jq -r 'keys_unsorted | join(" ")' <<< "$OUT")|$(jq -c .fields <<< "$OUT")"
+BW_ITEM="" BW_ERR="Not found." run "" item i-9
+check "an item bw does not have: bw's reason, and exit 1" "1|Not found.|" "$ST|$ERRS|$OUT"
+run "" item '../i-1'
+check "an id that is not one: the usage, and bw not run" "1|usage: $(basename "$CLI") item <id>|" "$ST|$ERRS|$(argv_of)"
+rm -f "$SESSION"
+BW_ITEM="$LOGIN" run "" item i-1
+check "a locked vault shows nothing, and says to unlock it" "1|$LOCKED_SAYS||" "$ST|$ERRS|$OUT|$(argv_of)"
+
+step "reveal: the one secret a person asked to see"
+session_for 3600
+# out_chars: what the last run printed, a character apiece as od -c shows
+# them, so that its newlines are counted rather than taken off by a command
+# substitution.
+out_chars() { od -An -c "$WORK/out" | tr -s ' \n' ' ' | sed 's/^ //; s/ $//'; }
+BW_ITEM="$LOGIN" run "" reveal i-1 password
+check "the password, with one newline after it, and exit 0" "O l d - p a 5 5 w o r d \\n|0" \
+    "$(out_chars)|$ST"
+check "  from bw get item, with nothing of the item in an argv" "get item i-1|0" \
+    "$(argv_of)|$(grep -c 'Old-pa55word' "$ARGV_LOG")"
+BW_ITEM="$LOGIN" run "" reveal i-1 totp
+check "the TOTP key, not a code" "otpauth://totp/Mail?secret=JBSWY3DPEHPK3PXP&period=60&digits=8" "$OUT"
+BW_ITEM="$LOGIN" run "" reveal i-1 field:PIN
+check "a hidden field by its name, the first of that name" "4321|0" "$OUT|$ST"
+BW_ITEM="$LOGIN" run "" reveal i-1 field:Admin
+check "  and a boolean field's value too" "true" "$OUT"
+BW_ITEM="$LOGIN" run "" reveal i-1 field:Nope
+check "a field the item does not have: said, and exit 1" "1|That item has no field named Nope.|" "$ST|$ERRS|$OUT"
+BW_ITEM='{"id":"c-1","type":3,"card":{"number":"4111111111111111","code":"987"}}' run "" reveal c-1 number
+check "a card's number" "4111111111111111" "$OUT"
+BW_ITEM='{"id":"c-1","type":3,"card":{"number":"4111111111111111","code":"987"}}' run "" reveal c-1 code
+check "  and its code" "987" "$OUT"
+KEYTEXT=$'-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjE=\n-----END OPENSSH PRIVATE KEY-----\n'
+BW_ITEM=$(jq -nc --arg k "$KEYTEXT" '{id: "k-1", type: 5, sshKey: {privateKey: $k}}') run "" reveal k-1 privatekey
+check "an SSH key's private half whole, its own last newline and one more" "same" \
+    "$(cmp -s "$WORK/out" <(printf '%s\n' "$KEYTEXT") && echo same || echo changed)"
+BW_ITEM='{"id":"n-1","type":2}' run "" reveal n-1 password
+check "a secret the item does not have: said, and exit 1" "1|That item has no password saved." "$ST|$ERRS"
+BW_ITEM="$LOGIN" run "" reveal i-1 notes
+check "a field reveal does not show: refused" \
+    "1|The field must be password, totp, number, code, privatekey or field:<name>.|" "$ST|$ERRS|$OUT"
+run "" reveal i-1
+check "no field: the usage" "1|usage: $(basename "$CLI") reveal <id> <field>" "$ST|$ERRS"
+run "" reveal '-x' password
+check "  and an id that is not one, bw not run" "1|usage: $(basename "$CLI") reveal <id> <field>|" "$ST|$ERRS|$(argv_of)"
+rm -f "$SESSION"
+BW_ITEM="$LOGIN" run "" reveal i-1 password
+check "a locked vault reveals nothing, and bw is not run" "1|$LOCKED_SAYS||" "$ST|$ERRS|$OUT|$(argv_of)"
+
+# cleared_soon: yes once the clipboard is empty, as the copied secret's timed
+# clear leaves it, within fifteen seconds.
+cleared_soon() {
+    local _
+    for _ in $(seq 150); do
+        [[ -f "$CLIP/text__plain" ]] || { echo yes; return; }
+        sleep 0.1
+    done
+    echo no
+}
+step "copy: a custom field by its name"
+session_for 3600
+fresh_history
+reset_clip
+BW_ITEM="$LOGIN" BW_CLIPBOARD_SECONDS=1 run "" copy i-1 field:PIN
+check "a hidden field: copied and marked" "field:PIN copied|0|4321|present" \
+    "$OUT|$ST|$(cat "$CLIP/text__plain" 2>/dev/null)|$(is_there "$CLIP/.sensitive")"
+check "  and cleared by the clipboard's timer" "yes" "$(cleared_soon)"
+check "  from bw get item, and the value in no argv" "get item i-1|0" "$(argv_of)|$(grep -c 4321 "$ARGV_LOG")"
+RUN_PATH="$NOWL" BW_ITEM="$LOGIN" run "" copy i-1 field:Recovery
+check "a text field is found" "1|$NOCLIP" "$ST|$ERRS"
+BW_ITEM="$LOGIN" run "" copy i-1 field:Admin
+check "  but a boolean one is no field to copy" "1|That item has no field named Admin." "$ST|$ERRS"
+BW_ITEM="$LOGIN" run "" copy i-1 field:Nope
+check "  nor one the item does not have" "1|That item has no field named Nope." "$ST|$ERRS"
+BW_ITEM="$LOGIN" run "" copy i-1 field:
+check "and field: with no name is no field" \
+    "1|The field must be password, username, totp, notes, number, code, email, publickey, fingerprint or field:<name>." "$ST|$ERRS"
+
+step "totp-now: the code, with what a countdown needs"
+session_for 3600
+BEFORE=$(date +%s)
+BW_ITEM="$LOGIN" BW_VALUE=12345678 run "" totp-now i-1
+AFTER=$(date +%s)
+REM=$(jq -r .remaining <<< "$OUT" 2>/dev/null)
+check "the period and digits from the key's otpauth URI, and the code from bw get totp" \
+    '0|{"code":"12345678","period":60,"digits":8}|get item i-1|get totp i-1' \
+    "$ST|$(jq -c 'del(.remaining)' <<< "$OUT")|$(argv_of | tr '|' '\n' | LC_ALL=C sort | paste -sd'|' -)"
+check "  the seconds left in this period, counted from the epoch" "yes" \
+    "$( [[ "$REM" =~ ^[0-9]+$ ]] && (( REM == 60 - AFTER % 60 || REM == 60 - BEFORE % 60 )) && echo yes || echo "$REM")"
+check "  in the key order contract/totp-keys.txt lists" "code period remaining digits" \
+    "$(jq -r 'keys_unsorted | join(" ")' <<< "$OUT")"
+check "  and the TOTP key in no argv and not in the answer, nor the code in an argv" "0|0|0" \
+    "$(grep -c JBSWY3DPEHPK3PXP "$ARGV_LOG")|$(grep -c JBSWY3DPEHPK3PXP <<< "$OUT")|$(grep -c 12345678 "$ARGV_LOG")"
+BW_ITEM='{"id":"t-1","type":1,"login":{"totp":"JBSWY3DPEHPK3PXP"}}' BW_VALUE=123456 run "" totp-now t-1
+check "a key with no URI: 30 seconds and 6 digits" "30|6" "$(jq -r '"\(.period)|\(.digits)"' <<< "$OUT")"
+BW_ITEM='{"id":"t-2","type":1,"login":{"totp":"steam://JBSWY3DPEHPK3PXP"}}' BW_VALUE=7W6CJ run "" totp-now t-2
+check "a Steam key: 30 seconds, 5 of Steam's letters" "7W6CJ|30|5" "$(jq -r '"\(.code)|\(.period)|\(.digits)"' <<< "$OUT")"
+BW_ITEM='{"id":"t-3","type":1,"login":{"totp":"otpauth://totp/x?secret=A&period=0&digits=12"}}' BW_VALUE=1234567890 run "" totp-now t-3
+check "a URI's period of 0 is 1, and its 12 digits 10, as bw's SDK reads them" "1|10" \
+    "$(jq -r '"\(.period)|\(.digits)"' <<< "$OUT")"
+BW_ITEM='{"id":"t-4","type":1,"login":{"username":"me"}}' BW_VALUE="" run "" totp-now t-4
+check "an item with no TOTP: said, and exit 1" "1|That item has no TOTP saved.|" "$ST|$ERRS|$OUT"
+run "" totp-now 'i 1'
+check "an id that is not one: the usage, and bw not run" "1|usage: $(basename "$CLI") totp-now <id>|" "$ST|$ERRS|$(argv_of)"
+rm -f "$SESSION"
+BW_ITEM="$LOGIN" BW_VALUE=12345678 run "" totp-now i-1
+check "a locked vault gives no code, and bw is not run" "1|$LOCKED_SAYS||" "$ST|$ERRS|$OUT|$(argv_of)"
+
+step "edit: a patch merged with the item bw has"
+session_for 3600
+# edited <jq>: what bw edit item was handed, decoded, through the filter.
+edited() { jq -c "$1" "$EDITED" 2>/dev/null; }
+: > "$ARGV_LOG"; : > "$STDIN_LOG"; rm -f "$EDITED"
+PATCH='{"name":"Mail, new","login":{"password":"N3w-pa55word","uris":["https://mail.example.org","https://new.example.org"]},"fields":[{"name":"PIN","type":1,"value":"1111"},{"name":"PIN","type":1,"value":null},{"name":"Who","type":3,"value":null},{"name":"Note","type":0,"value":"plain"}]}'
+BW_ITEM="$LOGIN" run "$PATCH" edit i-1
+check "bw get item, bw encode and bw edit item, and the id said" '0|get item i-1|encode|edit item i-1|{"id":"i-1"}' \
+    "$ST|$(argv_of)|$OUT"
+check "a key given is set, and one not given kept" \
+    '"Mail, new"|"the notes"|true|"fold-1"|"me@example.org"|"N3w-pa55word"|"otpauth://totp/Mail?secret=JBSWY3DPEHPK3PXP&period=60&digits=8"' \
+    "$(edited '.name')|$(edited '.notes')|$(edited '.favorite')|$(edited '.folderId')|$(edited '.login.username')|$(edited '.login.password')|$(edited '.login.totp')"
+check "  the addresses replaced, one already there keeping its match rule" \
+    '[{"match":2,"uri":"https://mail.example.org"},{"match":null,"uri":"https://new.example.org"}]' "$(edited '.login.uris')"
+check "  the fields replaced whole, in the order given" "PIN:1 PIN:1 Who:3 Note:0" \
+    "$(jq -r '[.fields[] | "\(.name):\(.type)"] | join(" ")' "$EDITED" 2>/dev/null)"
+check "  a hidden field given a value takes it, and one sent null keeps its own, the second PIN the second's" \
+    '"1111"|"8765"' "$(edited '.fields[0].value')|$(edited '.fields[1].value')"
+check "  and a linked field kept whole, its link with it" '{"name":"Who","value":null,"type":3,"linkedId":100}' \
+    "$(edited '.fields[2]')"
+check "the new password in no argv, and on bw encode's stdin" "0|1" \
+    "$(grep -c 'N3w-pa55word' "$ARGV_LOG")|$(grep '^encode: ' "$STDIN_LOG" | grep -c 'N3w-pa55word')"
+check "  and none of the item's secrets in any argv" "0" "$(grep -cE 'Old-pa55word|JBSWY3DPEHPK3PXP|4321|8765' "$ARGV_LOG")"
+BW_ITEM="$LOGIN" run '{"notes":""}' edit i-1
+check "\"\" clears a key, and the rest of the item is as it was, the fields among it" \
+    '""|5|"4321"' "$(edited '.notes')|$(edited '.fields | length')|$(edited '.fields[0].value')"
+BW_ITEM="$LOGIN" run '{"fields":[]}' edit i-1
+check "  and fields: [] takes every field away" "[]" "$(edited '.fields')"
+rm -f "$EDITED"
+BW_ITEM="$LOGIN" run '{"card":{"number":"1"}}' edit i-1
+check "a kind's keys on an item of another kind: refused, and nothing handed to bw edit item" \
+    "1|That item is not a card, so it has no card to set.|get item i-1|absent" "$ST|$ERRS|$(argv_of)|$(is_there "$EDITED")"
+BW_ITEM="$LOGIN" run '{"login":{"passwd":"x"}}' edit i-1
+check "  a key no box is for, refused" "1|login has no passwd to set." "$ST|$ERRS"
+BW_ITEM="$LOGIN" run '{"nmae":"x"}' edit i-1
+check "  on the item itself too" "1|An item has no nmae to set." "$ST|$ERRS"
+BW_ITEM="$LOGIN" run '{"fields":[{"name":"Gone","type":3}]}' edit i-1
+check "  a linked field the item does not have, refused" "1|A linked field is only kept, and that item has none named Gone." "$ST|$ERRS"
+BW_ITEM="$LOGIN" run '{"favorite":"yes"}' edit i-1
+check "  favorite that is not true or false, refused" "1|favorite must be true or false." "$ST|$ERRS"
+run 'not json' edit i-1
+check "something that is not one JSON object: refused before bw" \
+    "1|The changes must come on stdin as one JSON object.|" "$ST|$ERRS|$(argv_of)"
+BW_ITEM="" BW_ERR="Not found." run '{"name":"x"}' edit i-9
+check "an item bw does not have: bw's reason, and bw edit item not run" "1|Not found.|get item i-9" "$ST|$ERRS|$(argv_of)"
+BW_ITEM="$LOGIN" BW_ERR="You do not have permission to edit this." run '{"name":"x"}' edit i-1
+check "an edit bw refuses: its reason, and exit 1" "1|You do not have permission to edit this.|" "$ST|$ERRS|$OUT"
+run '{"name":"x"}' edit '$(x)'
+check "an id that is not one: the usage, and bw not run" "1|usage: $(basename "$CLI") edit <id>|" "$ST|$ERRS|$(argv_of)"
+rm -f "$SESSION"
+BW_ITEM="$LOGIN" run '{"name":"x"}' edit i-1
+check "a locked vault edits nothing" "1|$LOCKED_SAYS|" "$ST|$ERRS|$(argv_of)"
+
+step "create: a new item from bw's templates, their examples taken out"
+session_for 3600
+made() { jq -c "$1" "$MADE" 2>/dev/null; }
+: > "$ARGV_LOG"; : > "$STDIN_LOG"; rm -f "$MADE"
+run '{"type":"login","name":"New site","folderId":"fold-2","login":{"username":"me","password":"Fr3sh-pa55word","uris":["https://new.example.org"]},"fields":[{"name":"PIN","type":1,"value":"2468"}]}' create
+check "a login: the two templates, bw encode and bw create item, and only the id said" \
+    '0|create item|encode|get template item|get template item.login|{"id":"new-1"}' \
+    "$ST|$(argv_of | tr '|' '\n' | LC_ALL=C sort | paste -sd'|' -)|$OUT"
+check "  of the kind given, with what was given" \
+    '1|"New site"|"fold-2"|{"uris":[{"match":null,"uri":"https://new.example.org"}],"username":"me","password":"Fr3sh-pa55word","totp":null,"fido2Credentials":[]}|[{"name":"PIN","value":"2468","type":1,"linkedId":null}]' \
+    "$(made .type)|$(made .name)|$(made .folderId)|$(made .login)|$(made .fields)"
+check "  and none of the templates' examples: no password, TOTP key, username, name or notes of theirs" "0|null" \
+    "$(grep -cE 'myp@ssword123|JBSWY3DPEHPK3PXP|jdoe|Item name|Some notes' "$MADE")|$(made .notes)"
+check "  the password in no argv, on bw encode's stdin, and not in the answer bw create gave back" "0|1|0" \
+    "$(grep -c 'Fr3sh-pa55word' "$ARGV_LOG")|$(grep '^encode: ' "$STDIN_LOG" | grep -c 'Fr3sh-pa55word')|$(grep -c 'Fr3sh-pa55word' <<< "$OUT")"
+run '{"type":"note","name":"Router","notes":"on the fridge"}' create
+check "a note: a secure note's own, its text in notes" '2|{"type":0}|"on the fridge"|null' \
+    "$(made .type)|$(made .secureNote)|$(made .notes)|$(made .login)"
+run '{"type":"card","name":"Visa","card":{"number":"4111111111111111","code":"987","expMonth":"04"}}' create
+check "a card, with nothing of the template's John Doe" '3|{"cardholderName":null,"brand":null,"number":"4111111111111111","expMonth":"04","expYear":null,"code":"987"}' \
+    "$(made .type)|$(made .card)"
+run '{"type":"identity","name":"Me","identity":{"firstName":"Jay","email":"jay@example.org"}}' create
+check "an identity, the template's ssn and passport taken out" '4|"Jay"|"jay@example.org"|null|null' \
+    "$(made .type)|$(made .identity.firstName)|$(made .identity.email)|$(made .identity.ssn)|$(made .identity.passportNumber)"
+rm -f "$MADE"
+run '{"type":"login"}' create
+check "no name: refused before bw" "1|A new item needs a name.|" "$ST|$ERRS|$(argv_of)"
+run '{"type":"sshkey","name":"x"}' create
+check "a kind create does not make: refused before bw" "1|The type must be login, note, card or identity.|" "$ST|$ERRS|$(argv_of)"
+run '{"type":"note","name":"x","login":{"password":"p"}}' create
+check "  a kind's keys on another kind, refused before bw" "1|That item is not a login, so it has no login to set.|" \
+    "$ST|$ERRS|$(argv_of)"
+run '{"type":"login","name":"x","folderId":"../f"}' create
+check "  and a folder that is not an id" "1|folderId is not the id of a folder." "$ST|$ERRS"
+run '[]' create
+check "something that is not one JSON object: refused before bw" "1|The item must come on stdin as one JSON object.|" \
+    "$ST|$ERRS|$(argv_of)"
+BW_NO_TEMPLATES=1 run '{"type":"login","name":"x"}' create
+check "no template from bw: said, and nothing made" "1|bw gave no template to make the item from.|absent" \
+    "$ST|$ERRS|$(is_there "$MADE")"
+BW_ERR="Creating this item type is restricted by organizational policy." run '{"type":"login","name":"x"}' create
+check "a create bw refuses: its reason, and exit 1" "1|Creating this item type is restricted by organizational policy.|" \
+    "$ST|$ERRS|$OUT"
+rm -f "$SESSION"
+run '{"type":"login","name":"x"}' create
+check "a locked vault makes nothing" "1|$LOCKED_SAYS|" "$ST|$ERRS|$(argv_of)"
+
+# ── a new SSH key, made here or pasted ───────────────────────────────────────
+#
+# ssh-create and ssh-import, with the real ssh-keygen behind a stand-in that
+# writes down its argv: the key made or read in a directory of the runtime
+# directory's, its three parts handed to bw create item on stdin, and nothing
+# of the key left behind or in any argv.
+step "ssh-create and ssh-import: a key's three parts, made into an item"
+STATE_KEYS="${SESSION%/*}"
+left_behind() { find "$STATE_KEYS" -mindepth 1 -maxdepth 1 ! -name session ! -name ssh 2>/dev/null | paste -sd' ' -; }
+if [[ -z "$REAL_SSH_KEYGEN" ]]; then
+    skip "ssh-create and ssh-import not exercised: no ssh-keygen (openssh)"
+else
+    session_for 3600
+    : > "$ARGV_LOG"; : > "$KEYGEN_LOG"; rm -f "$MADE"
+    run '{"name":"Deploy","comment":"deploy@example.org","notes":"for the server"}' ssh-create
+    MADE_PRIV=$(jq -r .sshKey.privateKey "$MADE" 2>/dev/null)
+    MADE_PUB=$(jq -r .sshKey.publicKey "$MADE" 2>/dev/null)
+    check "ssh-create: an Ed25519 key with its comment and no passphrase, by ssh-keygen" "0|ssh-keygen -q -t ed25519 -N  -C deploy@example.org" \
+        "$ST|$(grep -- '-t ed25519' "$KEYGEN_LOG" | sed 's/ -f .*//')"
+    check "  made into an SSH key item, the three parts from ssh-keygen" \
+        "5|\"Deploy\"|\"for the server\"|-----BEGIN OPENSSH PRIVATE KEY-----|ssh-ed25519|deploy@example.org" \
+        "$(made .type)|$(made .name)|$(made .notes)|$(head -n1 <<< "$MADE_PRIV")|$(cut -d' ' -f1 <<< "$MADE_PUB")|$(cut -d' ' -f3 <<< "$MADE_PUB")"
+    check "  its fingerprint ssh-keygen's of its public half" \
+        "$(printf '%s\n' "$MADE_PUB" | "$REAL_SSH_KEYGEN" -lf - 2>/dev/null | awk '{ print $2 }')" "$(jq -r .sshKey.keyFingerprint "$MADE" 2>/dev/null)"
+    check "  answered with the new id, the public half and the fingerprint, and not the private half" \
+        "new-1|$MADE_PUB|$(jq -r .sshKey.keyFingerprint "$MADE" 2>/dev/null)|0" \
+        "$(jq -r '"\(.id)|\(.publicKey)|\(.fingerprint)"' <<< "$OUT" 2>&1)|$(grep -c 'PRIVATE KEY' <<< "$OUT")"
+    check "  the private half in no argv, on bw encode's stdin" "0|1" \
+        "$(grep -c "$(sed -n 2p <<< "$MADE_PRIV")" "$ARGV_LOG")|$(grep '^encode: ' "$STDIN_LOG" | grep -cF "$(sed -n 2p <<< "$MADE_PRIV")")"
+    check "  and nothing of the key left in the state directory" "" "$(left_behind)"
+    run '{"name":"Deploy"}' ssh-create
+    check "  no comment: none, the public half its type and key alone" "0|2" "$ST|$(made '.sshKey.publicKey | split(" ") | length')"
+
+    : > "$KEYGEN_LOG"
+    run '{"comment":"x"}' ssh-create
+    check "no name: refused, and ssh-keygen not run" "1|A new SSH key needs a name.|" "$ST|$ERRS|$(cat "$KEYGEN_LOG")"
+    run $'{"name":"x","comment":"two\\nlines"}' ssh-create
+    check "  a comment of two lines, refused" "1|The comment must be one line." "$ST|$ERRS"
+    run '{"name":"x","passphrase":"p"}' ssh-create
+    check "  and a key it does not take" "1|A new SSH key has no passphrase to set." "$ST|$ERRS"
+    BW_ERR="The SSH key could not be imported: UnsupportedKeyType" run '{"name":"Deploy"}' ssh-create
+    check "a create bw refuses: its reason, and still nothing of the key left" \
+        "1|The SSH key could not be imported: UnsupportedKeyType|" "$ST|$ERRS|$(left_behind)"
+    RUN_PATH="$(fake_without ssh-keygen):$SYS" run '{"name":"Deploy"}' ssh-create
+    check "with no ssh-keygen: said, with the package that brings it" \
+        "1|ssh-keygen is not installed, and it comes with openssh (pacman -S openssh)." "$ST|$ERRS"
+    # The runtime directory's third step, on the disk: a key made there
+    # would reach the disk, so none is.
+    DISK_RT="$H/.local/state/quickshell-runtime/quickshell/bitwarden"
+    mkdir -p "$DISK_RT"
+    printf '%s\nKEY\n' "$(( $(date +%s) + 3600 ))" > "$DISK_RT/session"
+    : > "$KEYGEN_LOG"
+    NO_RUNTIME=1 run '{"name":"Deploy"}' ssh-create
+    check "with the runtime directory on the disk: refused, and ssh-keygen not run" \
+        "1|There is no session runtime directory to make the key in.|" "$ST|$ERRS|$(cat "$KEYGEN_LOG")"
+    rm -rf "$H/.local/state/quickshell-runtime"
+
+    mkdir -p "$WORK/import"
+    "$REAL_SSH_KEYGEN" -q -t ed25519 -N '' -C 'pasted@example.org' -f "$WORK/import/plain"
+    "$REAL_SSH_KEYGEN" -q -t ed25519 -N 'a passphrase' -C 'locked@example.org' -f "$WORK/import/locked"
+    PASTED=$(sed 's/$/\r/' "$WORK/import/plain")
+    PASTED=${PASTED%$'\r'}
+    : > "$ARGV_LOG"; : > "$STDIN_LOG"; rm -f "$MADE"
+    run "$(jq -nc --arg k "  $PASTED" '{name: "Pasted", privateKey: $k}')" ssh-import
+    check "ssh-import: a key pasted with carriage returns, indented and with no last newline, laid out and read" \
+        "0|same|$(cut -d' ' -f1,2 "$WORK/import/plain.pub")" \
+        "$ST|$(cmp -s <(jq -j .sshKey.privateKey "$MADE" 2>/dev/null) "$WORK/import/plain" && echo same || echo changed)|$(made .sshKey.publicKey | tr -d '"' | cut -d' ' -f1,2)"
+    check "  its fingerprint, and the answer's" \
+        "$("$REAL_SSH_KEYGEN" -lf "$WORK/import/plain.pub" | awk '{ print $2 }')|$("$REAL_SSH_KEYGEN" -lf "$WORK/import/plain.pub" | awk '{ print $2 }')" \
+        "$(jq -r .sshKey.keyFingerprint "$MADE" 2>/dev/null)|$(jq -r .fingerprint <<< "$OUT" 2>&1)"
+    check "  read by ssh-keygen -y with an empty passphrase, from a file, and the key in no argv" "1|0" \
+        "$(grep -c '^ssh-keygen -y -P  -f ' "$KEYGEN_LOG")|$(grep -cF "$(sed -n 2p "$WORK/import/plain")" "$ARGV_LOG")"
+    check "  and nothing of it left behind" "" "$(left_behind)"
+    rm -f "$MADE"
+    run "$(jq -nc --rawfile k "$WORK/import/locked" '{name: "Locked", privateKey: $k}')" ssh-import
+    check "a key with a passphrase: refused, saying how to take it off, nothing made and nothing left" \
+        "1|That key has a passphrase. Take it off with ssh-keygen -p, then import the key again.|absent|" \
+        "$ST|$ERRS|$(is_there "$MADE")|$(left_behind)"
+    # KEY_DIR from the caller is not this run's: a directory it names is
+    # never what the cleanup removes.
+    mkdir -p "$WORK/precious"
+    KEY_DIR="$WORK/precious" run '{"name":"Junk","privateKey":"not a key at all"}' ssh-import
+    check "  something that is no key: ssh-keygen's reason, without the file it was read from" \
+        "1|ssh-keygen could not read that key: |no path||present" \
+        "$ST|${ERRS%%: *}: |$([[ "$ERRS" == *"$STATE_KEYS"* || "$ERRS" == *key.* ]] && echo "a path" || echo "no path")|$(left_behind)|$(is_there "$WORK/precious")"
+    run '{"name":"Nothing"}' ssh-import
+    check "  and no key at all, refused" "1|There is no private key to import." "$ST|$ERRS"
+    rm -f "$SESSION"
+    run '{"name":"Deploy"}' ssh-create
+    check "a locked vault makes no key" "1|$LOCKED_SAYS|" "$ST|$ERRS|$(argv_of)"
+fi
+
+# ── generate ─────────────────────────────────────────────────────────────────
+#
+# bw generate, which needs no unlock: each flag checked, then handed as bw's
+# own, and the password printed, or with --copy put on the clipboard as a
+# copied secret is.
+step "generate: a password or a passphrase, whatever the vault's state"
+rm -f "$SESSION"
+gen_argv() { run "" generate "$@"; printf '%s|%s' "$ST" "$(argv_of)"; }
+run "" generate
+check "no flags: all four kinds of character, which bw's own default is not" \
+    "0|generate --uppercase --lowercase --number --special" "$ST|$(argv_of)"
+check "  printed with one newline, with the vault locked, and no session handed to bw" "Gen3rated-Pa55word|1|" \
+    "$OUT|$(wc -l < "$WORK/out")|$(sed -n 's/^session: //p' "$BW_LOG" | head -n1)"
+check "--length 20 --upper --digits: those, as bw's own" "0|generate --length=20 --uppercase --number" \
+    "$(gen_argv --length 20 --upper --digits)"
+check "--lower --special" "0|generate --lowercase --special" "$(gen_argv --lower --special)"
+check "a passphrase: --words, --separator, --capitalize and --number as bw's" \
+    "0|generate --passphrase --words=5 --separator=_ --capitalize --includeNumber" \
+    "$(gen_argv --passphrase --words 5 --separator _ --capitalize --number)"
+check "  a dash as the separator, given as --separator=-" "0|generate --passphrase --separator=-" \
+    "$(gen_argv --passphrase --separator -)"
+check "  and a space" "0|generate --passphrase --separator= " "$(gen_argv --passphrase --separator ' ')"
+check "--length 5 and 128, the two ends" "0|generate --length=5 --uppercase --lowercase --number --special 0|generate --length=128 --uppercase --lowercase --number --special" \
+    "$(gen_argv --length 5) $(gen_argv --length 128)"
+check "--length 08 is eight, in base 10" "0|generate --length=8 --uppercase --lowercase --number --special" "$(gen_argv --length 08)"
+for v in 4 129 x '' -5 1e3; do
+    run "" generate --length "$v"
+    check "--length '$v': refused, and bw not run" "1|The length must be a whole number from 5 to 128.|" "$ST|$ERRS|$(argv_of)"
+done
+check "--words 3 and 20, the two ends" "0|generate --passphrase --words=3 0|generate --passphrase --words=20" \
+    "$(gen_argv --passphrase --words 3) $(gen_argv --passphrase --words 20)"
+for v in 2 21 three; do
+    run "" generate --passphrase --words "$v"
+    check "--words '$v': refused" "1|The number of words must be a whole number from 3 to 20.|" "$ST|$ERRS|$(argv_of)"
+done
+for v in '"' "'" ab '' $'\t'; do
+    run "" generate --passphrase --separator "$v"
+    check "--separator $(printf '%q' "$v"): refused" "1|The separator must be one printable character, and not a quote.|" \
+        "$ST|$ERRS|$(argv_of)"
+done
+run "" generate --passphrase --length 20
+check "a password's flag with --passphrase: refused" \
+    "1|--length, --upper, --lower, --digits and --special are a password's, and not a passphrase's.|" "$ST|$ERRS|$(argv_of)"
+run "" generate --words 4
+check "  and a passphrase's without it" \
+    "1|--words, --separator, --capitalize and --number are a passphrase's, so give --passphrase with them.|" "$ST|$ERRS|$(argv_of)"
+run "" generate --length
+check "a value missing: refused" "1|--length needs a value after it.|" "$ST|$ERRS|$(argv_of)"
+run "" generate --ambiguous
+check "a flag generate does not take: refused" "1|generate does not take --ambiguous.|" "$ST|$ERRS|$(argv_of)"
+BW_GENERATED="" BW_ERR="Something went wrong." BW_RC=1 run "" generate
+check "nothing from bw: its reason, and exit 1" "1|Something went wrong.|" "$ST|$ERRS|$OUT"
+fresh_history
+reset_clip
+BW_GENERATED="C0pied-Pa55word" BW_CLIPBOARD_SECONDS=1 run "" generate --copy
+check "--copy: onto the clipboard, marked, and only {\"copied\":true} said" \
+    '0|{"copied":true}|C0pied-Pa55word|present' \
+    "$ST|$OUT|$(cat "$CLIP/text__plain" 2>/dev/null)|$(is_there "$CLIP/.sensitive")"
+check "  cleared by the clipboard's timer" "yes" "$(cleared_soon)"
+: > "$SLEEP_LOG"
+BW_GENERATED="C0pied-Pa55word" RUN_PATH="$SLEEPY:$(fake_without cliphist):$SYS" BW_CLIPBOARD_SECONDS=9 run "" generate --copy
+cleared_after=""
+for _ in $(seq 150); do cleared_after=$(head -n1 "$SLEEP_LOG"); [[ -n "$cleared_after" ]] && break; sleep 0.1; done
+check "  after BW_CLIPBOARD_SECONDS" "9" "${cleared_after:-nothing}"
+check "  and the password in no argv" "0" "$(grep -cE 'C0pied-Pa55word|Gen3rated-Pa55word' "$ARGV_LOG")"
+RUN_PATH="$(fake_without wl-copy wl-paste):$SYS" run "" generate --copy
+check "  with no wl-copy: said, and nothing printed" "1|$NOCLIP|" "$ST|$ERRS|$OUT"
+
+# ── Secrets Manager ──────────────────────────────────────────────────────────
+#
+# The sm- verbs, over a bws and a secret-tool that write down their argv and
+# what came on their stdin and in bws's environment: the token kept in the
+# keyring and handed to bws in its environment alone, a secret's value never
+# printed but by sm-reveal and never in any argv, and each verb without bws,
+# without a token, and with both.
+step "Secrets Manager: bws, and the token in the keyring"
+TOKEN="0.good-token"
+PROJECTS='[{"id":"p-1","organizationId":"o-1","name":"Production","creationDate":"2026-01-01T00:00:00Z","revisionDate":"2026-01-02T00:00:00Z"},{"id":"p-2","organizationId":"o-1","name":"Staging","creationDate":"2026-01-01T00:00:00Z","revisionDate":"2026-01-02T00:00:00Z"}]'
+SECRETS='[{"id":"s-1","organizationId":"o-1","projectId":"p-1","key":"DB_PASSWORD","value":"Sm-value-0ne","note":"the database","creationDate":"2026-01-01T00:00:00Z","revisionDate":"2026-02-01T00:00:00Z"},{"id":"s-2","organizationId":"o-1","projectId":"p-9","key":"API_KEY","value":"Sm-value-tw0","note":"","creationDate":"2026-01-01T00:00:00Z","revisionDate":"2026-02-02T00:00:00Z"}]'
+export BWS_PROJECTS="$PROJECTS" BWS_SECRETS="$SECRETS"
+NOBWS="$(fake_without bws):$SYS"
+NOKEYRING="$(fake_without secret-tool):$SYS"
+bws_argv() { sed -n 's/^argv: //p' "$BWS_LOG" | paste -sd '|' -; }
+bws_env() { sed -n 's/^env: //p' "$BWS_LOG" | sort -u | paste -sd '|' -; }
+rm -f "$KEYRING"
+: > "$BWS_LOG"
+
+RUN_PATH="$NOBWS" run "" sm-status
+check "sm-status with no bws and no token" '0|{"installed":false,"token":false,"server":""}' "$ST|$OUT"
+RUN_PATH="$(fake_without bws secret-tool):$SYS" run "" sm-status
+check "  nor secret-tool, which it does not need to answer" '0|{"installed":false,"token":false,"server":""}' "$ST|$OUT"
+BW_SERVER=https://vault.example.org run "" sm-status
+check "the server: the vault's own, as bw config server says it" '{"installed":true,"token":false,"server":"https://vault.example.org"}|config server' \
+    "$OUT|$(argv_of)"
+BW_SERVER=https://bitwarden.com run "" sm-status
+check "  none for bw's https://bitwarden.com, the US cloud, where bws goes by itself" '""' "$(jq -c .server <<< "$OUT")"
+BW_SM_SERVER=https://sm.example.org/ BW_SERVER=https://vault.example.org run "" sm-status
+check "  BW_SM_SERVER where it is set, its slash taken off, and bw not asked" '"https://sm.example.org"|' \
+    "$(jq -c .server <<< "$OUT")|$(argv_of)"
+BW_SM_SERVER='not a server' BW_SERVER=https://vault.example.org run "" sm-status
+check "  a BW_SM_SERVER that is no address is no value, so bw's" '"https://vault.example.org"' "$(jq -c .server <<< "$OUT")"
+RUN_PATH="$(fake_without bw):$SYS" run "" sm-status
+check "  and with no bw, none" '""' "$(jq -c .server <<< "$OUT")"
+
+step "sm-token: checked by bws, then kept in the keyring"
+: > "$ARGV_LOG"; : > "$STDIN_LOG"; : > "$BWS_LOG"
+RUN_PATH="$NOBWS" run "$TOKEN" sm-token
+check "with no bws: said, and nothing kept" "1|bws is not installed.|absent" "$ST|$ERRS|$(is_there "$KEYRING")"
+RUN_PATH="$NOKEYRING" run "$TOKEN" sm-token
+check "with no secret-tool: said, and bws not asked" \
+    "1|secret-tool is not installed, so there is nowhere to keep the access token. It comes with libsecret (pacman -S libsecret).|" \
+    "$ST|$ERRS|$(bws_argv)"
+run "" sm-token
+check "no token on stdin: said" "1|No access token was given.|" "$ST|$ERRS|$(bws_argv)"
+run "0.bad-token" sm-token
+check "a token bws refuses: its reason, and nothing kept" \
+    "1|bws did not take that token: Access token is not in a valid format|absent" "$ST|$ERRS|$(is_there "$KEYRING")"
+BWS_ORGLESS=1 run "$TOKEN" sm-token
+check "  one bws logs as having no organisation, with nothing printed: the log's words, and nothing kept" \
+    "1|bws did not take that token: Access token isn't associated to an organization.|absent" "$ST|$ERRS|$(is_there "$KEYRING")"
+SECRET_DENY=1 run "$TOKEN"$'\n' sm-token
+check "a keyring that will not keep it: its reason, and exit 1" \
+    "1|The keyring did not keep the token: secret-tool: Cannot create an item in a locked collection|absent" \
+    "$ST|$ERRS|$(is_there "$KEYRING")"
+: > "$BWS_LOG"
+BW_SM_SERVER=https://sm.example.org run "$TOKEN"$'\r\n' sm-token
+check "a good one: checked with bws project list, kept, and sm-status said" \
+    '0|--color no --output json project list|{"installed":true,"token":true,"server":"https://sm.example.org"}' \
+    "$ST|$(bws_argv)|$OUT"
+check "  the keyring holding it exactly, with no newline or carriage return" "same" \
+    "$(cmp -s "$KEYRING" <(printf '%s' "$TOKEN") && echo same || echo changed)"
+check "  stored under a label, with service jayos-bitwarden and kind bws-token, from secret-tool's stdin" \
+    "secret-tool store --label=Bitwarden Secrets Manager access token (jayos-bitwarden) service jayos-bitwarden kind bws-token|store: $TOKEN" \
+    "$(grep '^secret-tool store' "$ARGV_LOG" | tail -n1)|$(grep '^store: ' "$STDIN_LOG" | tail -n1)"
+check "  handed to bws in its environment, with the server" "token=$TOKEN server=https://sm.example.org" "$(bws_env)"
+check "  and in no argv, bws's, secret-tool's or anything's" "0" "$(grep -cF "$TOKEN" "$ARGV_LOG")"
+
+step "sm-projects, sm-list, sm-copy and sm-reveal"
+: > "$BWS_LOG"
+run "" sm-projects
+check "sm-projects: each project's id and name" '0|[{"id":"p-1","name":"Production"},{"id":"p-2","name":"Staging"}]|--color no --output json project list' \
+    "$ST|$OUT|$(bws_argv)"
+check "  the kept token in bws's environment, and no server for the US cloud" "token=$TOKEN server=" "$(bws_env)"
+: > "$BWS_LOG"
+BWS_SERVER_URL=https://elsewhere.example BWS_ACCESS_TOKEN=0.inherited SM_TOKEN_GIVEN=0.inherited SM_SERVER=https://elsewhere.example \
+    run "" sm-projects
+check "  and none of the caller's BWS_SERVER_URL, BWS_ACCESS_TOKEN, SM_TOKEN_GIVEN or SM_SERVER reaching bws" \
+    "0|token=$TOKEN server=" "$ST|$(bws_env)"
+: > "$BWS_LOG"
+BW_SM_SERVER=https://sm.example.org run "" sm-list
+check "sm-list: every secret's id, key, note, project and its name, and when it changed" \
+    '0|[{"id":"s-1","key":"DB_PASSWORD","note":"the database","projectId":"p-1","projectName":"Production","revisionDate":"2026-02-01T00:00:00Z"},{"id":"s-2","key":"API_KEY","note":"","projectId":"p-9","projectName":"","revisionDate":"2026-02-02T00:00:00Z"}]' \
+    "$ST|$OUT"
+check "  and no value, though bws gave every one" "0" "$(grep -cE 'Sm-value-0ne|Sm-value-tw0' <<< "$OUT")"
+check "  from bws project list and bws secret list, each with the server" \
+    "--color no --output json project list|--color no --output json secret list|token=$TOKEN server=https://sm.example.org" \
+    "$(bws_argv)|$(bws_env)"
+BWS_ERR="Received error message from server: [403 Forbidden]" run "" sm-list
+check "  and where bws refuses, its reason" "1|Received error message from server: [403 Forbidden]|" "$ST|$ERRS|$OUT"
+fresh_history
+reset_clip
+: > "$BWS_LOG"
+BW_CLIPBOARD_SECONDS=1 run "" sm-copy s-1
+check "sm-copy: bws secret get, and the value onto the clipboard, marked" \
+    '0|{"copied":true}|--color no --output json secret get s-1|Sm-value-0ne|present' \
+    "$ST|$OUT|$(bws_argv)|$(cat "$CLIP/text__plain" 2>/dev/null)|$(is_there "$CLIP/.sensitive")"
+check "  and cleared by the clipboard's timer" "yes" "$(cleared_soon)"
+run "" sm-reveal s-2
+check "sm-reveal: the value, with one newline after it" "S m - v a l u e - t w 0 \\n|0" "$(out_chars)|$ST"
+run "" sm-reveal s-404
+check "  a secret bws has not: its reason, and nothing printed" "1|Resource not found.|" "$ST|$ERRS|$OUT"
+run "" sm-copy '--all'
+check "  an id that is not one: the usage, and bws not run" "1|usage: $(basename "$CLI") sm-copy <id>" "$ST|$ERRS"
+
+step "sm-create and sm-edit: through jayos-bitwarden-sm, the value on its stdin"
+smh_argv() { sed -n 's/^argv: //p' "$SMH_LOG" | paste -sd '|' -; }
+smh_env() { sed -n 's/^env: //p' "$SMH_LOG" | sort -u | paste -sd '|' -; }
+smh_stdin() { sed -n 's/^stdin: //p' "$SMH_LOG" | tail -n1; }
+: > "$BWS_LOG"; : > "$ARGV_LOG"; : > "$SMH_LOG"
+NEW_SECRET='{"key":"NEW_KEY","value":"Sm-value-thr33","note":"n","projectId":"p-1"}'
+BWS_SERVER_URL=https://elsewhere.example run "$NEW_SECRET" sm-create
+check "sm-create: the helper's create, and the id it said" '0|{"id":"s-new"}|create' "$ST|$OUT|$(smh_argv)"
+check "  handed the request whole on its stdin" "$NEW_SECRET" "$(smh_stdin)"
+check "  the kept token in its environment, and no server for the US cloud, not even the caller's" \
+    "token=$TOKEN server=" "$(smh_env)"
+check "  and bws never run" "" "$(bws_argv)"
+: > "$SMH_LOG"
+BW_SM_SERVER=https://sm.example.org/ BWS_SERVER_URL=https://elsewhere.example BWS_ACCESS_TOKEN=0.inherited \
+    run '{"value":"Sm-value-f0ur"}' sm-edit s-1
+check "sm-edit of the value: the helper's edit of that id, and the id said" '0|{"id":"s-1"}|edit s-1' \
+    "$ST|$OUT|$(smh_argv)"
+check "  the server handed as bws is, and none of the caller's token or server" \
+    "token=$TOKEN server=https://sm.example.org" "$(smh_env)"
+check "  and the value on its stdin alone" '{"value":"Sm-value-f0ur"}' "$(smh_stdin)"
+: > "$SMH_LOG"; : > "$BWS_LOG"
+run '{"key":"-DB_PASS","note":"moved","projectId":"p-2"}' sm-edit s-1
+check "sm-edit of the key, note and project: the helper too, one way to change a secret, and no bws" \
+    '0|edit s-1|{"key":"-DB_PASS","note":"moved","projectId":"p-2"}|' "$ST|$(smh_argv)|$(smh_stdin)|$(bws_argv)"
+SMH_ERR="This access token may not change that secret." run '{"value":"v"}' sm-edit s-1
+check "  a refusal of the helper's: its sentence, and nothing on stdout" \
+    "1|This access token may not change that secret.|" "$ST|$ERRS|$OUT"
+SMH_ERR="" SMH_OUT='{"id":"--all"}' run '{"value":"v"}' sm-edit s-1
+check "  an id from the helper that is no id: refused" "1|jayos-bitwarden-sm did not say the secret's id.|" \
+    "$ST|$ERRS|$OUT"
+SMH_OUT='not json' run "$NEW_SECRET" sm-create
+check "  nor an answer that is not its JSON" "1|jayos-bitwarden-sm did not say the secret's id." "$ST|$ERRS"
+SMH_OUT='{"id":"s-9","value":"Sm-value-0ne"}' run "$NEW_SECRET" sm-create
+check "  and only the id said again, whatever else it printed" '0|{"id":"s-9"}' "$ST|$OUT"
+: > "$SMH_LOG"
+run '{"key":"NEW_KEY","value":"v"}' sm-create
+check "  what it was given checked first, the helper not run: no project" "1|A new secret needs a project.|" \
+    "$ST|$ERRS|$(smh_argv)"
+run '{"key":"NEW_KEY","value":"v","projectId":"p-1","colour":"red"}' sm-create
+check "  and a key it does not take" "1|A secret has no colour to set." "$ST|$ERRS"
+run '{"key":"K","projectId":"p-1"}' sm-create
+check "  and a new secret with no value" "1|A new secret needs a value." "$ST|$ERRS"
+run '{}' sm-edit s-1
+check "  nothing to change: said" "1|There is nothing to change." "$ST|$ERRS"
+run '{"projectId":"../p"}' sm-edit s-1
+check "  a project that is not an id: refused" "1|projectId is not the id of a project." "$ST|$ERRS"
+run 'nope' sm-edit s-1
+check "  something that is not one JSON object: refused" "1|The secret must come on stdin as one JSON object." "$ST|$ERRS"
+run '{"key":"K"}' sm-edit
+check "  no id: the usage" "1|usage: $(basename "$CLI") sm-edit <id>" "$ST|$ERRS"
+check "  and none of those reached the helper" "" "$(smh_argv)"
+RUN_PATH="$NOBWS" run "$NEW_SECRET" sm-create
+check "sm-create needs no bws, which it does not run" '0|{"id":"s-new"}' "$ST|$OUT"
+mv "$LAID/lib/jayos-bitwarden/jayos-bitwarden-sm" "$WORK/helper.away"
+run "$NEW_SECRET" sm-create
+check "with no helper beside the command: said, before anything is read" \
+    "1|This package's Secrets Manager helper, jayos-bitwarden-sm, is missing, so install jayos-bitwarden again.|" \
+    "$ST|$ERRS|$OUT"
+cat > "$FAKE/jayos-bitwarden-sm" <<STUB
+#!/usr/bin/env bash
+printf '%s\\n' "\$*" >> "$WORK/onpath.log"
+echo '{"id":"s-path"}'
+STUB
+chmod +x "$FAKE/jayos-bitwarden-sm"
+: > "$WORK/onpath.log"
+run "$NEW_SECRET" sm-create
+check "  and one of that name on PATH is never run, nor handed the token" "1|" "$ST|$(cat "$WORK/onpath.log")"
+rm -f "$FAKE/jayos-bitwarden-sm"
+mv "$WORK/helper.away" "$LAID/lib/jayos-bitwarden/jayos-bitwarden-sm"
+chmod 644 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-sm"
+run "$NEW_SECRET" sm-create
+check "  and one there that cannot be run is missing too" "1|This package's Secrets Manager helper, jayos-bitwarden-sm, is missing, so install jayos-bitwarden again." \
+    "$ST|$ERRS"
+chmod 755 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-sm"
+ln -s "$CLI" "$WORK/jayos-bitwarden-link"
+: > "$SMH_LOG"
+printf '%s' "$NEW_SECRET" | env -i HOME="$H" PATH="$FAKE:$SYS" XDG_RUNTIME_DIR="$RT" ARGV_LOG="$ARGV_LOG" \
+    SMH_LOG="$SMH_LOG" KEYRING="$KEYRING" BWS_LOG="$BWS_LOG" bash "$WORK/jayos-bitwarden-link" sm-create >"$WORK/out" 2>"$WORK/err"
+check "run through a link, the helper is found beside where the command really is" "0|create" "$?|$(smh_argv)"
+rm -f "$WORK/jayos-bitwarden-link"
+check "and no secret's value in any argv, in any case above" "0" \
+    "$(grep -cE 'Sm-value-0ne|Sm-value-tw0|Sm-value-thr33|Sm-value-f0ur' "$ARGV_LOG")"
+
+step "sm-delete and sm-forget"
+: > "$BWS_LOG"
+run "" sm-delete s-2
+check "sm-delete: bws secret delete, and deleted said" '0|--color no --output json secret delete s-2|{"deleted":true}' \
+    "$ST|$(bws_argv)|$OUT"
+BWS_ERR="Received error message from server: [404 Not Found]" run "" sm-delete s-2
+check "  a delete bws refuses: its reason" "1|Received error message from server: [404 Not Found]|" "$ST|$ERRS|$OUT"
+run "" sm-forget
+check "sm-forget: the token out of the keyring, and sm-status said" '0|{"installed":true,"token":false,"server":""}|absent' \
+    "$ST|$OUT|$(is_there "$KEYRING")"
+printf '%s' "$TOKEN" > "$KEYRING"
+RUN_PATH="$NOBWS" run "" sm-forget
+check "  with no bws too, so a token outlives no bws taken off" '0|{"installed":false,"token":false,"server":""}|absent' \
+    "$ST|$OUT|$(is_there "$KEYRING")"
+RUN_PATH="$NOKEYRING" run "" sm-forget
+check "  and with no secret-tool, nothing to forget" '0|{"installed":true,"token":false,"server":""}' "$ST|$OUT"
+
+step "every sm- verb without bws, and without a token"
+printf '%s' "$TOKEN" > "$KEYRING"
+for verb in sm-token sm-projects sm-list sm-copy sm-reveal sm-delete; do
+    : > "$BWS_LOG"
+    RUN_PATH="$NOBWS" run '{"key":"K"}' "$verb" s-1
+    check "$verb with no bws: bws is not installed., and exit 1" "1|bws is not installed.|" "$ST|$ERRS|$OUT"
+done
+rm -f "$KEYRING"
+for verb in sm-projects sm-list sm-copy sm-reveal sm-create sm-edit sm-delete; do
+    : > "$BWS_LOG"
+    run '{"key":"K"}' "$verb" s-1
+    check "$verb with no token: said, and bws not run" \
+        "1|There is no Secrets Manager access token kept here, so give one first.||" "$ST|$ERRS|$OUT|$(bws_argv)"
+done
+RUN_PATH="$NOKEYRING" run "" sm-list
+check "  and with no secret-tool, which keeps it, said so" \
+    "1|secret-tool is not installed, so there is nowhere to keep the access token. It comes with libsecret (pacman -S libsecret)." \
+    "$ST|$ERRS"
+unset BWS_PROJECTS BWS_SECRETS
+
 # ── with no bw ───────────────────────────────────────────────────────────────
 step "with no bw"
 MISSING='{"installed":false,"state":"missing","message":"The Bitwarden CLI (bw) is not installed."}'
@@ -1584,7 +2403,7 @@ check "lock still answers locked, and the session is gone" '{"installed":true,"s
 session_for 3600
 RUN_PATH="$SYS" run "" list
 check "list answers an empty list" "[]|0" "$OUT|$ST"
-for verb in copy totp sync archive unarchive delete ssh-add; do
+for verb in item copy reveal totp totp-now sync archive unarchive delete edit create ssh-add ssh-create ssh-import generate; do
     RUN_PATH="$SYS" run "" "$verb" id-1 password
     check "$verb exits 1 and says nothing" "1||" "$ST|$OUT|$ERRS"
 done
@@ -1618,6 +2437,15 @@ check "every answer of status, login, apikey, server, logout, unlock, lock, list
        done)"
 check "  and there were answers of every one of them to read" "agent apikey list lock login logout server status unlock" \
     "$(cut -f1 "$WORK/corpus" | sort -u | paste -sd' ' -)"
+check "every answer of item, totp-now, edit, create, ssh-create, ssh-import, generate --copy and the sm- verbs' JSON was one JSON document" "" \
+    "$(cut -f2- "$WORK/corpus-new" | while IFS= read -r line; do
+           [[ "$(jq -s length <<< "$line" 2>/dev/null)" == 1 ]] || printf '%s ' "$line"
+       done)"
+# ssh-create and ssh-import ran only with an ssh-keygen.
+WANT_NEW="create edit generate item sm-copy sm-create sm-delete sm-edit sm-forget sm-list sm-projects sm-status sm-token totp-now"
+[[ -n "$REAL_SSH_KEYGEN" ]] && WANT_NEW+=" ssh-create ssh-import"
+check "  and there were answers of every one of them to read" "$(tr ' ' '\n' <<< "$WANT_NEW" | sort | paste -sd' ' -)" \
+    "$(cut -f1 "$WORK/corpus-new" | sort -u | paste -sd' ' -)"
 
 # ── the contract, as run ─────────────────────────────────────────────────────
 #
@@ -1642,6 +2470,24 @@ check "and reason is choose or twofactor, from login alone" "login choose|login 
            r=$(jq -r '.reason // empty' <<< "$line" 2>/dev/null)
            [[ -n "$r" ]] && printf '%s %s\n' "$verb" "$r"
        done < "$WORK/corpus" | sort -u | paste -sd'|' -)"
+# path_keys: the keys of every JSON object on stdin, as paths -- login.username,
+# fields[].name -- each once, in the order first met.
+path_keys() { jq -r '[paths | select(.[-1] | type == "string") | map(if type == "number" then "[]" else . end) | join(".")] | .[]' 2>/dev/null \
+    | sed 's/\.\[\]/[]/g' | awk '!seen[$0]++'; }
+check "every key item printed is one contract/item-detail-keys.txt lists, and every one it lists was printed" \
+    "$(contract_list item-detail-keys.txt | LC_ALL=C sort | paste -sd' ' -)" \
+    "$(grep -E $'^item\t' "$WORK/corpus-new" | cut -f2- | path_keys | LC_ALL=C sort -u | paste -sd' ' -)"
+check "  and in its order, for the login the cases read" \
+    "$(contract_list item-detail-keys.txt | grep -vE '^(card|identity|sshKey)' | paste -sd' ' -)" \
+    "$(grep -E $'^item\t' "$WORK/corpus-new" | cut -f2- | grep -m1 '"login"' | path_keys | paste -sd' ' -)"
+check "totp-now's object has contract/totp-keys.txt's keys, in its order" "$(contract_list totp-keys.txt | paste -sd' ' -)" \
+    "$(grep -E $'^totp-now\t' "$WORK/corpus-new" | cut -f2- | jq -c 'keys_unsorted' 2>/dev/null | sort -u | jq -r 'join(" ")')"
+check "sm-status's, sm-token's and sm-forget's have contract/sm-status-keys.txt's, in its order" \
+    "$(contract_list sm-status-keys.txt | paste -sd' ' -)" \
+    "$(grep -E $'^sm-(status|token|forget)\t' "$WORK/corpus-new" | cut -f2- | jq -c 'keys_unsorted' 2>/dev/null | sort -u | jq -r 'join(" ")')"
+check "every secret sm-list printed has contract/sm-item-keys.txt's keys, in its order, and no value" \
+    "$(contract_list sm-item-keys.txt | paste -sd' ' -)" \
+    "$(grep -E $'^sm-list\t' "$WORK/corpus-new" | cut -f2- | jq -c '.[] | keys_unsorted' 2>/dev/null | sort -u | jq -r 'join(" ")')"
 check "installed is false with missing alone" "false missing" \
     "$(grep -vE $'^(list|agent)\t' "$WORK/corpus" | cut -f2- | jq -r 'select(.installed == false) | "false \(.state)"' 2>/dev/null | sort -u | paste -sd'|' -)"
 
