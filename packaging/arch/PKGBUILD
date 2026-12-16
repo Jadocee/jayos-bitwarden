@@ -24,32 +24,46 @@
 # whose diff nobody can read.
 
 pkgname=jayos-bitwarden
-pkgver=1.2.0
+pkgver=1.3.0
 pkgrel=1
-pkgdesc="The Bitwarden vault for the JayOS shell: sign-in, unlock and lock, the items without their secrets, a secret copied and cleared, and SSH keys in the session's agent, from the command the shell runs"
-# One bash script, the same on every architecture.
-arch=('any')
+pkgdesc="The Bitwarden vault for the JayOS shell: sign-in, unlock and lock, the items without their secrets, an item viewed, edited and made, a secret copied and cleared, SSH keys made and put in the session's agent, and Secrets Manager, from the command the shell runs"
+# A bash script, and the Secrets Manager helper, which is compiled.
+arch=('x86_64' 'aarch64')
 url="https://github.com/Jadocee/jayos-bitwarden"
-license=('MIT')
+# MIT, this tree's. The helper's program also carries Bitwarden's SDK
+# crates, which it takes under the GPL, version 3 alone (sm/Cargo.toml says
+# which crates and why only those).
+license=('MIT' 'GPL-3.0-only')
 # What the command runs, each package for the commands it provides: bash, the
 # interpreter; jq, which reads bw's JSON and writes the command's; coreutils'
 # date, mktemp, head, tr and the rest; sed, grep and gawk's awk; bitwarden-cli's
 # bw, the vault itself; and wl-clipboard's wl-copy and wl-paste, the clipboard
-# a secret is copied to and cleared from. tests/shell/test-packaging.sh runs
-# every verb with these packages' commands alone on PATH, and holds this list
-# and optdepends to what ran. JayOS's recipe copies the lists word for word.
-depends=('bash' 'jq' 'coreutils' 'sed' 'grep' 'gawk' 'bitwarden-cli' 'wl-clipboard')
+# a secret is copied to and cleared from; glibc and gcc-libs, the libraries
+# the helper links, which tools/check.sh reads from the program built; and
+# ca-certificates, the authorities the helper trusts a server through, with
+# none of which it can trust none (sm/tests/server.rs runs that).
+# tests/shell/test-packaging.sh runs every verb with these packages' commands
+# alone on PATH, and holds this list and optdepends to what ran. JayOS's
+# recipe copies the lists word for word.
+depends=('bash' 'jq' 'coreutils' 'sed' 'grep' 'gawk' 'bitwarden-cli' 'wl-clipboard' 'glibc' 'gcc-libs' 'ca-certificates')
+# bws is the AUR's, built from Bitwarden's source; no Arch repository carries
+# it, and the AUR's bws-bin, Bitwarden's own build, provides it too. Every
+# sm- verb but sm-create and sm-edit, which the helper answers, runs it.
 optdepends=('cliphist: a copied secret found in clipboard history and taken out of it'
-            'openssh: ssh-add, which loads a vault SSH key into the session agent'
-            "systemd: the agent systemd's user manager holds")
-# git for JayOS's recipe's source line, kept here so that both recipes ask
-# for the same makedepends.
-makedepends=('git')
+            'openssh: ssh-add, which loads a vault SSH key into the session agent, and ssh-keygen, which makes or reads one for ssh-create and ssh-import'
+            "systemd: the agent systemd's user manager holds"
+            'bws: the Bitwarden Secrets Manager CLI, which the sm- verbs run'
+            'libsecret: secret-tool, which keeps the Secrets Manager access token in the keyring')
+# cargo for the helper, and git for JayOS's recipe's source line, kept here
+# so that both recipes ask for the same makedepends.
+makedepends=('cargo' 'git')
 # openssh, whose ssh-agent, ssh-add and ssh-keygen the check's SSH cases run;
 # jq is in depends already.
 checkdepends=('openssh')
-# !debug: there is nothing compiled, so a -debug split package would be empty.
-options=('!debug')
+# !lto: makepkg's LTO flags reach the C a crate compiles and not rustc, and
+# the helper's release profile does its own. !debug: that profile strips the
+# program, so a -debug split package would be empty.
+options=('!lto' '!debug')
 source=()
 sha256sums=()
 

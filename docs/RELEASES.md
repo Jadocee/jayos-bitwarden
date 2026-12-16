@@ -61,7 +61,7 @@ different archive under that address stops the release there. 0.11.0 was
 pinned before; the scripts were brought to what 0.12.0 newly warns of, a
 `cp -r` and a `grep -q` at the end of a pipeline under pipefail, read from
 its release. 0.12.0 ran over them in the release workflow for v1.0.0, and
-over 1.1.0's in an Arch container, both clean.
+over 1.1.0's and 1.3.0's in an Arch container, each clean.
 Without ShellCheck at all, `tools/check.sh` lists it as not exercised; with
 one too old for the option, the check could not run, and exits 2.
 
@@ -95,7 +95,27 @@ JayOS reads a package with no `lock-on.txt` as 1.0.0, which keeps `idle`,
 through `bw delete item`, which JayOS's vault popup offers only where the
 installed package's `contract/verbs.txt` names it, and asks `bw` for the
 vault's and the archive's lists at once. A minor release again: a verb more,
-the contract's schema the same.
+the contract's schema the same. 1.3.0 adds what JayOS's item editor, its SSH
+page and its Secrets Manager page run: `item`, an item without its secrets;
+`reveal`, the one secret a person asked to see; `copy <id> field:<name>`;
+`totp-now`, a code with its period and the seconds it has left; `edit` and
+`create`, through `bw encode` and `bw edit item` or `bw create item` on their
+stdin; `ssh-create` and `ssh-import`, a key made or read by `ssh-keygen`;
+`generate`; and the `sm-` verbs, through Bitwarden's `bws`, the access token
+kept by `secret-tool`. `contract/item-detail-keys.txt`, `totp-keys.txt`,
+`sm-status-keys.txt` and `sm-item-keys.txt` list their answers' keys, and
+`runtime.txt` names `BW_SM_SERVER`. `sm-create` and `sm-edit` go through the
+package's own `jayos-bitwarden-sm`, Rust built on Bitwarden's GPL SDK crates,
+which takes the value on its stdin where `bws` takes it only as an argument,
+so the package is built for `x86_64` and `aarch64`, makes with cargo, and is
+licensed MIT and GPL-3.0-only; and an
+id that starts with a dash is refused by every verb that takes an id the way
+`archive` does, theirs among them. `bws` and libsecret join optdepends, and
+openssh's says ssh-keygen. A minor release once more: verbs and contract
+files more, the schema the same, and 1.2.0's answers as they were but for
+three: `copy`'s sentence for a field it does not know, which names
+`field:<name>` too, the usage, which names the new verbs, and an id with a
+dash in front, now refused.
 
 ## What has run, and what has only been read
 
