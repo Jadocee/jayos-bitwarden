@@ -46,12 +46,29 @@ uuid = "1"
 bitwarden-encoding = "=4.0.0"
 reqwest = { version = "0.13", default-features = false }
 
+# THE WORKSPACE: this program, and jayos-bitwarden-unlock in unlock/, the
+# PIN's and the face's helper (unlock/Cargo.toml says why a crate of its own).
+# Both are default members, so that every cargo command packaging/steps.sh and
+# tools/check.sh run over this manifest builds, tests and lints the two.
+[workspace]
+members = [".", "unlock"]
+default-members = [".", "unlock"]
+
 [profile.release]
 # One small program run once per change: size and a stripped binary over a
 # faster build.
 codegen-units = 1
 lto = "thin"
 strip = true
+
+# Argon2 is the PIN's cost by design, and unoptimised it is twenty times that
+# cost: a test that derives one key in a debug build would wait seconds for it.
+# Its crates are built optimised in every profile, so the tests derive keys at
+# the speed the program does; nothing else changes.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
 
 [lints.clippy]
 all = { level = "warn", priority = -1 }
