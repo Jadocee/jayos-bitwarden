@@ -54,7 +54,9 @@ CLI="${JAYOS_BITWARDEN_CLI:-$ROOT/src/jayos-bitwarden}"
 CONTRACT="$ROOT/contract"
 
 [[ -r "$CLI" ]] || { echo "  test-cli not exercised: cannot read $CLI" >&2; exit 2; }
-for f in verbs.txt status-keys.txt item-keys.txt agent-keys.txt item-detail-keys.txt totp-keys.txt sm-status-keys.txt sm-item-keys.txt; do
+for f in verbs.txt status-keys.txt item-keys.txt agent-keys.txt item-detail-keys.txt totp-keys.txt sm-status-keys.txt sm-item-keys.txt \
+         folder-keys.txt organization-keys.txt collection-keys.txt send-keys.txt trash-keys.txt send-made-keys.txt \
+         send-received-keys.txt; do
     [[ -r "$CONTRACT/$f" ]] || { echo "  test-cli not exercised: cannot read contract/$f" >&2; exit 2; }
 done
 if ! command -v jq >/dev/null 2>&1; then
@@ -2921,8 +2923,9 @@ BW_TRASH='[{"id":"t-1","type":1,"name":"Old","login":{"username":"me","password"
 check "trash: bw list items --trash, each as list's, with its deletedDate, and no secret" \
     '0|list items --trash|{"id":"t-1","name":"Old","username":"me","uri":"","totp":false,"type":1,"favorite":false,"archived":false,"folderId":"","publicKey":"","fingerprint":"","loaded":false,"allowed":false,"organizationId":"org-1","collectionIds":["col-1"],"attachments":0,"deletedDate":"2026-12-01T00:00:00.000Z"}|0' \
     "$ST|$(argv_of)|$(jq -c '.[0]' <<< "$OUT")|$(grep -c gone-pa55 <<< "$OUT")"
-check "  list's keys, in its order, and deletedDate after them" "$(contract_list item-keys.txt | paste -sd' ' -) deletedDate" \
-    "$(jq -r '.[0] | keys_unsorted | join(" ")' <<< "$OUT")"
+check "  contract/trash-keys.txt's keys, in its order: list's, and deletedDate after them" \
+    "$(contract_list trash-keys.txt | paste -sd' ' -)|$(contract_list item-keys.txt | paste -sd' ' -) deletedDate" \
+    "$(jq -r '.[0] | keys_unsorted | join(" ")' <<< "$OUT")|$(contract_list trash-keys.txt | paste -sd' ' -)"
 BW_ERR="Not found." run "" trash
 check "  bw refusing: its reason" "1|Not found." "$ST|$ERRS"
 run "" restore t-1
@@ -3197,6 +3200,20 @@ for pair in folders:folder-keys organizations:organization-keys collections:coll
         "$(contract_list "${pair#*:}.txt" | paste -sd' ' -)" \
         "$(grep -E "^${pair%%:*}"$'\t' "$WORK/corpus-new" | cut -f2- | jq -c '.[] | keys_unsorted' 2>/dev/null | sort -u | jq -r 'join(" ")')"
 done
+# trash, send-create and send-receive, held by file: a key any of them
+# printed above that its file lacks, or one its file names that none of them
+# printed, fails here.
+check "every item trash printed has contract/trash-keys.txt's keys, in its order" \
+    "$(contract_list trash-keys.txt | paste -sd' ' -)" \
+    "$(grep -E $'^trash\t' "$WORK/corpus-new" | cut -f2- | jq -c '.[] | keys_unsorted' 2>/dev/null | sort -u | jq -r 'join(" ")')"
+check "send-create's, send-edit's and send-remove-password's objects have contract/send-made-keys.txt's keys, in its order" \
+    "$(contract_list send-made-keys.txt | paste -sd' ' -)" \
+    "$(grep -E $'^send-(create|edit|remove-password)\t' "$WORK/corpus-new" | cut -f2- | jq -c 'keys_unsorted' 2>/dev/null | sort -u | jq -r 'join(" ")')"
+check "every key send-receive printed is one contract/send-received-keys.txt lists, and every one it lists was printed" \
+    "$(contract_list send-received-keys.txt | LC_ALL=C sort | paste -sd' ' -)" \
+    "$(grep -E $'^send-receive\t' "$WORK/corpus-new" | cut -f2- | jq -r 'keys_unsorted[]' 2>/dev/null | LC_ALL=C sort -u | paste -sd' ' -)"
+check "  its three answers, each with its own keys" '["needsPassword"]|["type","fileName","path"]|["type","text"]' \
+    "$(grep -E $'^send-receive\t' "$WORK/corpus-new" | cut -f2- | jq -c 'keys_unsorted' 2>/dev/null | sort -u | paste -sd'|' -)"
 check "installed is false with missing alone" "false missing" \
     "$(grep -vE $'^(list|agent)\t' "$WORK/corpus" | cut -f2- | jq -r 'select(.installed == false) | "false \(.state)"' 2>/dev/null | sort -u | paste -sd'|' -)"
 

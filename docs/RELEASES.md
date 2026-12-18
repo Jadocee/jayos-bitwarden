@@ -124,7 +124,8 @@ through a second helper of the package's own, `jayos-bitwarden-unlock`,
 Rust in `sm/unlock/` beside the first, which links PAM, so that pam joins
 depends; and folders, organisations' collections, the trash, attachments and
 Send, from `folders` to `send-receive`, with `contract/folder-keys.txt`,
-`organization-keys.txt`, `collection-keys.txt` and `send-keys.txt`, and
+`organization-keys.txt`, `collection-keys.txt`, `send-keys.txt`,
+`trash-keys.txt`, `send-made-keys.txt` and `send-received-keys.txt`, and
 `organizationId`, `collectionIds` and `attachments` added to `list`'s and
 `item`'s answers. A minor release again: the schema the same, and 1.3.0's
 answers as they were but for the keys added at their ends, a lock that skips

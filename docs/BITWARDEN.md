@@ -40,7 +40,7 @@ PAM, howdy and a camera have not (below, *A PIN or a face*).
 | `pin-set` | the PIN on stdin | `{installed, state}`, or with `message` |
 | `pin-clear`, `face-on`, `face-off` | | `{installed, state}`, or with `message` |
 | `list` | | an array of `{id, name, username, uri, totp, type, favorite, archived, folderId, publicKey, fingerprint, loaded, allowed, organizationId, collectionIds, attachments}` |
-| `trash` | | `list`'s array for the items in the trash, each with `deletedDate` |
+| `trash` | | an array of `contract/trash-keys.txt`'s objects: `list`'s for the items in the trash, each with `deletedDate` |
 | `item <id>` | | the item without its secrets, `contract/item-detail-keys.txt`'s keys |
 | `copy <id> <field>` | | `<field> copied` |
 | `reveal <id> <field>` | | the one secret, then a newline |
@@ -97,8 +97,10 @@ one line on stdout is its answer either way. An unknown verb is the usage on
 stderr, and 1. **Run**: every verb, each answer and status named here.
 `contract/verbs.txt`, `status-keys.txt`, `item-keys.txt`, `agent-keys.txt`,
 `item-detail-keys.txt`, `folder-keys.txt`, `organization-keys.txt`,
-`collection-keys.txt`, `send-keys.txt`, `totp-keys.txt`, `sm-status-keys.txt`
-and `sm-item-keys.txt` list the verbs and keys, made from the code by
+`collection-keys.txt`, `send-keys.txt`, `trash-keys.txt`,
+`send-made-keys.txt`, `send-received-keys.txt`, `totp-keys.txt`,
+`sm-status-keys.txt` and `sm-item-keys.txt` list the verbs and keys, made
+from the code by
 `tools/contract.sh`, and the suite holds what the command printed in every
 case to the same lists.
 

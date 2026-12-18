@@ -10,13 +10,16 @@
 # is missing, or jq, which runs ITEM_VIEW -- which is not the same answer as
 # "current".
 #
-# Fifteen files are made here, from the code and never by hand: a contract
+# Eighteen files are made here, from the code and never by hand: a contract
 # written by hand beside the code would be a second description of it, and the
 # two would drift. verbs.txt from the dispatch of src/jayos-bitwarden;
 # status-keys.txt from the objects its JSON verbs print, status's own first,
 # then die_json's, then the rest, then the four held_json puts after every
-# one of them; item-keys.txt from ITEM_ROW, the object list's and trash's jq
-# programs make of each item; agent-keys.txt from the objects agent prints;
+# one of them; item-keys.txt from ITEM_ROW, the object list's jq program
+# makes of each item; trash-keys.txt from trash's own program, run over an
+# item; send-made-keys.txt from SEND_MADE, which send-create's arm prints
+# with, run over a Send; send-received-keys.txt from every object
+# send-receive's arm prints; agent-keys.txt from the objects agent prints;
 # folder-keys.txt, organization-keys.txt, collection-keys.txt and
 # send-keys.txt from the object the jq program of folders', organizations',
 # collections' and sends' arms makes of each;
@@ -104,6 +107,40 @@ status_keys() { # status_keys <code>
 item_keys() { # item_keys <code>
     sed -n "/^ITEM_ROW='\$/,/^};'\$/p" <<<"$1" \
         | sed -n -E 's/^[[:space:]]+([a-zA-Z]+): .*/\1/p' | awk '!seen[$0]++'
+}
+
+# The object trash's jq program makes of each item: the program, ITEM_ROW
+# and the single-quoted part of the line of trash's arm that calls row, run
+# over one item, so that what it adds to the row is read with the row.
+trash_keys() { # trash_keys <code>
+    local row prog
+    row=$(sed -n "/^ITEM_ROW='\$/,/^};'\$/p" <<<"$1" | sed "1s/^ITEM_ROW='//; \$s/'\$//")
+    prog=$(sed -n '/^    trash)$/,/^        ;;$/p' <<<"$1" | grep -F 'row(' \
+        | sed -n -E 's/^.*"\$ITEM_ROW"'"'"'(.*)'"'"'[[:space:]]*\\?$/\1/p' | head -n 1)
+    [[ -n "$row" && -n "$prog" ]] || return 0
+    printf '%s\n' '[{"id":"t","deletedDate":"d"}]' | jq -c "$row $prog" 2>/dev/null \
+        | jq -r '.[0] | keys_unsorted[]' 2>/dev/null
+}
+
+# The object send-create prints: SEND_MADE, which its arm runs bw's answer
+# through, run over a Send of bw's with more keys than it keeps; nothing
+# where the arm does not run it.
+send_made_keys() { # send_made_keys <code>
+    local arm prog
+    arm=$(sed -n '/^    send-create|send-edit)$/,/^        ;;$/p' <<<"$1")
+    [[ "$arm" == *'"$SEND_MADE"'* ]] || return 0
+    prog=$(sed -n "/^SEND_MADE='/,/'\$/p" <<<"$1" | sed "1s/^SEND_MADE='//; \$s/'\$//")
+    [[ -n "$prog" ]] || return 0
+    printf '%s\n' '{"id":"i","accessUrl":"u","name":"n","text":{"text":"t"},"key":"k"}' | jq -r "$prog | keys_unsorted[]" 2>/dev/null
+}
+
+# Every key of every object send-receive's arm prints, in the order the arm
+# names them: an object echoed whole, "key":, and one jq makes, {key: or
+# , key:.
+send_received_keys() { # send_received_keys <code>
+    sed -n '/^    send-receive)$/,/^        ;;$/p' <<<"$1" \
+        | grep -oE "echo '\\{[^']*\\}'|'\\{[a-zA-Z]+: [^']*\\}'" \
+        | grep -oE '"[a-zA-Z]+":|[{,] *[a-zA-Z]+: ' | tr -d '{,": ' | awk '!seen[$0]++'
 }
 
 # The object the jq program of an arm makes of each thing it lists: a key a
@@ -232,7 +269,7 @@ lock_on_words() { # lock_on_words <code>
 
 generate() { # generate <dir>
     local dir=$1 text verbs status item agent detail totp sm_status sm_item reads words steps
-    local folder organization collection send
+    local folder organization collection send trash made received
     text=$(code "$CLI")
     verbs=$(dispatch "$text")
     [[ -n "$verbs" ]] || die "read no verbs from src/jayos-bitwarden's dispatch"
@@ -258,6 +295,12 @@ generate() { # generate <dir>
     [[ -n "$collection" ]] || die "read no keys from the object src/jayos-bitwarden's collections makes of one"
     send=$(arm_keys sends "$text")
     [[ -n "$send" ]] || die "read no keys from the object src/jayos-bitwarden's sends makes of a Send"
+    trash=$(trash_keys "$text")
+    [[ -n "$trash" ]] || die "read no keys from the object src/jayos-bitwarden's trash makes of an item"
+    made=$(send_made_keys "$text")
+    [[ -n "$made" ]] || die "read no keys from SEND_MADE, the object src/jayos-bitwarden's send-create prints"
+    received=$(send_received_keys "$text")
+    [[ -n "$received" ]] || die "read no keys from the objects src/jayos-bitwarden's send-receive prints"
     reads=$(runtime "$text") || exit 1
     words=$(lock_on_words "$text")
     [[ -n "$words" ]] || die "read no LOCK_ON_WORDS from src/jayos-bitwarden"
@@ -270,8 +313,8 @@ generate() { # generate <dir>
     { header "The keys of the objects jayos-bitwarden's JSON verbs print -- status, login, apikey, server, logout, unlock, lock, pin-set, pin-clear, face-on and face-off -- status's first, in the order they are named, the PIN's and the face's last." \
           "the printf of status's arm, die_json, every other object starting with installed and held_json, in src/jayos-bitwarden"
       printf '%s\n' "$status"; } > "$dir/status-keys.txt"
-    { header "The keys of each item in the array \`jayos-bitwarden list\` prints, in the order it prints them; trash prints them too, and deletedDate after them." \
-          "ITEM_ROW in src/jayos-bitwarden, list's and trash's jq programs"
+    { header "The keys of each item in the array \`jayos-bitwarden list\` prints, in the order it prints them." \
+          "ITEM_ROW in src/jayos-bitwarden, the row list's jq program makes"
       printf '%s\n' "$item"; } > "$dir/item-keys.txt"
     { header "The keys of the object \`jayos-bitwarden agent\` prints." \
           "agent's arm in src/jayos-bitwarden"
@@ -291,6 +334,15 @@ generate() { # generate <dir>
     { header "The keys of each Send in the array \`jayos-bitwarden sends\` prints, in the order it prints them: never its text or its password." \
           "the jq program of sends' arm in src/jayos-bitwarden"
       printf '%s\n' "$send"; } > "$dir/send-keys.txt"
+    { header "The keys of each item in the array \`jayos-bitwarden trash\` prints, in the order it prints them: list's, then deletedDate." \
+          "trash's jq program in src/jayos-bitwarden, ITEM_ROW's row and what it adds, run over an item"
+      printf '%s\n' "$trash"; } > "$dir/trash-keys.txt"
+    { header "The keys of the object \`jayos-bitwarden send-create\` prints, which send-edit and send-remove-password print too, in the order they print them." \
+          "SEND_MADE in src/jayos-bitwarden, run over a Send"
+      printf '%s\n' "$made"; } > "$dir/send-made-keys.txt"
+    { header "Every key of the objects \`jayos-bitwarden send-receive\` prints, in the order its code names them: {\"needsPassword\":true} for a Send with a password and none given, {type, text} for a text Send, {type, fileName, path} for a file Send." \
+          "the objects of send-receive's arm in src/jayos-bitwarden"
+      printf '%s\n' "$received"; } > "$dir/send-received-keys.txt"
     { header "The keys of the object \`jayos-bitwarden totp-now <id>\` prints, in the order it prints them." \
           "totp-now's arm in src/jayos-bitwarden"
       printf '%s\n' "$totp"; } > "$dir/totp-keys.txt"
@@ -351,7 +403,7 @@ generate "$WORK/new"
 
 if [[ "${1:-}" == --write ]]; then
     cp "$WORK/new"/*.txt "$OUT/" || die "could not write contract/"
-    echo "  contract/: verbs.txt, status-keys.txt, item-keys.txt, agent-keys.txt, item-detail-keys.txt, folder-keys.txt, organization-keys.txt, collection-keys.txt, send-keys.txt, totp-keys.txt, sm-status-keys.txt, sm-item-keys.txt, runtime.txt, lock-on.txt and steps.txt rewritten"
+    echo "  contract/: verbs.txt, status-keys.txt, item-keys.txt, agent-keys.txt, item-detail-keys.txt, folder-keys.txt, organization-keys.txt, collection-keys.txt, send-keys.txt, trash-keys.txt, send-made-keys.txt, send-received-keys.txt, totp-keys.txt, sm-status-keys.txt, sm-item-keys.txt, runtime.txt, lock-on.txt and steps.txt rewritten"
     exit 0
 fi
 [[ -z "${1:-}" ]] || { echo "usage: tools/contract.sh [--write]" >&2; exit 2; }

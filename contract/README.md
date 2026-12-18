@@ -30,7 +30,8 @@ vendors the same one (`docs/RELEASES.md`).
 | `VERSION` | The schema of the files below: 1. A reader refuses a newer one. | hand |
 | `verbs.txt` | The verbs of `jayos-bitwarden`, in its dispatch's order. JayOS may run these and no others. | generated |
 | `status-keys.txt` | The keys of the objects `status`, `login`, `apikey`, `server`, `logout`, `unlock`, `lock`, and from 1.4.0 `pin-set`, `pin-clear`, `face-on` and `face-off`, print: `pinSet`, `pin`, `pinTries` and `face` last, from 1.4.0. JayOS may read these and no others. | generated |
-| `item-keys.txt` | The keys of each item in the array `list` prints, `organizationId`, `collectionIds` and `attachments` last, from 1.4.0; `trash` prints them too, with `deletedDate` after them. JayOS may read these and no others. | generated |
+| `item-keys.txt` | The keys of each item in the array `list` prints, `organizationId`, `collectionIds` and `attachments` last, from 1.4.0. JayOS may read these and no others. | generated |
+| `trash-keys.txt` | From 1.4.0: the keys of each item in the array `trash` prints, `list`'s and then `deletedDate`. JayOS may read these and no others. | generated |
 | `agent-keys.txt` | The keys of the object `agent` prints. JayOS may read these and no others. | generated |
 | `item-detail-keys.txt` | The keys of the object `item` prints, as paths -- `login.username`, `fields[].name` -- in its order: `login`, `card`, `identity` and `sshKey` and the keys under each only for an item of that kind. JayOS may read these and no others. | generated |
 | `totp-keys.txt` | The keys of the object `totp-now` prints. JayOS may read these and no others. | generated |
@@ -38,6 +39,8 @@ vendors the same one (`docs/RELEASES.md`).
 | `organization-keys.txt` | From 1.4.0: the keys of each organisation in the array `organizations` prints. JayOS may read these and no others. | generated |
 | `collection-keys.txt` | From 1.4.0: the keys of each collection in the array `collections` prints. JayOS may read these and no others. | generated |
 | `send-keys.txt` | From 1.4.0: the keys of each Send in the array `sends` prints, never its text or its password. JayOS may read these and no others. | generated |
+| `send-made-keys.txt` | From 1.4.0: the keys of the object `send-create` prints, which `send-edit` and `send-remove-password` print too. JayOS may read these and no others. | generated |
+| `send-received-keys.txt` | From 1.4.0: every key of the objects `send-receive` prints, whichever it answers -- `{needsPassword}`, `{type, text}` or `{type, fileName, path}`. JayOS may read these and no others. | generated |
 | `sm-status-keys.txt` | The keys of the object `sm-status`, `sm-token` and `sm-forget` print. JayOS may read these and no others. | generated |
 | `sm-item-keys.txt` | The keys of each secret in the array `sm-list` prints, never a value. JayOS may read these and no others. | generated |
 | `runtime.txt` | What the command reads and writes: the variables it reads, `BW_SM_SERVER` among them from 1.3.0 and `BW_PIN_AFTER_RESTART`, `BW_FACE`, `BW_FACE_SERVICE` and `XDG_DOWNLOAD_DIR` from 1.4.0, the session and the SSH keys' public halves under the runtime directory, the session kept under the person's state directory under `never`, from 1.4.0 the PIN's record, its count, the sealed session in either place and the mark that bw may hold the vault's key, and Downloads, the browser extension's managed-storage file, `authorized_keys` and gcr's agent socket, with the keyring item the Secrets Manager's token is kept in, and from 1.4.0 the kernel keyring's key a face's session is held in, said in its header. JayOS's doctor checks the session's path and mode there, and its `bitwarden.sh` wipes a session left there when this package is not installed. | generated |
@@ -124,8 +127,8 @@ runs each of them:
 - The verbs 1.4.0 added from `trash` to `send-receive` answer as `copy`
   does, on stdout and 0 having done what they say, or with a sentence on
   stderr and 1, and with no `bw` exit 1 and say nothing; each needs the
-  vault unlocked but `send-receive`. Their answers: `trash` list's array,
-  each with `deletedDate`; `restore` `restored`; `delete <id> --permanent`
+  vault unlocked but `send-receive`. Their answers: `trash` an array of
+  `trash-keys.txt`'s objects, list's with `deletedDate`; `restore` `restored`; `delete <id> --permanent`
   `deleted`, and `delete` with any other word after the id its usage, and 1;
   `move <id> <folder id>` `moved`, `""` for no folder; `folders`,
   `organizations`, `collections [<organization id>]` and `sends` arrays of
@@ -141,10 +144,11 @@ runs each of them:
   `deletionDays` (1 to 31), `expirationDays` (or null), `maxAccessCount` (or
   null), `password`, `hideEmail`, `notes`; a new Send needs `type`, `name`,
   its text or file and `deletionDays`, and an edit keeps what it is not
-  given, a file Send's file always -- and `send-remove-password` `{"id",
-  "accessUrl"}`; `send-text` the text and a newline; `send-delete`
+  given, a file Send's file always -- and `send-remove-password`
+  `send-made-keys.txt`'s object, `{"id","accessUrl"}`; `send-text` the text and a newline; `send-delete`
   `deleted`; and `send-receive <url>`, the Send's password on stdin where it
-  has one, `{"type":"text","text"}`, `{"type":"file","fileName","path"}`
+  has one, one of three objects whose keys are `send-received-keys.txt`'s,
+  `{"type":"text","text"}`, `{"type":"file","fileName","path"}`
   with the file saved under `$XDG_DOWNLOAD_DIR` or `~/Downloads` and never
   over a file, or `{"needsPassword":true}` where it has a password and none
   was given. `item` also prints `organizationId`, `collectionIds`, and
