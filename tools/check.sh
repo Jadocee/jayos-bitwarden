@@ -18,7 +18,7 @@
 # tools/check.sh, whose shape this is.
 #
 # What runs: every script's syntax, ShellCheck over every script, the contract
-# against the code, the Secrets Manager helper's format, lints, tests,
+# against the code, the two helpers' format, lints, tests,
 # licences and libraries, and then every tests/shell/test-*.sh over this
 # tree's command. tools/release.sh runs this over a
 # worktree of the commit it is asked to tag, and the release workflow runs it
@@ -168,9 +168,12 @@ run "ShellCheck" shellcheck_step
 step "contract"
 run "contract" bash tools/contract.sh
 
-# ── the Secrets Manager helper ───────────────────────────────────────────────
+# ── the helpers ──────────────────────────────────────────────────────────────
 #
-# sm/, the one compiled part: formatted as its rustfmt.toml says, clean under
+# sm/, the one compiled part, a workspace of two programs -- the Secrets
+# Manager's helper and, in sm/unlock/, the PIN's and the face's -- whose
+# default members are both, so that each cargo command below covers the two:
+# formatted as its rustfmt.toml says, clean under
 # Clippy with every warning an error, its tests passing in both profiles --
 # the debug build's against a server of the tests' own over http, which a
 # release build refuses, and the release build's that refusal -- and two
@@ -178,14 +181,15 @@ run "contract" bash tools/contract.sh
 # packaging suite cannot see without building it. Every crate of Bitwarden's
 # it builds on is licensed "GPL-3.0-only OR LicenseRef-Bitwarden-SDK", read
 # from cargo metadata, so no crate under the SDK licence alone comes in by a
-# dependency's new version; and the program built links only glibc's and
-# gcc-libs' libraries, the recipe's depends for it, read with readelf.
+# dependency's new version; and each program built links only glibc's and
+# gcc-libs' libraries, and the unlock helper PAM's libpam.so.0 besides, the
+# recipe's depends for them, read with readelf.
 # Without cargo it says so and counts it, as ShellCheck's step does.
-step "Secrets Manager helper (sm/)"
+step "the helpers (sm/)"
 sm_helper() {
     local manifest=sm/Cargo.toml bin needed foreign licences
     if ! command -v cargo >/dev/null 2>&1; then
-        echo "  skip the Secrets Manager helper not exercised: cargo is not installed (pacman -S rust)"
+        echo "  skip the helpers not exercised: cargo is not installed (pacman -S rust)"
         return 0
     fi
     [[ -f "$manifest" ]] || { echo "  no sm/Cargo.toml; this step examined nothing"; return 2; }
@@ -205,21 +209,27 @@ sm_helper() {
     fi
     echo "  $(wc -l <<< "$licences") Bitwarden crates, each GPL-3.0-only OR LicenseRef-Bitwarden-SDK"
     cargo build --manifest-path "$manifest" --locked --release || return 1
-    bin=sm/target/release/jayos-bitwarden-sm
     if ! command -v readelf >/dev/null 2>&1; then
-        echo "  skip the helper's libraries not exercised: readelf is not installed (pacman -S binutils)"
+        echo "  skip the helpers' libraries not exercised: readelf is not installed (pacman -S binutils)"
         return 0
     fi
-    needed=$(readelf -d "$bin" | sed -n 's/.*(NEEDED).*\[\(.*\)\]$/\1/p' | sort | paste -sd' ' -)
-    [[ -n "$needed" ]] || { echo "  readelf found no library $bin links; nothing was examined"; return 2; }
-    foreign=$(tr ' ' '\n' <<< "$needed" | grep -vxE 'libc\.so\.6|libm\.so\.6|libgcc_s\.so\.1|ld-linux-[a-z0-9-]+\.so\.[0-9]+' || true)
-    if [[ -n "$foreign" ]]; then
-        echo "  the helper links a library neither glibc nor gcc-libs provides: ${foreign//$'\n'/ }"
-        return 1
-    fi
-    echo "  the helper links $needed: glibc's and gcc-libs', and nothing else"
+    local allowed='libc\.so\.6|libm\.so\.6|libgcc_s\.so\.1|ld-linux-[a-z0-9-]+\.so\.[0-9]+'
+    for bin in sm/target/release/jayos-bitwarden-sm sm/target/release/jayos-bitwarden-unlock; do
+        needed=$(readelf -d "$bin" | sed -n 's/.*(NEEDED).*\[\(.*\)\]$/\1/p' | sort | paste -sd' ' -)
+        [[ -n "$needed" ]] || { echo "  readelf found no library $bin links; nothing was examined"; return 2; }
+        if [[ "$bin" == *-unlock ]]; then
+            foreign=$(tr ' ' '\n' <<< "$needed" | grep -vxE "$allowed|libpam\\.so\\.0" || true)
+        else
+            foreign=$(tr ' ' '\n' <<< "$needed" | grep -vxE "$allowed" || true)
+        fi
+        if [[ -n "$foreign" ]]; then
+            echo "  ${bin##*/} links a library the recipe's depends do not provide: ${foreign//$'\n'/ }"
+            return 1
+        fi
+        echo "  ${bin##*/} links $needed: the recipe's depends', and nothing else"
+    done
 }
-run "Secrets Manager helper" sm_helper
+run "the helpers" sm_helper
 
 # nullglob, so a tree with no suites runs none rather than one named by the
 # unexpanded pattern -- which failed as "No such file or directory" -- and the

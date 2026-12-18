@@ -7,6 +7,13 @@ notes
 favorite
 folderId
 archived
+organizationId
+collectionIds
+attachments
+attachments[].id
+attachments[].fileName
+attachments[].size
+attachments[].sizeName
 login
 login.username
 login.uris
