@@ -3,16 +3,21 @@
 JayOS's shell runs this package's command from `/usr/bin`. Its `bitwarden.sh`
 hands every verb but `browser-passwords` to `/usr/bin/jayos-bitwarden`, with
 `BW_IDLE_LOCK`, `BW_CLIPBOARD_SECONDS` and `BW_LOCK_ON` exported from the
-shell's settings, and from 1.3.0 `BW_SM_SERVER` where they name a Secrets
-Manager server: its vault popup signs in, unlocks, lists, copies, archives,
-deletes and loads SSH keys through it, and from 1.3.0 views, reveals, edits
+shell's settings, from 1.3.0 `BW_SM_SERVER` where they name a Secrets
+Manager server, and from 1.4.0 `BW_PIN_AFTER_RESTART`, `BW_FACE` and
+`BW_FACE_SERVICE`: its vault popup signs in, unlocks, lists, copies, archives,
+deletes and loads SSH keys through it, from 1.3.0 views, reveals, edits
 and makes items, makes and imports SSH keys, generates passwords and reaches
-Secrets Manager; its control room's Bitwarden page and its setup wizard ask
+Secrets Manager, and from 1.4.0 unlocks with a PIN or a face, keeps folders,
+organisations' collections, the trash and attachments, and makes, shares and
+opens Sends; its control room's Bitwarden page and its setup wizard ask
 `status` and `agent`; its lock screen runs `lock --screen`; its install runs
 `extension-server`; its doctor reads `status` and checks the session file's
 path and mode; and its `bitwarden.sh lock-on` reads `lock-on.txt` of the
 package installed, under `/usr/share/jayos-bitwarden/contract/`, to know
-whether the setting the shell hands on is one that package keeps. It builds
+whether the setting the shell hands on is one that package keeps, and its
+`contract/verbs.txt`, to know which verbs it may offer, so that a 1.3.0
+still installed hides 1.4.0's rather than failing them. It builds
 this package with a recipe of its own, from another repository. These files
 are what the two sides agree on, in a form each side can test against
 without the other's code. JayOS vendors a copy of this directory, records the
@@ -24,17 +29,21 @@ vendors the same one (`docs/RELEASES.md`).
 |---|---|---|
 | `VERSION` | The schema of the files below: 1. A reader refuses a newer one. | hand |
 | `verbs.txt` | The verbs of `jayos-bitwarden`, in its dispatch's order. JayOS may run these and no others. | generated |
-| `status-keys.txt` | The keys of the objects `status`, `login`, `apikey`, `server`, `logout`, `unlock` and `lock` print. JayOS may read these and no others. | generated |
-| `item-keys.txt` | The keys of each item in the array `list` prints. JayOS may read these and no others. | generated |
+| `status-keys.txt` | The keys of the objects `status`, `login`, `apikey`, `server`, `logout`, `unlock`, `lock`, and from 1.4.0 `pin-set`, `pin-clear`, `face-on` and `face-off`, print: `pinSet`, `pin`, `pinTries` and `face` last, from 1.4.0. JayOS may read these and no others. | generated |
+| `item-keys.txt` | The keys of each item in the array `list` prints, `organizationId`, `collectionIds` and `attachments` last, from 1.4.0; `trash` prints them too, with `deletedDate` after them. JayOS may read these and no others. | generated |
 | `agent-keys.txt` | The keys of the object `agent` prints. JayOS may read these and no others. | generated |
 | `item-detail-keys.txt` | The keys of the object `item` prints, as paths -- `login.username`, `fields[].name` -- in its order: `login`, `card`, `identity` and `sshKey` and the keys under each only for an item of that kind. JayOS may read these and no others. | generated |
 | `totp-keys.txt` | The keys of the object `totp-now` prints. JayOS may read these and no others. | generated |
+| `folder-keys.txt` | From 1.4.0: the keys of each folder in the array `folders` prints. JayOS may read these and no others. | generated |
+| `organization-keys.txt` | From 1.4.0: the keys of each organisation in the array `organizations` prints. JayOS may read these and no others. | generated |
+| `collection-keys.txt` | From 1.4.0: the keys of each collection in the array `collections` prints. JayOS may read these and no others. | generated |
+| `send-keys.txt` | From 1.4.0: the keys of each Send in the array `sends` prints, never its text or its password. JayOS may read these and no others. | generated |
 | `sm-status-keys.txt` | The keys of the object `sm-status`, `sm-token` and `sm-forget` print. JayOS may read these and no others. | generated |
 | `sm-item-keys.txt` | The keys of each secret in the array `sm-list` prints, never a value. JayOS may read these and no others. | generated |
-| `runtime.txt` | What the command reads and writes: the variables it reads, `BW_SM_SERVER` among them from 1.3.0, the session and the SSH keys' public halves under the runtime directory, the session kept under the person's state directory under `never`, the browser extension's managed-storage file, `authorized_keys` and gcr's agent socket, with the keyring item the Secrets Manager's token is kept in said in its header. JayOS's doctor checks the session's path and mode there, and its `bitwarden.sh` wipes a session left there when this package is not installed. | generated |
+| `runtime.txt` | What the command reads and writes: the variables it reads, `BW_SM_SERVER` among them from 1.3.0 and `BW_PIN_AFTER_RESTART`, `BW_FACE`, `BW_FACE_SERVICE` and `XDG_DOWNLOAD_DIR` from 1.4.0, the session and the SSH keys' public halves under the runtime directory, the session kept under the person's state directory under `never`, from 1.4.0 the PIN's record, its count, the sealed session in either place and the mark that bw may hold the vault's key, and Downloads, the browser extension's managed-storage file, `authorized_keys` and gcr's agent socket, with the keyring item the Secrets Manager's token is kept in, and from 1.4.0 the kernel keyring's key a face's session is held in, said in its header. JayOS's doctor checks the session's path and mode there, and its `bitwarden.sh` wipes a session left there when this package is not installed. | generated |
 | `lock-on.txt` | The words `BW_LOCK_ON` takes, the first the default, which any other word is read as. JayOS may hand these and no others, and reads the installed package's copy to know which it keeps: a package with no `lock-on.txt`, 1.0.0, keeps `idle`, `screen` and `restart`. | generated |
 | `steps.txt` | The verbs of `packaging/steps.sh` and their arguments: everything JayOS's recipe calls. | generated |
-| `files.txt` | Every path the package installs, relative to `/`. JayOS reads it for where the command is; `tests/shell/test-packaging.sh` holds `steps.sh package` to it exactly, both ways. | hand |
+| `files.txt` | Every path the package installs, relative to `/`, the unlock helper among them from 1.4.0. JayOS reads it for where the command is; `tests/shell/test-packaging.sh` holds `steps.sh package` to it exactly, both ways. | hand |
 
 ## What else JayOS may rely on
 
@@ -80,11 +89,67 @@ runs each of them:
   `{"deleted":true}`.
 - An id is a UUID's letters, digits and dashes, starting with a letter or a
   digit, or the verb answers its usage, and 1, before `bw` or `bws` runs:
-  every verb 1.3.0 added, and `archive`, `unarchive`, `delete`, `ssh-add` and
-  `ssh-remove`, which from 1.3.0 refuse an id starting with a dash too. A
+  every verb 1.3.0 and 1.4.0 added, and `archive`, `unarchive`, `delete`,
+  `ssh-add` and `ssh-remove`, which from 1.3.0 refuse an id starting with a
+  dash too. A
   locked vault is `The vault has locked, so unlock it to go on.` on stderr,
   and 1, with nothing run, for every verb that reads an item; `generate`
   needs no unlock.
+- From 1.4.0, `pinSet`, `pin`, `pinTries` and `face` end every object the
+  JSON verbs print where `bw` is installed -- the answer that it is missing
+  is the one it always was. `pinSet` is a PIN set; `pin` that it can unlock
+  now, a session sealed to it; `pinTries` a number, the wrong PINs left
+  before the sealed session is wiped, 5 with none spent; `face` that
+  `BW_FACE` is 1 and a face's key is held, so a face can unlock now. A
+  package without them, 1.3.0, answers none, read as no PIN and no face.
+- `unlock --pin` takes the PIN on stdin and `unlock --face` nothing, and each
+  answers as `unlock`: `unlocked`, or `locked` with `message`, and after a
+  wrong PIN `pinTries` one fewer. `pin-set` takes a PIN of 4 to 64
+  characters on stdin and needs the vault unlocked; `pin-clear`, `face-on`
+  (which needs `BW_FACE=1` and the vault unlocked) and `face-off` take
+  nothing. Each answers the state, `unlocked` or `locked`, with `message`
+  where it did not do what it says. `pin-clear` and `face-off` need no `bw`.
+- `lock` and `lock --screen`, where a PIN can unlock or a face's key is held,
+  wipe the session and do not run `bw lock`, so that the PIN or the face can
+  open the vault again; `lock --master` forgets the sealed session and the
+  face's key as well and runs `bw lock`, the PIN's record kept; `logout`
+  forgets the record too.
+- `BW_PIN_AFTER_RESTART`, `1` or not, keeps the sealed session on the disk
+  past a restart, or in the runtime directory, which a restart takes; any
+  other value is 0. `BW_FACE`, `1` or not, holds every unlock's key for a
+  face, or lets go of one; any other value is 0. `BW_FACE_SERVICE` names the
+  PAM service a face is asked of, `quickshell-lock-howdy` where it names
+  none. With them, every verb but `version` runs `jayos-bitwarden-unlock`,
+  the package's own, from `/usr/lib/jayos-bitwarden/`.
+- The verbs 1.4.0 added from `trash` to `send-receive` answer as `copy`
+  does, on stdout and 0 having done what they say, or with a sentence on
+  stderr and 1, and with no `bw` exit 1 and say nothing; each needs the
+  vault unlocked but `send-receive`. Their answers: `trash` list's array,
+  each with `deletedDate`; `restore` `restored`; `delete <id> --permanent`
+  `deleted`, and `delete` with any other word after the id its usage, and 1;
+  `move <id> <folder id>` `moved`, `""` for no folder; `folders`,
+  `organizations`, `collections [<organization id>]` and `sends` arrays of
+  `folder-keys.txt`'s, `organization-keys.txt`'s, `collection-keys.txt`'s and
+  `send-keys.txt`'s objects; `folder-create <name>` and `folder-rename <id>
+  <name>` `{"id"}`; `folder-delete` `deleted`; `share <id> <organization id>
+  <collection id>...` `shared`, and `collections-set <id> <collection
+  id>...` `{"id"}`, each with one collection at least; `attachment-add <id>
+  <path>` the attachment's `{"id"}`; `attachment-save <id> <attachment id>
+  <path>` `saved`, never over a file; `attachment-delete` `deleted`;
+  `send-create` and `send-edit <id>`, the Send as JSON on stdin --
+  `type` (`text` or `file`), `name`, `text` or `file`, `hidden`,
+  `deletionDays` (1 to 31), `expirationDays` (or null), `maxAccessCount` (or
+  null), `password`, `hideEmail`, `notes`; a new Send needs `type`, `name`,
+  its text or file and `deletionDays`, and an edit keeps what it is not
+  given, a file Send's file always -- and `send-remove-password` `{"id",
+  "accessUrl"}`; `send-text` the text and a newline; `send-delete`
+  `deleted`; and `send-receive <url>`, the Send's password on stdin where it
+  has one, `{"type":"text","text"}`, `{"type":"file","fileName","path"}`
+  with the file saved under `$XDG_DOWNLOAD_DIR` or `~/Downloads` and never
+  over a file, or `{"needsPassword":true}` where it has a password and none
+  was given. `item` also prints `organizationId`, `collectionIds`, and
+  `attachments`, each `{"id","fileName","size","sizeName"}`, `size` a number
+  of bytes.
 - `edit` takes `name`, `notes`, `favorite`, `login`'s `username`,
   `password`, `totp` and `uris`, `card`'s `cardholderName`, `brand`,
   `expMonth`, `expYear`, `number` and `code`, `identity`'s keys as `item`
