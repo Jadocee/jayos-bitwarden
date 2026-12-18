@@ -8,6 +8,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::{Duration, Instant};
 
 struct Dir(PathBuf);
 impl Drop for Dir {
@@ -111,4 +112,37 @@ fn what_is_not_a_pin_or_a_key_is_refused_before_anything_is_written() {
     assert_eq!(run(&["frobnicate"], b"").status.code(), Some(2));
     assert_eq!(run(&[], b"").status.code(), Some(2));
     assert_eq!(run(&["face-put", "soon"], b"k").status.code(), Some(2));
+}
+
+#[test]
+fn a_try_is_spent_before_argon2_has_run() {
+    // A run killed while Argon2 works -- the way to try a PIN for free, were
+    // the count written after -- has spent its try: the count is on the disk
+    // long before a derivation at the program's cost could have ended.
+    let d = dir();
+    let (record, sealed, tries) = (d.0.join("pin"), d.0.join("sealed"), d.0.join("pin-tries"));
+    assert_eq!(run(&["pin-set", s(&record), s(&tries)], b"8642\n").status.code(), Some(0));
+    assert_eq!(run(&["seal", s(&record), s(&sealed), s(&tries)], b"key\n").status.code(), Some(0));
+    let started = Instant::now();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_jayos-bitwarden-unlock"))
+        .args(["open", s(&record), s(&sealed), s(&tries), "5"])
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"1111\n").unwrap();
+    while !tries.exists() {
+        assert!(started.elapsed() < Duration::from_secs(10), "no try was ever counted");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let counted_at = started.elapsed();
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(
+        counted_at < Duration::from_millis(150),
+        "the try was counted {counted_at:?} in, which is after Argon2 ran"
+    );
+    assert_eq!(fs::read_to_string(&tries).unwrap().trim(), "1");
 }
