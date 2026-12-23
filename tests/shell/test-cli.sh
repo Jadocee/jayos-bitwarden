@@ -83,7 +83,7 @@ KNOBS=(BW_STATUS BW_ERR BW_KEY BW_RC BW_ITEM BW_NOTES BW_VALUE BW_LIST BW_LIST_F
        BW_LIVE_KEY BW_PIN_AFTER_RESTART BW_FACE BW_FACE_SERVICE FACE_SAYS FACE_RING_DENY BW_TRASH BW_FOLDERS
        BW_ORGS BW_COLLECTIONS BW_SENDS BW_SEND BW_SEND_ACCESS BW_SEND_PASSWORD_IS BW_SEND_PASSWORD
        XDG_DOWNLOAD_DIR UNLOCK_HELPER SAVE_DIR BW_OFFLINE_KEYS CURL_SAYS REACH UPLOAD_WHY UPLOADED LEFT
-       http_proxy https_proxy HTTPS_PROXY ALL_PROXY no_proxy BW_VAULT)
+       http_proxy https_proxy HTTPS_PROXY ALL_PROXY no_proxy BW_VAULT BW_VAULT_UNREAD)
 unset "${KNOBS[@]}" SSH_AGENT_PID
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/jayos-bitwarden-cli.XXXXXX")" || exit 2
@@ -202,6 +202,11 @@ printf 'bw %s\n' "$*" >> "$ARGV_LOG"
 if [[ -n "${BW_VAULT:-}" ]]; then
     case "$1 ${2:-}" in
         "get item")
+            # BW_VAULT_UNREAD: an SSH key just made that bw does not give back,
+            # as a request that reached the server and a cache not yet
+            # written would leave it.
+            [[ -n "${BW_VAULT_UNREAD:-}" && "${3:-}" == made-* ]] \
+                && [[ "$(jq -r .type "$BW_VAULT/$3.json" 2>/dev/null)" == 5 ]] && { echo "Not found." >&2; exit 1; }
             [[ -f "$BW_VAULT/${3:-}.json" ]] || { echo "Not found." >&2; exit 1; }
             cat "$BW_VAULT/$3.json"; exit 0 ;;
         "list items")
@@ -3146,9 +3151,15 @@ else
     BW_ERR="Something went wrong on the server." run "" offline-upload
     check "an upload the server refuses: its reason, 1, and the key still held" \
         "1|A held SSH key did not upload: Something went wrong on the server.|present" "$ST|$ERRS|$(is_there "$HFILE")"
+    BW_VAULT_UNREAD=1 run "" offline-upload
+    check "an upload made but not read back: said, 1, and the key still held" \
+        "1|A held SSH key was sent, but could not be read back from the vault, so it stays held until the next upload finds it.|present|1" \
+        "$ST|$ERRS|$(is_there "$HFILE")|$(grep -l '"type":5' "$VAULT"/*.json | wc -l)"
     run "" offline-upload
     MADE_SSH=$(grep -l '"type":5' "$VAULT"/*.json | head -n1)
-    check "offline-upload: made by bw create item, read back, then the held copy wiped" \
+    check "  the next upload finds it by its public half, wipes the held copy, and makes no second" \
+        "1|absent" "$(grep -l '"type":5' "$VAULT"/*.json | wc -l)|$(is_there "$HFILE")"
+    check "offline-upload: the item as it was held, and the answer" \
         '0|{"uploaded":1,"held":0}|absent|Laptop|made on the train' \
         "$ST|$OUT|$(is_there "$HFILE")|$(jq -r .name "$MADE_SSH" 2>&1)|$(jq -r .notes "$MADE_SSH" 2>&1)"
     check "  the item its whole key, as a key made online is" "$HPUB|-----BEGIN OPENSSH PRIVATE KEY-----" \

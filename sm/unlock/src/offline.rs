@@ -353,6 +353,18 @@ mod tests {
     }
 
     #[test]
+    fn the_context_string_is_part_of_the_key() {
+        // The held key's own magic, with the session's context string: a key
+        // derived under another string, so the tag does not verify.
+        let secret = private_from(make().unwrap().private.as_bytes()).unwrap();
+        let held = seal::seal_for(&HELD, &PublicKey::from(&secret), ITEM).unwrap();
+        let other = seal::Context { magic: HELD.magic, info: seal::SESSION.info };
+        assert!(seal::open_for(&other, &secret, &held).is_err());
+        assert_ne!(HELD.info, seal::SESSION.info);
+        assert!(seal::open_for(&HELD, &secret, &held).is_ok());
+    }
+
+    #[test]
     fn a_key_file_changed_on_the_disk_is_refused_and_nothing_is_sealed() {
         let d = dir();
         let (pair, _, keyfile) = bound(&d);
