@@ -261,7 +261,7 @@
 
 set -uo pipefail
 
-VERSION_TEXT=1.4.0
+VERSION_TEXT=1.5.0
 
 # seconds_or <value> <default>: the value where it is a whole number of
 # seconds, read in base 10, else the default.

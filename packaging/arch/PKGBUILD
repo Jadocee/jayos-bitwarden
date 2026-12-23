@@ -24,9 +24,9 @@
 # whose diff nobody can read.
 
 pkgname=jayos-bitwarden
-pkgver=1.4.0
+pkgver=1.5.0
 pkgrel=1
-pkgdesc="The Bitwarden vault for the JayOS shell: sign-in, unlock with the master password, a PIN or a face, and lock, the items without their secrets, an item viewed, edited and made, folders, organisations, the trash and attachments, a secret copied and cleared, Send, SSH keys made and put in the session's agent, and Secrets Manager, from the command the shell runs"
+pkgdesc="The Bitwarden vault for the JayOS shell: sign-in, unlock with the master password, a PIN or a face, and lock, the items without their secrets, an item viewed, edited and made, folders, organisations, the trash and attachments, a secret copied and cleared, Send, SSH keys made and put in the session's agent, held sealed while offline, and Secrets Manager, from the command the shell runs"
 # A bash script, and the two helpers, which are compiled.
 arch=('x86_64' 'aarch64')
 url="https://github.com/Jadocee/jayos-bitwarden"
