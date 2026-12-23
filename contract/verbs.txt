@@ -41,6 +41,10 @@ ssh-add
 ssh-remove
 ssh-create
 ssh-import
+ssh-discard
+offline-upload
+offline-key-forget
+offline-key-rotate
 generate
 sends
 send-create

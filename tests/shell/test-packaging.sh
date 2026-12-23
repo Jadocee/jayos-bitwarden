@@ -376,12 +376,13 @@ declare -A PROVIDES=(
     [systemd]="busctl journalctl loginctl systemctl systemd-run"
     [bws]="bws"
     [libsecret]="secret-tool"
+    [curl]="curl"
 )
 declare -A OWNER=()
 for p in "${!PROVIDES[@]}"; do
     for c in ${PROVIDES[$p]}; do OWNER[$c]=$p; done
 done
-STANDINS=(bw wl-copy wl-paste cliphist ssh-add systemctl bws secret-tool)
+STANDINS=(bw wl-copy wl-paste cliphist ssh-add systemctl bws secret-tool curl)
 
 TOUR="$WORK/tour"
 TRACE="$TOUR/trace"
@@ -475,6 +476,9 @@ EOF
 )"
 standin ssh-add 'case "$*" in *-L*) printf "%s\n" "$TOUR_PUB" ;; *" -") cat >/dev/null ;; esac; exit 0'
 standin systemctl '[[ "$*" == "--user show-environment" ]] && printf "SSH_AUTH_SOCK=%s\n" "$SOCK"; exit 0'
+# curl, the probe of whether the server can be reached: never the machine's,
+# which would reach the network, and a server that answers.
+standin curl 'printf 200; exit 0'
 
 # A shim for each command of every package depends and optdepends name, but
 # the stand-ins: it writes down its name and runs the machine's program,

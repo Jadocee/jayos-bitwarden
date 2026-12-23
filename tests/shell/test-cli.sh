@@ -82,7 +82,8 @@ KNOBS=(BW_STATUS BW_ERR BW_KEY BW_RC BW_ITEM BW_NOTES BW_VALUE BW_LIST BW_LIST_F
        SM_TOKEN_GIVEN SM_SERVER KEY_DIR SECRET_DENY SMH_ERR SMH_OUT SM_HELPER
        BW_LIVE_KEY BW_PIN_AFTER_RESTART BW_FACE BW_FACE_SERVICE FACE_SAYS FACE_RING_DENY BW_TRASH BW_FOLDERS
        BW_ORGS BW_COLLECTIONS BW_SENDS BW_SEND BW_SEND_ACCESS BW_SEND_PASSWORD_IS BW_SEND_PASSWORD
-       XDG_DOWNLOAD_DIR UNLOCK_HELPER SAVE_DIR)
+       XDG_DOWNLOAD_DIR UNLOCK_HELPER SAVE_DIR BW_OFFLINE_KEYS CURL_SAYS REACH UPLOAD_WHY UPLOADED LEFT
+       http_proxy https_proxy HTTPS_PROXY ALL_PROXY no_proxy BW_VAULT BW_VAULT_UNREAD)
 unset "${KNOBS[@]}" SSH_AGENT_PID
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/jayos-bitwarden-cli.XXXXXX")" || exit 2
@@ -120,6 +121,9 @@ step() { printf '\n%s\n' "$1"; }
 # The four keys every status-shaped answer ends with, as they are with no PIN
 # set and no face held: A PIN OR A FACE's cases below set them.
 HELD=',"pinSet":false,"pin":false,"pinTries":5,"face":false'
+# The three status puts after server from 1.5.0, as they are with the server
+# reached, no key held and no offline key: OFFLINE's cases below set them.
+REACHED=',"offline":false,"pendingKeys":0,"offlineKey":"none"'
 # contract_list <file>: a contract file's list, its header left out.
 contract_list() { grep -vE '^[[:space:]]*(#|$)' "$CONTRACT/$1"; }
 
@@ -154,7 +158,7 @@ machine_path() {
     printf '%s' "$out"
 }
 
-LEFT_OUT=(bw wl-copy wl-paste cliphist ssh-add ssh-agent systemctl ssh-keygen bws secret-tool)
+LEFT_OUT=(bw wl-copy wl-paste cliphist ssh-add ssh-agent systemctl ssh-keygen bws secret-tool curl)
 SYS=$(machine_path "$WORK/sys" "${LEFT_OUT[@]}")
 SYS_NOJQ=$(machine_path "$WORK/sys-nojq" "${LEFT_OUT[@]}" jq)
 
@@ -169,8 +173,9 @@ export CLIP="$WORK/clip" HIST="$WORK/hist"
 export STDIN_LOG="$WORK/stdin.log" MADE="$WORK/made.json" EDITED="$WORK/edited.json"
 export BWS_LOG="$WORK/bws.log" KEYRING="$WORK/keyring" KEYGEN_LOG="$WORK/ssh-keygen.log" SMH_LOG="$WORK/sm-helper.log"
 # What the unlock helper was handed, and the stand-in keyring a face's key is
-# kept in.
-export UNLOCK_LOG="$WORK/unlock.log" FACE_RING="$WORK/face-ring"
+# kept in; and every probe of a server, with its argv and the proxy its
+# environment held.
+export UNLOCK_LOG="$WORK/unlock.log" FACE_RING="$WORK/face-ring" CURL_LOG="$WORK/curl.log"
 : > "$ARGV_LOG"
 : > "$STDIN_LOG"
 
@@ -190,6 +195,38 @@ entry=$(printf 'argv:'; printf ' %s' "$@"; printf '\n'
         printf 'session: %s' "${BW_SESSION:-}")
 printf '%s\n' "$entry" >> "$BW_LOG"
 printf 'bw %s\n' "$*" >> "$ARGV_LOG"
+# BW_VAULT, where a case names one, is a vault of several items, a file each
+# named by its id: get item reads one, list items lists them all, create
+# item adds one under a new id and delete item takes one away, so that what
+# one verb made the next can read, as the offline cases need.
+if [[ -n "${BW_VAULT:-}" ]]; then
+    case "$1 ${2:-}" in
+        "get item")
+            # BW_VAULT_UNREAD: an SSH key just made that bw does not give back,
+            # as a request that reached the server and a cache not yet
+            # written would leave it.
+            [[ -n "${BW_VAULT_UNREAD:-}" && "${3:-}" == made-* ]] \
+                && [[ "$(jq -r .type "$BW_VAULT/$3.json" 2>/dev/null)" == 5 ]] && { echo "Not found." >&2; exit 1; }
+            [[ -f "$BW_VAULT/${3:-}.json" ]] || { echo "Not found." >&2; exit 1; }
+            cat "$BW_VAULT/$3.json"; exit 0 ;;
+        "list items")
+            [[ "${3:-}" == --archived || "${3:-}" == --trash ]] && { echo '[]'; exit 0; }
+            shopt -s nullglob; files=("$BW_VAULT"/*.json)
+            if (( ${#files[@]} )); then jq -cs . "${files[@]}"; else echo '[]'; fi; exit 0 ;;
+        "create item")
+            in=$(cat)
+            printf 'create: %s\n' "$in" >> "$STDIN_LOG"
+            [[ -n "${BW_ERR:-}" ]] && { printf '%s\n' "$BW_ERR" >&2; exit 1; }
+            json=$(printf '%s' "$in" | base64 -d 2>/dev/null) || { echo "Error parsing the encoded request data." >&2; exit 1; }
+            n=$(( $(find "$BW_VAULT" -name '*.json' | wc -l) + 1 ))
+            while [[ -e "$BW_VAULT/made-$n.json" ]]; do n=$((n + 1)); done
+            printf '%s' "$json" | jq -c --arg id "made-$n" '. + {id: $id, object: "item"}' > "$BW_VAULT/made-$n.json"
+            cat "$BW_VAULT/made-$n.json"; exit 0 ;;
+        "delete item")
+            [[ -f "$BW_VAULT/${3:-}.json" ]] || { echo "Not found." >&2; exit 1; }
+            rm -f "$BW_VAULT/$3.json"; exit 0 ;;
+    esac
+fi
 case "$1 ${2:-}" in
     "status "*)       printf '%s' "${BW_STATUS:-}"; exit 0 ;;
     "login --apikey") [[ -n "${BW_ERR:-}" ]] && printf '%s\n' "$BW_ERR" >&2; exit "${BW_RC:-0}" ;;
@@ -356,6 +393,27 @@ case "$1 ${2:-}" in
                       ( umask 077; printf 'SENT-FILE-BYTES' > "$out" ); echo "Saved $out"; exit 0 ;;
 esac
 exit 1
+STUB
+
+# curl, as the probe runs it (OFFLINE in the command): it writes down its
+# argv and the proxy its environment held, then answers as CURL_SAYS says --
+# online, the default, an HTTP status from the server; offline, curl's own
+# "couldn't connect", with no status; hang, a server that never answers,
+# which only the command's own bounds end; and refused, a proxy that refuses
+# the tunnel, curl's 56 with the proxy's 403 and no server status.
+cat > "$FAKE/curl" <<'STUB'
+#!/usr/bin/env bash
+{ printf 'argv:'; printf ' %s' "$@"; printf '\n'
+  printf 'env: https_proxy=%s\n' "${https_proxy:-${HTTPS_PROXY:-}}"; } >> "$CURL_LOG"
+printf 'curl %s\n' "$*" >> "$ARGV_LOG"
+case "${CURL_SAYS:-online}" in
+    online) printf '200'; exit 0 ;;
+    notfound) printf '404'; exit 0 ;;
+    offline) printf '000'; exit 7 ;;
+    refused) printf '000'; exit 56 ;;
+    hang) sleep 60; printf '000'; exit 28 ;;
+esac
+exit 2
 STUB
 
 # A clipboard made of files. CLIP holds what the selection offers, one file
@@ -686,7 +744,8 @@ run() {
                    QS_LOGIND_RUNTIME="${LOGIND:-$WORK/no-logind}" BW_LOG="$BW_LOG" ARGV_LOG="$ARGV_LOG"
                    SSHADD_LOG="$SSHADD_LOG" SLEEP_LOG="$SLEEP_LOG" CLIP="$CLIP" HIST="$HIST"
                    STDIN_LOG="$STDIN_LOG" MADE="$MADE" EDITED="$EDITED" BWS_LOG="$BWS_LOG" KEYRING="$KEYRING"
-                   KEYGEN_LOG="$KEYGEN_LOG" SMH_LOG="$SMH_LOG" UNLOCK_LOG="$UNLOCK_LOG" FACE_RING="$FACE_RING")
+                   KEYGEN_LOG="$KEYGEN_LOG" SMH_LOG="$SMH_LOG" UNLOCK_LOG="$UNLOCK_LOG" FACE_RING="$FACE_RING"
+                   CURL_LOG="$CURL_LOG")
     [[ -n "${NO_RUNTIME:-}" ]] || envs+=(XDG_RUNTIME_DIR="${RUNTIME_DIR:-$RT}")
     for k in "${KNOBS[@]}"; do
         [[ -n "${!k+set}" ]] && envs+=("$k=${!k}")
@@ -706,11 +765,18 @@ run() {
         while IFS= read -r k; do printf '%s\t%s\n' "$1" "$k"; done < "$WORK/out" >> "$WORK/corpus-new"
     fi
 }
-argv_of() { sed -n 's/^argv: //p' "$BW_LOG" | paste -sd '|' -; }
+# bw's argv, a run's every call but the probe's own `bw config server`, which
+# asks where the server is before a verb that needs it (OFFLINE in the
+# command) and has cases of its own below: argv_all keeps it.
+argv_all() { sed -n 's/^argv: //p' "$BW_LOG" | paste -sd '|' -; }
+argv_of() { sed -n 's/^argv: //p' "$BW_LOG" | grep -vx 'config server' | paste -sd '|' -; }
 # The same, sorted: the bw a pipeline starts together, bw encode and the bw
 # it feeds, write down their argv in whichever order the scheduler runs them.
-argv_sorted() { sed -n 's/^argv: //p' "$BW_LOG" | LC_ALL=C sort | paste -sd '|' -; }
-env_of()  { sed -n 's/^env: //p' "$BW_LOG" | head -n1; }
+argv_sorted() { sed -n 's/^argv: //p' "$BW_LOG" | grep -vx 'config server' | LC_ALL=C sort | paste -sd '|' -; }
+# The session of the first bw that is not the probe's.
+session_of() { awk '/^argv: / { probe = ($0 == "argv: config server") } /^session: / && !probe { sub(/^session: ?/, ""); print; exit }' "$BW_LOG"; }
+# The environment of the first bw that is not the probe's.
+env_of()  { awk '/^argv: / { probe = ($0 == "argv: config server") } /^env: / && !probe { sub(/^env: /, ""); print; exit }' "$BW_LOG"; }
 # A session the command takes as live, an expiry the seconds given from now.
 session_for() { mkdir -p "${SESSION%/*}"; printf '%s\nKEY\n' "$(( $(date +%s) + $1 ))" > "$SESSION"; }
 is_there() { if [[ -e "$1" ]]; then echo present; else echo absent; fi; }
@@ -935,7 +1001,7 @@ check "a password: bw get password, said copied, and exit 0" "password copied|0|
 check "on the clipboard, marked sensitive" "$SECRET|present" \
     "$(cat "$CLIP/text__plain" 2>/dev/null)|$(is_there "$CLIP/.sensitive")"
 check "and the session's key reached bw in its environment, never its argv" "KEY|0" \
-    "$(sed -n 's/^session: //p' "$BW_LOG" | head -n1)|$(grep -c ' KEY' "$ARGV_LOG")"
+    "$(session_of)|$(grep -c ' KEY' "$ARGV_LOG")"
 cleared=""
 for _ in $(seq 150); do
     [[ -f "$CLIP/text__plain" ]] || { cleared=yes; break; }
@@ -1186,11 +1252,11 @@ check "an object that names no state: unknown, not unauthenticated" "$(unknown "
 step "what status says when bw answers"
 BW_STATUS='{"status":"locked","userEmail":"a@b.c","lastSync":"2026-10-01T00:00:00.000Z"}' run "" status
 check "locked: locked, with the account" \
-    '{"installed":true,"state":"locked","email":"a@b.c","lastSync":"2026-10-01T00:00:00.000Z","server":""'"$HELD"'}' "$OUT"
+    '{"installed":true,"state":"locked","email":"a@b.c","lastSync":"2026-10-01T00:00:00.000Z","server":""'"$REACHED$HELD"'}' "$OUT"
 session_for 3600
 BW_STATUS='{"status":"locked","userEmail":"a@b.c"}' run "" status
 check "locked beside a live session: unlocked, as before" \
-    '{"installed":true,"state":"unlocked","email":"a@b.c","lastSync":"","server":""'"$HELD"'}' "$OUT"
+    '{"installed":true,"state":"unlocked","email":"a@b.c","lastSync":"","server":""'"$REACHED$HELD"'}' "$OUT"
 session_for -5
 BW_STATUS='{"status":"locked","userEmail":"a@b.c"}' run "" status
 check "beside a session past its idle time: locked, and the session gone" "locked|absent" \
@@ -1198,7 +1264,7 @@ check "beside a session past its idle time: locked, and the session gone" "locke
 session_for 3600
 BW_STATUS='{"status":"unauthenticated"}' run "" status
 check "unauthenticated: unauthenticated, even beside a session" \
-    '{"installed":true,"state":"unauthenticated","email":"","lastSync":"","server":""'"$HELD"'}' "$OUT"
+    '{"installed":true,"state":"unauthenticated","email":"","lastSync":"","server":""'"$REACHED$HELD"'}' "$OUT"
 rm -f "$SESSION"
 BW_STATUS='{"status":"migrating"}' run "" status
 check "a word this does not know goes through as bw said it" "migrating" "$(jq -r .state <<< "$OUT" 2>&1)"
@@ -1332,7 +1398,7 @@ run "" sync
 AFTER=$(date +%s)
 check "and one that works says synced and nothing on stderr, and exits 0" "synced||0|sync" "$OUT|$ERRS|$ST|$(argv_of)"
 check "  with the session in bw's environment, and its idle time begun again" "KEY|yes" \
-    "$(sed -n 's/^session: //p' "$BW_LOG" | head -n1)|$(expiry_is 900 "$SESSION" "$BEFORE" "$AFTER")"
+    "$(session_of)|$(expiry_is 900 "$SESSION" "$BEFORE" "$AFTER")"
 rm -f "$SESSION"
 run "" sync
 check "a locked vault syncs nothing, and says to unlock it" "1|The vault has locked, so unlock it to go on.|" \
@@ -1444,7 +1510,7 @@ RUNTIME_DIR="$RT2" BW_LOCK_ON=never BW_STATUS='{"status":"locked","userEmail":"a
 check "after a restart, a new runtime directory, the vault is still unlocked" "unlocked" "$(jq -r .state <<< "$OUT" 2>&1)"
 RUNTIME_DIR="$RT2" BW_LOCK_ON=never BW_LIST='[{"id":"x","name":"X","type":1}]' run "" list
 check "  and lists with the kept key, handed to bw in its environment alone" "x|NEVERKEY|0" \
-    "$(jq -r '.[0].id' <<< "$OUT" 2>&1)|$(sed -n 's/^session: //p' "$BW_LOG" | head -n1)|$(grep -c NEVERKEY "$ARGV_LOG")"
+    "$(jq -r '.[0].id' <<< "$OUT" 2>&1)|$(session_of)|$(grep -c NEVERKEY "$ARGV_LOG")"
 printf '%s\nNEVERKEY\n' "$(( $(date +%s) - 5 ))" > "$KEPT"
 BW_LOCK_ON=never BW_STATUS='{"status":"locked"}' run "" status
 check "  past its idle time it is still unlocked, never having an idle lock" "unlocked|present" \
@@ -1686,7 +1752,7 @@ check "a vault of 1200 items, past one argument's 128 KiB, lists whole beside it
 FULL='[{"id":"f-1","type":1,"name":"Mail","favorite":true,"folderId":"fold-1","login":{"username":"me@example.org","password":"pa55","totp":"otpauth://totp/x?secret=ABC","uris":[{"uri":"https://mail.example.org"},{"uri":"https://other.example.org"}]},"notes":"the notes"}]'
 BW_LIST="$FULL" run "" list
 check "a login: its name, username, first address, a TOTP's presence, kind, star and folder" \
-    '{"id":"f-1","name":"Mail","username":"me@example.org","uri":"https://mail.example.org","totp":true,"type":1,"favorite":true,"archived":false,"folderId":"fold-1","publicKey":"","fingerprint":"","loaded":false,"allowed":false,"organizationId":"","collectionIds":[],"attachments":0}' \
+    '{"id":"f-1","name":"Mail","username":"me@example.org","uri":"https://mail.example.org","totp":true,"type":1,"favorite":true,"archived":false,"folderId":"fold-1","publicKey":"","fingerprint":"","loaded":false,"allowed":false,"organizationId":"","collectionIds":[],"attachments":0,"pending":false}' \
     "$(jq -c '.[0]' <<< "$OUT" 2>&1)"
 check "  and none of its secrets: no password, no TOTP seed, no notes" "0|0|0" \
     "$(grep -c pa55 <<< "$OUT")|$(grep -c 'secret=ABC' <<< "$OUT")|$(grep -c 'the notes' <<< "$OUT")"
@@ -2282,7 +2348,7 @@ run "" generate
 check "no flags: all four kinds of character, which bw's own default is not" \
     "0|generate --uppercase --lowercase --number --special" "$ST|$(argv_of)"
 check "  printed with one newline, with the vault locked, and no session handed to bw" "Gen3rated-Pa55word|1|" \
-    "$OUT|$(wc -l < "$WORK/out")|$(sed -n 's/^session: //p' "$BW_LOG" | head -n1)"
+    "$OUT|$(wc -l < "$WORK/out")|$(session_of)"
 check "--length 20 --upper --digits: those, as bw's own" "0|generate --length=20 --uppercase --number" \
     "$(gen_argv --length 20 --upper --digits)"
 check "--lower --special" "0|generate --lowercase --special" "$(gen_argv --lower --special)"
@@ -2363,7 +2429,7 @@ RUN_PATH="$(fake_without bws secret-tool):$SYS" run "" sm-status
 check "  nor secret-tool, which it does not need to answer" '0|{"installed":false,"token":false,"server":""}' "$ST|$OUT"
 BW_SERVER=https://vault.example.org run "" sm-status
 check "the server: the vault's own, as bw config server says it" '{"installed":true,"token":false,"server":"https://vault.example.org"}|config server' \
-    "$OUT|$(argv_of)"
+    "$OUT|$(argv_all)"
 BW_SERVER=https://bitwarden.com run "" sm-status
 check "  none for bw's https://bitwarden.com, the US cloud, where bws goes by itself" '""' "$(jq -c .server <<< "$OUT")"
 BW_SM_SERVER=https://sm.example.org/ BW_SERVER=https://vault.example.org run "" sm-status
@@ -2849,6 +2915,307 @@ else
     clean_unlocks
 fi
 
+# ── offline ──────────────────────────────────────────────────────────────────
+#
+# OFFLINE in the command: the probe, through the stand-in curl, what status
+# says of it, and every verb that needs the server refused at once with the
+# reason and nothing changed, while the reading verbs read on; then HELD
+# KEYS, with the real unlock helper where one is built: the offline key made
+# at an unlock, a key held offline, sealed so that only the vault opens it,
+# listed, loaded, refused when the key on the disk was changed, uploaded,
+# discarded, and the offline key rotated and forgotten.
+OFFLINE_SAYS="The Bitwarden server cannot be reached from this computer, so nothing was changed. Try again once it is online."
+OFFKEY="$KEPT_DIR/offline-key"
+OFFCHANGED="$KEPT_DIR/offline-key-changed"
+HELDD="$KEPT_DIR/held"
+reach_of() { jq -r '"\(.offline) \(.pendingKeys) \(.offlineKey)"' <<< "$OUT" 2>/dev/null; }
+probe_args() { sed -n 's/^argv: //p' "$CURL_LOG" | tail -n1; }
+vault_count() { find "$VAULT" -name '*.json' | wc -l; }
+
+step "offline: the probe, and what status says of it"
+rm -f "${SESSION:?}"
+: > "$CURL_LOG"
+BW_STATUS='{"status":"locked","serverUrl":null}' run "" status
+check "online: offline false, nothing held, no offline key" "false 0 none" "$(reach_of)"
+check "  the cloud's API asked, with no curlrc, bounded, http or https alone, no redirect, and nothing sent of the vault's" \
+    "-q --silent --output /dev/null --write-out %{http_code} --connect-timeout 2 --max-time 3 --proto =http,https --max-redirs 0 --user-agent jayos-bitwarden -- https://api.bitwarden.com/alive" \
+    "$(probe_args)"
+CURL_SAYS=offline BW_STATUS='{"status":"locked","lastSync":"2026-12-20T00:00:00.000Z","serverUrl":"https://vault.example.org"}' run "" status
+check "offline: offline true, the vault's age still said, and a self-hosted server's /api/alive asked" \
+    "true 0 none|2026-12-20T00:00:00.000Z|https://vault.example.org/api/alive" \
+    "$(reach_of)|$(jq -r .lastSync <<< "$OUT")|$(probe_args | awk '{ print $NF }')"
+CURL_SAYS=notfound BW_STATUS='{"status":"locked","serverUrl":"https://vault.bitwarden.eu"}' run "" status
+check "any answer of the server's is online, a 404 among them, and the EU cloud's API is asked" \
+    "false|https://api.bitwarden.eu/alive" "$(jq -r .offline <<< "$OUT")|$(probe_args | awk '{ print $NF }')"
+CURL_SAYS=refused BW_STATUS='{"status":"locked","serverUrl":"https://vault.example.org"}' run "" status
+check "a proxy that refuses the tunnel is offline" "true" "$(jq -r .offline <<< "$OUT")"
+BW_STATUS='{"status":"locked","serverUrl":"https://me:secret@vault.example.org"}' run "" status
+check "an address's user and password are never sent" "https://vault.example.org/api/alive|0" \
+    "$(probe_args | awk '{ print $NF }')|$(grep -c secret "$CURL_LOG")"
+https_proxy=http://proxy.example.org:3128 BW_STATUS='{"status":"locked"}' run "" status
+check "the proxy in the environment reaches curl, which goes the way bw's own requests go" \
+    "https_proxy=http://proxy.example.org:3128" "$(sed -n 's/^env: //p' "$CURL_LOG" | tail -n1)"
+RUN_PATH="$(fake_without curl):$SYS" BW_STATUS='{"status":"locked"}' run "" status
+check "with no curl: null, nobody can tell" "null" "$(jq -r .offline <<< "$OUT")"
+T0=$(date +%s)
+CURL_SAYS=hang BW_STATUS='{"status":"locked","serverUrl":"https://vault.example.org"}' run "" status
+T1=$(date +%s)
+check "a server that never answers: offline, in no more than the probe's bound and a second" \
+    "true|yes" "$(jq -r .offline <<< "$OUT")|$( (( T1 - T0 <= 5 )) && echo yes || echo "no, $(( T1 - T0 ))s")"
+check "  one probe a run, and status asks bw nothing more for it" "status" "$(argv_all)"
+
+step "offline: every verb that needs the server, refused at once with nothing changed"
+session_for 3600
+mkdir -p "$WORK/offline-attach"
+printf 'x' > "$WORK/offline-attach/f.txt"
+for line in "archive i-1" "unarchive i-1" "delete i-1" "restore i-1" "edit i-1" "create" "move i-1 fold-1" \
+            "folder-create Work" "folder-rename f-1 Work" "folder-delete f-1" "share i-1 org-1 col-1" \
+            "collections-set i-1 col-1" "attachment-add i-1 $WORK/offline-attach/f.txt" \
+            "attachment-save i-1 att-1 $WORK/offline-attach/new.txt" "attachment-delete i-1 att-1" \
+            "send-create" "send-edit s-1" "send-delete s-1" "send-remove-password s-1" \
+            "send-receive https://send.example.org/#a/b" "sync" "offline-upload" "offline-key-forget" "offline-key-rotate"; do
+    read -ra words <<< "$line"
+    : > "$STDIN_LOG"
+    CURL_SAYS=offline run '{"name":"x","type":"text","text":"t","deletionDays":1}' "${words[@]}"
+    check "${words[0]}: the reason, 1, and bw asked nothing but where the server is" \
+        "1|$OFFLINE_SAYS||" "$ST|$ERRS|$(argv_of)|$(cat "$STDIN_LOG")"
+done
+check "  and nothing saved where attachment-save was asked to" "absent" "$(is_there "$WORK/offline-attach/new.txt")"
+CURL_SAYS=offline run $'me@example.org\nhunter2\n\n\n' login
+check "login: unauthenticated with the reason, and bw never asked to sign in" \
+    "unauthenticated|$OFFLINE_SAYS|" "$(jq -r .state <<< "$OUT")|$(jq -r .message <<< "$OUT")|$(argv_of)"
+CURL_SAYS=offline run $'id\nsecret\nhunter2\n' apikey
+check "apikey: the same" "unauthenticated|$OFFLINE_SAYS|" "$(jq -r .state <<< "$OUT")|$(jq -r .message <<< "$OUT")|$(argv_of)"
+printf '0.good-token' > "$KEYRING"
+: > "$BWS_LOG"
+CURL_SAYS=offline run "" sm-projects
+check "an sm- verb: the Secrets Manager's own reason, and bws not run" \
+    "1|The Secrets Manager server cannot be reached from this computer, so nothing was done. Try again once it is online.|" \
+    "$ST|$ERRS|$(cat "$BWS_LOG")"
+rm -f "${KEYRING:?}"
+RUN_PATH="$(fake_without curl):$SYS" BW_RC=0 run "" archive i-1
+check "with no curl, nobody can tell, so the verb runs as it did" "0|archived" "$ST|$OUT"
+
+step "offline: the reading verbs read on"
+READ_ITEM='{"id":"i-1","type":1,"name":"Mail","login":{"username":"me","password":"pw","totp":"JBSWY3DPEHPK3PXP"}}'
+: > "$CURL_LOG"
+CURL_SAYS=offline BW_LIST='[{"id":"i-1","type":1,"name":"Mail"}]' run "" list
+check "list" "i-1|false" "$(jq -r '.[0] | "\(.id)|\(.pending)"' <<< "$OUT" 2>&1)"
+CURL_SAYS=offline BW_ITEM="$READ_ITEM" run "" item i-1
+check "item" "0|Mail" "$ST|$(jq -r .name <<< "$OUT" 2>&1)"
+CURL_SAYS=offline BW_ITEM="$READ_ITEM" run "" reveal i-1 password
+check "reveal" "0|pw" "$ST|$OUT"
+CURL_SAYS=offline BW_VALUE=123456 run "" totp i-1
+check "totp" "0|123456" "$ST|$OUT"
+check "  and no probe was asked for any of them" "" "$(cat "$CURL_LOG")"
+CURL_SAYS=offline BW_KEY=KEY2 run $'hunter2\n' unlock
+check "unlock with the master password, from bw's cache" "unlocked" "$(jq -r .state <<< "$OUT")"
+
+step "offline: with no offline key, a new SSH key is refused and nothing is made"
+if [[ -z "$REAL_SSH_KEYGEN" ]]; then
+    skip "ssh-create offline with no key not exercised: no ssh-keygen (openssh)"
+else
+    session_for 3600
+    rm -rf "${HELDD:?}" "${OFFKEY:?}"
+    : > "$KEYGEN_LOG"
+    CURL_SAYS=offline run '{"name":"Deploy"}' ssh-create
+    check "refused in plain words, ssh-keygen never run, nothing held" \
+        "1|This computer cannot reach the Bitwarden server, and it has no offline key to hold a new SSH key with, so nothing was made. Turn on adding SSH keys offline and unlock once while online, or try again once it is online.||absent" \
+        "$ST|$ERRS|$(cat "$KEYGEN_LOG")|$(is_there "$HELDD")"
+fi
+
+step "offline, with the real jayos-bitwarden-unlock: the offline key and the keys held under it"
+if [[ -z "$REAL_UNLOCK" || -z "$REAL_SSH_KEYGEN" ]]; then
+    skip "the offline key and held keys not exercised: no unlock helper built under sm/target, or no ssh-keygen"
+else
+    VAULT="$WORK/vault"
+    rm -rf "${VAULT:?}"
+    mkdir -p "$VAULT"
+    LAID_CLI=$CLI
+    CLI="$REAL/bin/jayos-bitwarden"
+    export BW_VAULT="$VAULT"
+    clean_unlocks
+    rm -rf "${HELDD:?}" "${OFFKEY:?}" "${OFFCHANGED:?}"
+    : > "$ARGV_LOG"; : > "$STDIN_LOG"
+    BW_KEY=KEY run $'hunter2\n' unlock
+    check "an unlock with the setting off makes no offline key" "unlocked|absent|0" \
+        "$(jq -r .state <<< "$OUT")|$(is_there "$OFFKEY")|$(vault_count)"
+    CURL_SAYS=offline BW_OFFLINE_KEYS=1 BW_KEY=KEY run $'hunter2\n' unlock
+    check "  nor one offline with it on" "unlocked|absent|0" \
+        "$(jq -r .state <<< "$OUT")|$(is_there "$OFFKEY")|$(vault_count)"
+    BW_OFFLINE_KEYS=1 BW_KEY=KEY run $'hunter2\n' unlock
+    NOTE="$VAULT/made-1.json"
+    check "an unlock online with it on: a secure note, named for this computer, marked as this package's" \
+        "unlocked|2|JayOS offline key ($(uname -n))|offline-key 1" \
+        "$(jq -r .state <<< "$OUT")|$(jq -r .type "$NOTE" 2>&1)|$(jq -r .name "$NOTE" 2>&1)|$(jq -r '.fields[] | select(.name == "jayos-bitwarden") | .value' "$NOTE" 2>&1)"
+    OFF_PRIV=$(jq -r '.fields[] | select(.name == "privateKey") | .value' "$NOTE")
+    OFF_PUB=$(jq -r '.fields[] | select(.name == "publicKey") | .value' "$NOTE")
+    check "  its private half a hidden field, and the key file the public half and the item's id alone, 0600" \
+        "1|made-1|$OFF_PUB|600|0" \
+        "$(jq -r '.fields[] | select(.name == "privateKey") | .type' "$NOTE")|$(jq -r .id "$OFFKEY")|$(jq -r .publicKey "$OFFKEY")|$(mode_of "$OFFKEY")|$(grep -cF "$OFF_PRIV" "$OFFKEY")"
+    check "  the private half in no argv, and none of the template's examples kept" "0|null" \
+        "$(grep -cF "$OFF_PRIV" "$ARGV_LOG")|$(jq -c .login "$NOTE")"
+    BW_OFFLINE_KEYS=1 BW_KEY=KEY run $'hunter2\n' unlock
+    check "  a second unlock makes no second" "1" "$(vault_count)"
+    BW_STATUS='{"status":"locked"}' run "" status
+    check "status: ready" "false 0 ready" "$(reach_of)"
+
+    : > "$ARGV_LOG"; : > "$KEYGEN_LOG"; : > "$STDIN_LOG"
+    CURL_SAYS=offline run '{"name":"Laptop","comment":"held@example.org","notes":"made on the train"}' ssh-create
+    HID=$(jq -r .id <<< "$OUT" 2>/dev/null)
+    HFILE="$HELDD/$HID.sealed"
+    HPUB=$(jq -r .publicKey <<< "$OUT" 2>/dev/null)
+    check "ssh-create offline: held, a held id, pending, its public half and fingerprint" \
+        "0|yes|true|ssh-ed25519|held@example.org|SHA256" \
+        "$ST|$([[ "$HID" =~ ^held-[0-9a-f]{16}$ ]] && echo yes || echo "$HID")|$(jq -r .pending <<< "$OUT")|$(cut -d' ' -f1 <<< "$HPUB")|$(cut -d' ' -f3 <<< "$HPUB")|$(jq -r .fingerprint <<< "$OUT" | cut -d: -f1)"
+    check "  no item made, the file 0600 in a directory of 0700, sealed for a held key" \
+        "0|600|700|JBH1" "$(grep -c '^create' "$STDIN_LOG")|$(mode_of "$HFILE")|$(mode_of "$HELDD")|$(head -c4 "$HFILE")"
+    check "  nothing of the key readable in it: not its private half, its name or its public half" "0|0|0" \
+        "$(grep -c 'PRIVATE KEY' "$HFILE")|$(grep -c Laptop "$HFILE")|$(grep -cF "$(cut -d' ' -f2 <<< "$HPUB")" "$HFILE")"
+    check "  the vault's private half and the key in no argv, and nothing left in the state directory" "0|0|" \
+        "$(grep -cF "$OFF_PRIV" "$ARGV_LOG")|$(grep -c 'PRIVATE KEY' "$ARGV_LOG")|$(left_behind)"
+    BW_STATUS='{"status":"locked"}' CURL_SAYS=offline run "" status
+    check "status: offline, one held" "true 1 ready" "$(reach_of)"
+    CURL_SAYS=offline run "" list
+    check "list: the held key, pending, with its name, public half and kind, and no private half" \
+        "$HID|true|Laptop|$HPUB|5|0" \
+        "$(jq -r --arg id "$HID" '.[] | select(.id == $id) | "\(.id)|\(.pending)|\(.name)|\(.publicKey)|\(.type)"' <<< "$OUT" 2>&1)|$(grep -c 'PRIVATE KEY' <<< "$OUT")"
+    check "  the vault's own rows pending false" "false" \
+        "$(jq -r '[.[] | select(.id | startswith("held-") | not) | .pending] | unique | map(tostring) | join(" ")' <<< "$OUT")"
+    reset_clip
+    CURL_SAYS=offline run "" copy "$HID" publickey
+    check "its public half copies" "publickey copied|$HPUB" "$OUT|$(cat "$CLIP/text__plain" 2>/dev/null)"
+    CURL_SAYS=offline run "" copy "$HID" password
+    check "  and nothing else of it" "1|A held SSH key gives its publickey or fingerprint until it is uploaded." "$ST|$ERRS"
+    if [[ -n "$REAL_SSH_ADD" && -n "$REAL_SSH_AGENT" ]]; then
+        AGENT="$WORK/agent-offline.sock"
+        AGENT_PID=$("$REAL_SSH_AGENT" -a "$AGENT" -s | sed -n 's/^SSH_AGENT_PID=\([0-9]*\);.*/\1/p')
+        SSH_AUTH_SOCK="$AGENT" CURL_SAYS=offline run "" ssh-add "$HID"
+        check "ssh-add: a held key into the agent at once, as an uploaded one goes" "added|held@example.org" \
+            "$OUT|$(SSH_AUTH_SOCK="$AGENT" "$REAL_SSH_ADD" -L 2>/dev/null | awk '{ print $3 }' | paste -sd' ' -)"
+        SSH_AUTH_SOCK="$AGENT" CURL_SAYS=offline run "" list
+        check "  and listed as loaded" "true" "$(jq -r --arg id "$HID" '.[] | select(.id == $id) | .loaded' <<< "$OUT")"
+    else
+        skip "a held key into the agent not exercised: no ssh-agent or ssh-add (openssh)"
+    fi
+    rm -f "${SESSION:?}"
+    CURL_SAYS=offline run "" ssh-add "$HID"
+    check "a locked vault opens no held key" "1|$LOCKED_SAYS" "$ST|$ERRS"
+    session_for 3600
+
+    # Somebody's own public half put in the key file.
+    THEIRS=$("$REAL_UNLOCK" offline-make | jq -r .publicKey)
+    jq -c --arg p "$THEIRS" '.publicKey = $p' "$OFFKEY" > "$OFFKEY.x" && mv "$OFFKEY.x" "$OFFKEY"
+    CURL_SAYS=offline run '{"name":"Second"}' ssh-create
+    check "a key file changed on the disk: nothing sealed to it, said, and still one held" \
+        "1|The offline key's public half on this computer is not the one the vault holds, so nothing was held. Unlock while online to set it right.|1" \
+        "$ST|$ERRS|$(find "$HELDD" -name '*.sealed' | wc -l)"
+    CURL_SAYS=offline BW_KEY=KEY run $'hunter2\n' unlock
+    check "  the next unlock, offline too, writes it again from the vault and leaves the mark" \
+        "unlocked|$OFF_PUB|present" "$(jq -r .state <<< "$OUT")|$(jq -r .publicKey "$OFFKEY")|$(is_there "$OFFCHANGED")"
+    BW_STATUS='{"status":"unlocked"}' CURL_SAYS=offline run "" status
+    check "  status: changed" "true 1 changed" "$(reach_of)"
+    CURL_SAYS=offline run '{"name":"Second"}' ssh-create
+    check "  and until the key is made new, nothing more is held" "1|1" "$ST|$(find "$HELDD" -name '*.sealed' | wc -l)"
+    rm -f "${OFFCHANGED:?}"
+    # A key file naming another item of the person's, one without the mark.
+    jq -nc --arg p "$OFF_PRIV" '{id: "note-9", type: 2, name: "Mine", fields: [{name: "privateKey", value: $p, type: 1}]}' \
+        > "$VAULT/note-9.json"
+    jq -c '.id = "note-9"' "$OFFKEY" > "$OFFKEY.x" && mv "$OFFKEY.x" "$OFFKEY"
+    CURL_SAYS=offline run '{"name":"Second"}' ssh-create
+    check "a key file naming an item without the mark: nothing read from it, nothing held" \
+        "1|The vault's offline key could not be read, so nothing was held.|1" \
+        "$ST|$ERRS|$(find "$HELDD" -name '*.sealed' | wc -l)"
+    jq -c '.id = "made-1"' "$OFFKEY" > "$OFFKEY.x" && mv "$OFFKEY.x" "$OFFKEY"
+    rm -f "${VAULT:?}/note-9.json"
+
+    run "" offline-key-rotate
+    check "rotate, while a key is held: refused" \
+        "1|SSH keys made offline are held here, sealed to this offline key, so upload or discard them first." "$ST|$ERRS"
+    run "" logout
+    check "logout, while a key is held: refused, saying so, reason held, nothing forgotten" \
+        "unlocked|held|present|present" \
+        "$(jq -r .state <<< "$OUT")|$(jq -r .reason <<< "$OUT")|$(is_there "$SESSION")|$(is_there "$HFILE")"
+
+    # A held file that does not open: somebody's, or sealed to a key gone.
+    printf 'JBH1%0100d' 0 > "$HELDD/held-00000000000000ff.sealed"
+    CURL_SAYS=offline run "" list
+    check "a held key that does not open: listed, pending, with no name, so it can be discarded" \
+        "held-00000000000000ff|true||" \
+        "$(jq -r '.[] | select(.id == "held-00000000000000ff") | "\(.id)|\(.pending)|\(.name)|\(.publicKey)"' <<< "$OUT")"
+    run "" ssh-discard held-00000000000000ff
+    check "  ssh-discard wipes it" "0|discarded|absent" "$ST|$OUT|$(is_there "$HELDD/held-00000000000000ff.sealed")"
+    run "" ssh-discard ../pin
+    check "  and takes nothing but a held id" "1|usage: jayos-bitwarden ssh-discard <held id>" "$ST|$ERRS"
+
+    BW_ERR="Something went wrong on the server." run "" offline-upload
+    check "an upload the server refuses: its reason, 1, and the key still held" \
+        "1|A held SSH key did not upload: Something went wrong on the server.|present" "$ST|$ERRS|$(is_there "$HFILE")"
+    BW_VAULT_UNREAD=1 run "" offline-upload
+    check "an upload made but not read back: said, 1, and the key still held" \
+        "1|A held SSH key was sent, but could not be read back from the vault, so it stays held until the next upload finds it.|present|1" \
+        "$ST|$ERRS|$(is_there "$HFILE")|$(grep -l '"type":5' "$VAULT"/*.json | wc -l)"
+    run "" offline-upload
+    MADE_SSH=$(grep -l '"type":5' "$VAULT"/*.json | head -n1)
+    check "  the next upload finds it by its public half, wipes the held copy, and makes no second" \
+        "1|absent" "$(grep -l '"type":5' "$VAULT"/*.json | wc -l)|$(is_there "$HFILE")"
+    check "offline-upload: the item as it was held, and the answer" \
+        '0|{"uploaded":1,"held":0}|absent|Laptop|made on the train' \
+        "$ST|$OUT|$(is_there "$HFILE")|$(jq -r .name "$MADE_SSH" 2>&1)|$(jq -r .notes "$MADE_SSH" 2>&1)"
+    check "  the item its whole key, as a key made online is" "$HPUB|-----BEGIN OPENSSH PRIVATE KEY-----" \
+        "$(jq -r .sshKey.publicKey "$MADE_SSH")|$(jq -r .sshKey.privateKey "$MADE_SSH" | head -n1)"
+    if [[ -n "${AGENT_PID:-}" ]]; then
+        MADE_ID=$(jq -r .id "$MADE_SSH")
+        check "  and the agent's copy now the new item's" "absent|present" \
+            "$(is_there "$RT/quickshell/bitwarden/ssh/$HID.pub")|$(is_there "$RT/quickshell/bitwarden/ssh/$MADE_ID.pub")"
+    fi
+
+    # A key held, and found in the vault already by its public half: a run
+    # that made it and stopped before it wiped the file.
+    CURL_SAYS=offline run '{"name":"Again"}' ssh-create
+    HID2=$(jq -r .id <<< "$OUT")
+    AGAIN_PUB=$(jq -r .publicKey <<< "$OUT")
+    jq -nc --arg p "$AGAIN_PUB" '{id: "ssh-already", type: 5, name: "Again", sshKey: {publicKey: $p}}' > "$VAULT/ssh-already.json"
+    COUNT_BEFORE=$(vault_count)
+    run "" sync
+    check "sync uploads too, and a key the vault has by its public half is not made twice" \
+        "0|synced|absent|$COUNT_BEFORE" "$ST|$OUT|$(is_there "$HELDD/$HID2.sealed")|$(vault_count)"
+
+    CURL_SAYS=offline run '{"name":"Gone"}' ssh-create
+    HID3=$(jq -r .id <<< "$OUT")
+    run "" logout --discard-held
+    check "logout --discard-held: the held key wiped, and signed out" "unauthenticated|absent" \
+        "$(jq -r .state <<< "$OUT")|$(is_there "$HELDD/$HID3.sealed")"
+    check "  the offline key's file kept, for the account's next sign-in here" "present" "$(is_there "$OFFKEY")"
+    run "" logout --everything
+    check "  and logout takes no other word" "logout takes --discard-held, or nothing." "$(jq -r .message <<< "$OUT")"
+
+    session_for 3600
+    run "" offline-key-rotate
+    NEW_ID=$(jq -r .id "$OFFKEY")
+    check "rotate: a new note, the key file its, and the old one put in the trash" \
+        "0|rotated|yes|absent" "$ST|$OUT|$([[ "$NEW_ID" != made-1 && -f "$VAULT/$NEW_ID.json" ]] && echo yes || echo "$NEW_ID")|$(is_there "$NOTE")"
+    run "" offline-key-forget
+    check "forget: the note in the trash and the key file gone" "0|forgotten|absent|absent" \
+        "$ST|$OUT|$(is_there "$VAULT/$NEW_ID.json")|$(is_there "$OFFKEY")"
+    BW_STATUS='{"status":"unlocked"}' run "" status
+    check "  status: none" "false 0 none" "$(reach_of)"
+
+    # The key file's note deleted in the vault with no key held: let go of.
+    BW_OFFLINE_KEYS=1 BW_KEY=KEY run $'hunter2\n' unlock
+    GONE_ID=$(jq -r .id "$OFFKEY" 2>/dev/null)
+    [[ -n "$GONE_ID" ]] && rm -f "${VAULT:?}/${GONE_ID:?}.json"
+    BW_KEY=KEY run $'hunter2\n' unlock
+    check "a key file whose note is gone, nothing held: let go of" "absent" "$(is_there "$OFFKEY")"
+
+    [[ -n "${AGENT_PID:-}" ]] && kill "$AGENT_PID" 2>/dev/null
+    AGENT_PID=""
+    unset BW_VAULT
+    CLI=$LAID_CLI
+    clean_unlocks
+    rm -rf "${HELDD:?}" "${OFFKEY:?}" "${OFFCHANGED:?}"
+fi
+
 # ── folders, organisations, the trash and attachments ───────────────────────
 #
 # Each verb over the recording bw: the bw command it runs, what reached bw's
@@ -2921,7 +3288,7 @@ step "the trash"
 BW_TRASH='[{"id":"t-1","type":1,"name":"Old","login":{"username":"me","password":"gone-pa55"},"deletedDate":"2026-12-01T00:00:00.000Z","organizationId":"org-1","collectionIds":["col-1"]}]' \
     run "" trash
 check "trash: bw list items --trash, each as list's, with its deletedDate, and no secret" \
-    '0|list items --trash|{"id":"t-1","name":"Old","username":"me","uri":"","totp":false,"type":1,"favorite":false,"archived":false,"folderId":"","publicKey":"","fingerprint":"","loaded":false,"allowed":false,"organizationId":"org-1","collectionIds":["col-1"],"attachments":0,"deletedDate":"2026-12-01T00:00:00.000Z"}|0' \
+    '0|list items --trash|{"id":"t-1","name":"Old","username":"me","uri":"","totp":false,"type":1,"favorite":false,"archived":false,"folderId":"","publicKey":"","fingerprint":"","loaded":false,"allowed":false,"organizationId":"org-1","collectionIds":["col-1"],"attachments":0,"pending":false,"deletedDate":"2026-12-01T00:00:00.000Z"}|0' \
     "$ST|$(argv_of)|$(jq -c '.[0]' <<< "$OUT")|$(grep -c gone-pa55 <<< "$OUT")"
 check "  contract/trash-keys.txt's keys, in its order: list's, and deletedDate after them" \
     "$(contract_list trash-keys.txt | paste -sd' ' -)|$(contract_list item-keys.txt | paste -sd' ' -) deletedDate" \
@@ -3172,7 +3539,7 @@ check "agent's object has agent-keys.txt's" "$(contract_list agent-keys.txt | pa
 check "state is one of contract/README.md's words, or bw's own passed through" \
     "locked migrating missing unauthenticated unknown unlocked" \
     "$(grep -vE $'^(list|agent)\t' "$WORK/corpus" | cut -f2- | jq -r '.state' 2>/dev/null | sort -u | paste -sd' ' -)"
-check "and reason is choose or twofactor, from login alone" "login choose|login twofactor" \
+check "and reason is choose or twofactor, from login, or held, from logout" "login choose|login twofactor|logout held" \
     "$(while IFS=$'\t' read -r verb line; do
            r=$(jq -r '.reason // empty' <<< "$line" 2>/dev/null)
            [[ -n "$r" ]] && printf '%s %s\n' "$verb" "$r"

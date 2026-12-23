@@ -154,5 +154,13 @@ ShellCheck at warning run from an Arch container, ShellCheck 0.12.0, and the
 unlock helper's PAM conversation run against that container's Linux-PAM 1.7.3,
 `pam_howdy.so` stood in by its `pam_permit.so` and `pam_deny.so`.
 
+For 1.5.0, again on Ubuntu 24.04, with Rust 1.100.1: `cargo test`,
+`cargo fmt --check` and `cargo clippy -D warnings` over `sm/`,
+`tests/shell/test-cli.sh` with its offline cases against a stand-in curl and
+the real unlock helper, `tests/shell/test-packaging.sh`,
+`tests/shell/test-check.sh` and `tests/shell/test-release.sh`, and
+`tools/contract.sh`; ShellCheck 0.11.0 at warning over every script, in an
+Arch container. Not tagged: nothing has published it.
+
 Read, not run: makepkg over either recipe; pacman installing what it makes;
 and the workflow over any tag since v1.1.0.

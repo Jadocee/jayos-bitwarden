@@ -29,7 +29,12 @@
 //! the keyring's key, exactly as it can read the session file while the vault
 //! is unlocked. docs/BITWARDEN.md, *A PIN or a face*, says so to the person.
 //!
-//! Secrets -- a PIN, a session key -- reach this program on stdin and leave
+//! FROM 1.5.0, AN SSH KEY MADE OFFLINE, HELD UNTIL IT CAN BE UPLOADED
+//! (src/offline.rs): sealed to an offline key pair whose private half is an
+//! item in the vault, so that it opens only where the vault is unlocked.
+//!
+//! Secrets -- a PIN, a session key, the offline key's private half, a held
+//! SSH key -- reach this program on stdin and leave
 //! it on stdout, never in an argument or the environment; every buffer that
 //! holds one is zeroed when it goes (zeroize), and the program makes itself
 //! undumpable at its start, so that neither a core file nor another process
@@ -38,6 +43,7 @@
 pub mod face;
 pub mod files;
 pub mod keyring;
+pub mod offline;
 pub mod pam;
 pub mod pin;
 pub mod seal;

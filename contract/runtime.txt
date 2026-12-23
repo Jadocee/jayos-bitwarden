@@ -32,6 +32,13 @@
 # quickshell-lock-howdy where it names none. attachment-save writes the path it is given,
 # and send-receive a file Send under $XDG_DOWNLOAD_DIR where it is an absolute path, else
 # ~/Downloads, each through a directory mktemp makes beside it, and never over a file.
+# From 1.5.0: offline-key is the offline key's public half and its vault item's id, JSON,
+# 0600, which jayos-bitwarden-unlock writes; offline-key-changed an empty mark that the
+# last unlock found it changed and wrote it again from the vault; held/, 0700, the SSH keys
+# made offline, each <held id>.sealed, 0600, sealed to the offline key, held id being held-
+# and 16 hex digits. BW_OFFLINE_KEYS, 1 or not, has an unlock that reaches the server make
+# an offline key where there is none. Whether the server can be reached is asked of curl,
+# which reads its proxy from the environment as it always does; it reads no ~/.curlrc.
 env BW_IDLE_LOCK
 env BW_LOCK_ON
 env BW_CLIPBOARD_SECONDS
@@ -45,6 +52,7 @@ env SSH_AUTH_SOCK
 env BW_MANAGED_STORAGE
 env XDG_DOWNLOAD_DIR
 env BW_SM_SERVER
+env BW_OFFLINE_KEYS
 env SSHD_AUTHORIZED_KEYS
 writes $RUN/bitwarden/
 writes $RUN/bitwarden/session
@@ -56,6 +64,10 @@ writes $STATE/quickshell/bitwarden/pin
 writes $STATE/quickshell/bitwarden/pin-tries
 writes $STATE/quickshell/bitwarden/sealed
 writes $STATE/quickshell/bitwarden/bw-unlocked
+writes $STATE/quickshell/bitwarden/offline-key
+writes $STATE/quickshell/bitwarden/offline-key-changed
+writes $STATE/quickshell/bitwarden/held/
+writes $STATE/quickshell/bitwarden/held/<held id>.sealed
 writes ~/Downloads/<file>
 writes ~/.mozilla/managed-storage/{446900e4-71c2-419f-a6a7-df9c091e268b}.json
 reads ~/.ssh/authorized_keys

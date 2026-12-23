@@ -4,13 +4,14 @@ JayOS's shell runs this package's command from `/usr/bin`. Its `bitwarden.sh`
 hands every verb but `browser-passwords` to `/usr/bin/jayos-bitwarden`, with
 `BW_IDLE_LOCK`, `BW_CLIPBOARD_SECONDS` and `BW_LOCK_ON` exported from the
 shell's settings, from 1.3.0 `BW_SM_SERVER` where they name a Secrets
-Manager server, and from 1.4.0 `BW_PIN_AFTER_RESTART`, `BW_FACE` and
-`BW_FACE_SERVICE`: its vault popup signs in, unlocks, lists, copies, archives,
+Manager server, from 1.4.0 `BW_PIN_AFTER_RESTART`, `BW_FACE` and
+`BW_FACE_SERVICE`, and from 1.5.0 `BW_OFFLINE_KEYS`: its vault popup signs in, unlocks, lists, copies, archives,
 deletes and loads SSH keys through it, from 1.3.0 views, reveals, edits
 and makes items, makes and imports SSH keys, generates passwords and reaches
 Secrets Manager, and from 1.4.0 unlocks with a PIN or a face, keeps folders,
 organisations' collections, the trash and attachments, and makes, shares and
-opens Sends; its control room's Bitwarden page and its setup wizard ask
+opens Sends, and from 1.5.0 says when the server cannot be reached, holds
+SSH keys made offline and uploads them; its control room's Bitwarden page and its setup wizard ask
 `status` and `agent`; its lock screen runs `lock --screen`; its install runs
 `extension-server`; its doctor reads `status` and checks the session file's
 path and mode; and its `bitwarden.sh lock-on` reads `lock-on.txt` of the
@@ -29,9 +30,9 @@ vendors the same one (`docs/RELEASES.md`).
 |---|---|---|
 | `VERSION` | The schema of the files below: 1. A reader refuses a newer one. | hand |
 | `verbs.txt` | The verbs of `jayos-bitwarden`, in its dispatch's order. JayOS may run these and no others. | generated |
-| `status-keys.txt` | The keys of the objects `status`, `login`, `apikey`, `server`, `logout`, `unlock`, `lock`, and from 1.4.0 `pin-set`, `pin-clear`, `face-on` and `face-off`, print: `pinSet`, `pin`, `pinTries` and `face` last, from 1.4.0. JayOS may read these and no others. | generated |
-| `item-keys.txt` | The keys of each item in the array `list` prints, `organizationId`, `collectionIds` and `attachments` last, from 1.4.0. JayOS may read these and no others. | generated |
-| `trash-keys.txt` | From 1.4.0: the keys of each item in the array `trash` prints, `list`'s and then `deletedDate`. JayOS may read these and no others. | generated |
+| `status-keys.txt` | The keys of the objects `status`, `login`, `apikey`, `server`, `logout`, `unlock`, `lock`, and from 1.4.0 `pin-set`, `pin-clear`, `face-on` and `face-off`, print: `pinSet`, `pin`, `pinTries` and `face` last, from 1.4.0, and `offline`, `pendingKeys` and `offlineKey` after status's `server`, from 1.5.0. JayOS may read these and no others. | generated |
+| `item-keys.txt` | The keys of each item in the array `list` prints, `organizationId`, `collectionIds` and `attachments`, from 1.4.0, and `pending` last, from 1.5.0. JayOS may read these and no others. | generated |
+| `trash-keys.txt` | From 1.4.0: the keys of each item in the array `trash` prints, `list`'s, `pending` among them from 1.5.0, and then `deletedDate`. JayOS may read these and no others. | generated |
 | `agent-keys.txt` | The keys of the object `agent` prints. JayOS may read these and no others. | generated |
 | `item-detail-keys.txt` | The keys of the object `item` prints, as paths -- `login.username`, `fields[].name` -- in its order: `login`, `card`, `identity` and `sshKey` and the keys under each only for an item of that kind. JayOS may read these and no others. | generated |
 | `totp-keys.txt` | The keys of the object `totp-now` prints. JayOS may read these and no others. | generated |
@@ -66,8 +67,10 @@ runs each of them:
   `agent` and `version` need no `bw`, nor do the `sm-` verbs, which ask it
   only for the server where `BW_SM_SERVER` names none.
 - `message` is there where something is to be said, and `reason` comes from
-  `login` alone: `choose` where the account has several two-step methods and
-  none was named, `twofactor` where a code is needed.
+  `login`: `choose` where the account has several two-step methods and none
+  was named, `twofactor` where a code is needed; and from 1.5.0 from
+  `logout`: `held`, where an SSH key made offline is held and nothing was
+  forgotten, which `logout --discard-held` wipes first.
 - The verbs that answer in JSON exit 0 whatever they say, and `list` answers
   `[]` with no session. The others print one line on stdout and exit 0 having
   done what they say -- `<field> copied`, a TOTP code, `synced`, `archived`,
@@ -154,6 +157,35 @@ runs each of them:
   was given. `item` also prints `organizationId`, `collectionIds`, and
   `attachments`, each `{"id","fileName","size","sizeName"}`, `size` a number
   of bytes.
+- From 1.5.0, OFFLINE (`docs/BITWARDEN.md`, *Offline*). `status` puts
+  three keys after its `server`: `offline`, `true` where the server bw is set
+  to gave no answer to a probe within three seconds, `false` where it gave
+  any, `null` where nobody can tell (no curl); `pendingKeys`, a number, the
+  SSH keys held; and `offlineKey`, `none`, `ready` or `changed`. Every verb
+  that needs the server -- `login`, `apikey`, `sync`, `archive`,
+  `unarchive`, `delete`, `restore`, `edit`, `create`, `move`, the `folder-`
+  verbs, `share`, `collections-set`, the `attachment-` verbs, `send-create`,
+  `send-edit`, `send-delete`, `send-remove-password`, `send-receive`,
+  `offline-upload`, `offline-key-forget` and `offline-key-rotate` -- answers
+  offline at once, before bw changes anything, with `The Bitwarden server
+  cannot be reached from this computer, so nothing was changed. Try again
+  once it is online.` on stderr and 1, or for `login` and `apikey` as the
+  message of an `unauthenticated` object; the `sm-` verbs that reach the
+  Secrets Manager the same, with their own sentence. Offline, `ssh-create`
+  and `ssh-import` hold the key and answer
+  `{"id","publicKey","fingerprint","pending":true}`, the id `held-` and 16
+  hex digits, and online they answer `"pending":false` after the three. With
+  no offline key they refuse in a sentence, and make nothing. A held key is a
+  row of `list`'s, after the vault's, with that id and `pending` true, the
+  vault's own `pending` false, and `ssh-add`, `ssh-remove` and `copy <held
+  id> publickey|fingerprint` take its id. `ssh-discard <held id>` answers
+  `discarded`; `offline-upload` `{"uploaded","held"}`, numbers, or a
+  sentence and 1 where any stays held; `offline-key-forget` and
+  `offline-key-rotate` `forgotten` and `rotated`, each refused while any key
+  is held. `sync` uploads the held keys after it syncs, and where one stays
+  held says `Synced, but` and why, and 1. `BW_OFFLINE_KEYS`, `1` or not, has
+  an unlock that reaches the server make the offline key where there is
+  none; any other value is 0.
 - `edit` takes `name`, `notes`, `favorite`, `login`'s `username`,
   `password`, `totp` and `uris`, `card`'s `cardholderName`, `brand`,
   `expMonth`, `expYear`, `number` and `code`, `identity`'s keys as `item`
