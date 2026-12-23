@@ -5,7 +5,9 @@
 #   jayos-bitwarden status              JSON: installed, state, email, lastSync
 #                                       and server; state "unknown", with a
 #                                       message saying why, when bw's own
-#                                       answer cannot be read
+#                                       answer cannot be read; and from 1.5.0
+#                                       offline, pendingKeys and offlineKey:
+#                                       below, OFFLINE
 #   jayos-bitwarden login               email, master password, two-step method
 #                                       and code on stdin, a line each. JSON:
 #                                       state "unlocked", or a message, and a
@@ -17,15 +19,33 @@
 #                                       login's
 #   jayos-bitwarden server <url>        the server to sign in to, signed out.
 #                                       JSON: the server now set
-#   jayos-bitwarden logout              forget the account as well as the
-#                                       session. JSON: unauthenticated
+#   jayos-bitwarden logout [--discard-held]
+#                                       forget the account as well as the
+#                                       session. JSON: unauthenticated; not
+#                                       while an SSH key made offline is held,
+#                                       but with --discard-held, which wipes
+#                                       it: reason "held"
 #   jayos-bitwarden unlock              master password on stdin. JSON:
 #                                       unlocked, or why not
-#   jayos-bitwarden lock [--screen]     forget the session and the SSH keys it
+#   jayos-bitwarden unlock --pin        the PIN on stdin, or with --face a face
+#   jayos-bitwarden unlock --face       before the camera: the session sealed
+#                                       to the PIN, or held for the face,
+#                                       opened. JSON as unlock's. Below, A PIN
+#                                       OR A FACE
+#   jayos-bitwarden lock [--screen|--master]
+#                                       forget the session and the SSH keys it
 #                                       loaded. JSON: locked. --screen is the
 #                                       screen locking: under BW_LOCK_ON=restart
 #                                       or never it keeps both, and says which
-#                                       state
+#                                       state. A PIN or a face still opens a
+#                                       vault so locked; --master forgets them
+#                                       too, so that only the master password
+#                                       does
+#   jayos-bitwarden pin-set             a PIN on stdin, which unlocks from now
+#                                       on. JSON: the state
+#   jayos-bitwarden pin-clear           the PIN forgotten. JSON: the state
+#   jayos-bitwarden face-on             the session held for a face, and every
+#   jayos-bitwarden face-off            later one, or no longer. JSON: the state
 #   jayos-bitwarden list                items as a JSON array -- no secrets; []
 #                                       with no session to list them with
 #   jayos-bitwarden item <id>           one item as JSON, for viewing and
@@ -50,10 +70,38 @@
 #                                       ITEMS
 #   jayos-bitwarden unarchive <id>      that item back into the vault:
 #                                       "unarchived"
-#   jayos-bitwarden delete <id>         that item into the vault's trash:
+#   jayos-bitwarden delete <id> [--permanent]
+#                                       that item into the vault's trash, or
+#                                       with --permanent gone for good:
 #                                       "deleted"
+#   jayos-bitwarden restore <id>        that item out of the trash: "restored"
+#   jayos-bitwarden trash               the trash's items as list's, each with
+#                                       its deletedDate
 #   jayos-bitwarden edit <id>           a JSON patch on stdin. JSON: the id
 #   jayos-bitwarden create              a new item's JSON on stdin. JSON: its id
+#   jayos-bitwarden move <id> <folder>  that item into a folder, "" for none:
+#                                       "moved". Below, FOLDERS, ORGANISATIONS
+#                                       AND ATTACHMENTS
+#   jayos-bitwarden folders             JSON: the folders, each id and name
+#   jayos-bitwarden folder-create <name>
+#   jayos-bitwarden folder-rename <id> <name>
+#                                       JSON: the folder's id
+#   jayos-bitwarden folder-delete <id>  "deleted", its items left in no folder
+#   jayos-bitwarden organizations       JSON: the organisations, id and name
+#   jayos-bitwarden collections [<org>] JSON: the collections, id, name and
+#                                       organizationId
+#   jayos-bitwarden share <id> <org> <collection>...
+#                                       a personal item moved into an
+#                                       organisation: "shared"
+#   jayos-bitwarden collections-set <id> <collection>...
+#                                       an organisation's item's collections.
+#                                       JSON: its id
+#   jayos-bitwarden attachment-add <id> <path>
+#                                       a file attached. JSON: the attachment's id
+#   jayos-bitwarden attachment-save <id> <attachment> <path>
+#                                       one saved, never over a file: "saved"
+#   jayos-bitwarden attachment-delete <id> <attachment>
+#                                       one removed: "deleted"
 #   jayos-bitwarden ssh-add <id>        an SSH key into the session's agent, until
 #                                       the vault locks: "added"
 #   jayos-bitwarden ssh-remove <id>     that key out of the agent again: "removed"
@@ -61,11 +109,31 @@
 #                                       its name on stdin. JSON: its id, public
 #                                       half and fingerprint
 #   jayos-bitwarden ssh-import          a private key on stdin made into an
-#                                       item. JSON as ssh-create's
+#                                       item. JSON as ssh-create's; offline,
+#                                       each holds the key instead, pending
+#                                       true: below, HELD KEYS
+#   jayos-bitwarden ssh-discard <held id>
+#                                       a held key wiped: "discarded"
+#   jayos-bitwarden offline-upload      every held key made into an item.
+#                                       JSON: uploaded and held
+#   jayos-bitwarden offline-key-forget  the offline key forgotten here and put
+#   jayos-bitwarden offline-key-rotate  in the vault's trash, or made new
+#                                       first: "forgotten", "rotated"
 #   jayos-bitwarden generate [<flag>...]
 #                                       a new password or passphrase, printed,
 #                                       or with --copy put on the clipboard.
 #                                       Below, GENERATING
+#   jayos-bitwarden sends               JSON: the Sends, without their text.
+#                                       Below, SEND
+#   jayos-bitwarden send-create         a Send's JSON on stdin. JSON: its id
+#   jayos-bitwarden send-edit <id>      and address
+#   jayos-bitwarden send-text <id>      a text Send's text
+#   jayos-bitwarden send-delete <id>    "deleted"
+#   jayos-bitwarden send-remove-password <id>
+#                                       JSON: its id and address
+#   jayos-bitwarden send-receive <url>  a Send opened, its password on stdin
+#                                       where it has one: JSON, its text, or the
+#                                       file saved under Downloads
 #   jayos-bitwarden sm-<verb> ...       Bitwarden Secrets Manager, through bws
 #                                       and, for create and edit, this
 #                                       package's jayos-bitwarden-sm: status,
@@ -84,17 +152,21 @@
 # With no verb it answers status. The verbs that answer in JSON exit 0 whatever
 # they say, since what happened is in the answer, which the shell parses
 # whatever the status -- all but item, totp-now, edit, create, ssh-create,
-# ssh-import, generate --copy and the sm- verbs but sm-status, which answer
-# as the others do.
+# ssh-import, generate --copy, the sm- verbs but sm-status, and 1.4.0's
+# folders to send-receive and 1.5.0's offline-upload, which answer as the
+# others do. OFFLINE, below, says which verbs need the server, and what they
+# answer when it cannot be reached.
 # The others exit 0 having done what they say, and otherwise non-zero with a
 # line saying why: on stderr, or on stdout for extension-server, whose one
 # line is its answer either way. An unknown verb is the usage on stderr, and 1.
 #
 # NO SECRET IN AN ARGUMENT, this command's or any program's it runs: /proc
 # shows every process's argv to every account on the machine. A secret comes
-# in on stdin, goes to bw and secret-tool on their stdin and to bw and bws in
-# their own environment, and reaches jq and ssh-keygen through a pipe or a
-# file of the runtime directory's, never --arg.
+# in on stdin, goes to bw, secret-tool and the two helpers on their stdin and
+# to bw and bws in their own environment, and reaches jq and ssh-keygen
+# through a pipe or a file of the runtime directory's, never --arg. The one
+# argument that carries a key is send-receive's address, a link made to be
+# passed on, which bw takes no other way (below, SEND).
 #
 # MOVED FROM JayOS, with everything of the vault's but its popup, its pages and
 # the browser's own passwords. These verbs were JayOS's
@@ -113,7 +185,10 @@
 # seconds a session lasts unused under `idle`, 900 where it is not given; and
 # BW_CLIPBOARD_SECONDS, the seconds a copied secret stays on the clipboard, 30
 # where it is not given. The vault's own Lock and its logout lock it under
-# every one of the four. A seconds value that is not a whole number of
+# every one of the four. From 1.4.0, BW_PIN_AFTER_RESTART, BW_FACE and
+# BW_FACE_SERVICE too (below, A PIN OR A FACE), and XDG_DOWNLOAD_DIR, where
+# send-receive saves a file (below, SEND), and from 1.5.0 BW_OFFLINE_KEYS
+# (below, HELD KEYS). A seconds value that is not a whole number of
 # seconds, ^[0-9]+$, is the default, and
 # one with a leading zero is read in base 10, where bash's arithmetic would
 # have taken it for octal and refused an 8 or a 9. JayOS's bitwarden.sh reads
@@ -186,7 +261,7 @@
 
 set -uo pipefail
 
-VERSION_TEXT=1.3.0
+VERSION_TEXT=1.5.0
 
 # seconds_or <value> <default>: the value where it is a whole number of
 # seconds, read in base 10, else the default.
@@ -251,6 +326,68 @@ else
     KEY_FILE="$SESSION_FILE"
 fi
 
+# A PIN OR A FACE. bw makes a new session key at every unlock and the one
+# before it stops working, so a PIN cannot wrap "the" key once. It wraps a
+# key pair instead, which this package's jayos-bitwarden-unlock keeps (its
+# src/lib.rs says how): pin-set makes the pair and keeps its private half in
+# PIN_RECORD, encrypted under a key Argon2id makes of the PIN, and every
+# unlock after it, by the master password, the PIN or a face, seals the
+# session key to the public half, in SEALED, with no PIN asked. unlock --pin
+# opens the private half with the PIN and the sealed session with that, and
+# checks with bw that the key still opens the vault. Five wrong PINs in a row
+# wipe the sealed session, the count kept in PIN_TRIES beside the record and
+# cleared by any unlock; the master password is then needed once, which seals
+# the next session to the same record.
+#
+# A lock, the screen's or the popup's, wipes the plain session as before, but
+# where a PIN or a face can open the vault again it runs no `bw lock`: bw's
+# own copy of the vault's key, protected by the session key, has to outlast
+# the lock for a sealed key to open it (a soft lock). lock --master forgets
+# all of it and runs bw lock. BW_HELD marks that bw may still hold such a
+# copy, made at every unlock and taken away at every bw lock, so that a run
+# that finds nothing left to open the vault with -- no session, no sealed
+# session, no face's key, as after a restart under the default -- runs bw
+# lock once, rather than leave the copy lying about.
+#
+# The sealed session is in the runtime directory, gone at a restart, as
+# Bitwarden's own "lock with master password on restart" has it, so that
+# after one the PIN is set but cannot unlock until the master password has
+# been typed; BW_PIN_AFTER_RESTART=1, the shell's setting, keeps it under the
+# state directory instead, on the disk, beside the record. 0 otherwise.
+#
+# BW_FACE=1, the shell's setting, has every unlock also put the session key in
+# the kernel's user keyring, never a file, where unlock --face reads it back
+# once PAM, asked through BW_FACE_SERVICE, jayos-hello's face-only service
+# unless it names another, has recognised the person's face. Its timeout is
+# the idle lock where the vault locks when idle, made new at each use. Any
+# other value turns it off, and every run with it off lets go of a key held.
+#
+# All of this guards the vault from somebody at the keyboard, and not from
+# code already running as the person, which can read the record and the
+# sealed session and try PINs offline, or read the keyring, as it can read the
+# session file of a vault left unlocked (docs/BITWARDEN.md, *A PIN or a face*).
+PIN_RECORD="$NEVER_DIR/pin"
+PIN_TRIES="$NEVER_DIR/pin-tries"
+SEALED_RUN="$STATE_DIR/sealed"
+SEALED_KEPT="$NEVER_DIR/sealed"
+BW_HELD="$NEVER_DIR/bw-unlocked"
+# The wrong PINs in a row the sealed session survives.
+PIN_LIMIT=5
+PIN_AFTER_RESTART=0
+[[ "${BW_PIN_AFTER_RESTART:-}" == 1 ]] && PIN_AFTER_RESTART=1
+if (( PIN_AFTER_RESTART )); then
+    SEALED="$SEALED_KEPT"
+else
+    SEALED="$SEALED_RUN"
+fi
+FACE_ON=0
+[[ "${BW_FACE:-}" == 1 ]] && FACE_ON=1
+FACE_SERVICE="${BW_FACE_SERVICE:-quickshell-lock-howdy}"
+# The face's key lasts the idle lock under idle, made new at every use, and as
+# long as the keyring does under the other three.
+FACE_SECONDS=0
+[[ "$LOCK_ON" == idle ]] && FACE_SECONDS="$IDLE_LOCK_SECONDS"
+
 # version answers without making anything. Every other verb keeps its state
 # under the runtime directory, made here as JayOS's paths.sh and bitwarden.sh
 # made it: the third step's directory with the caller's umask above it, and
@@ -284,14 +421,24 @@ json_text() {
 die_json() {
     # A fourth field, `reason`, so the panel can distinguish a wrong password
     # from a request for a two-step code -- one means try again, the other
-    # means ask for something new.
+    # means ask for something new. With bw installed, the PIN's and the face's
+    # keys after it (held_json); the answer that bw is missing is the one it
+    # always was, since neither can unlock without bw.
+    local held=""
+    [[ "${2:-true}" == true ]] && held=$(held_json)
     if [[ -n "${4:-}" ]]; then
-        printf '{"installed":%s,"state":"%s","message":"%s","reason":"%s"}\n' \
-            "${2:-true}" "$1" "$(json_text "${3:-}")" "$4"
+        printf '{"installed":%s,"state":"%s","message":"%s","reason":"%s"%s}\n' \
+            "${2:-true}" "$1" "$(json_text "${3:-}")" "$4" "$held"
     else
-        printf '{"installed":%s,"state":"%s","message":"%s"}\n' "${2:-true}" "$1" "$(json_text "${3:-}")"
+        printf '{"installed":%s,"state":"%s","message":"%s"%s}\n' "${2:-true}" "$1" "$(json_text "${3:-}")" "$held"
     fi
     exit 0
+}
+
+# answer <state>: the object every status-shaped verb answers with when it has
+# nothing to say but the state.
+answer() {
+    printf '{"installed":true,"state":"%s"%s}\n' "$1" "$(held_json)"
 }
 
 # ── session ──────────────────────────────────────────────────────────────────
@@ -399,6 +546,219 @@ forget_session() {
     forget_ssh_keys
 }
 
+# ── a PIN or a face ──────────────────────────────────────────────────────────
+#
+# A PIN OR A FACE, above, says what these keep and why.
+
+# UNLOCK_HELPER: jayos-bitwarden-unlock, beside jayos-bitwarden-sm at
+# ../lib/jayos-bitwarden/ from where this command really is, and never looked
+# for on PATH, where a program of its name could be anybody's: it is handed
+# the PIN and the session key. Worked out once a run, by unlock_helper, the
+# first time the run needs it.
+unset UNLOCK_HELPER UNLOCK_LOOKED FACE_TOUCHED
+UNLOCK_HELPER=""
+UNLOCK_LOOKED=0
+FACE_TOUCHED=0
+UNLOCK_NOHELPER_WHY="This package's unlock helper, jayos-bitwarden-unlock, is missing, so install jayos-bitwarden again."
+FACE_OFF_WHY="Face unlock is off, so turn it on in the vault's settings first."
+PIN_AGAIN_WHY="The PIN cannot unlock until the master password has been typed once."
+
+unlock_helper() {
+    if (( ! UNLOCK_LOOKED )); then
+        UNLOCK_LOOKED=1
+        local here
+        here=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
+        UNLOCK_HELPER=$(realpath -m -- "$here/../lib/jayos-bitwarden/jayos-bitwarden-unlock")
+        [[ -f "$UNLOCK_HELPER" && -x "$UNLOCK_HELPER" ]] || UNLOCK_HELPER=""
+    fi
+    [[ -n "$UNLOCK_HELPER" ]]
+}
+
+# The person's state directory's bitwarden/, made 0700, as touch_session
+# makes it under never: the record, the count, the mark and, under
+# BW_PIN_AFTER_RESTART=1, the sealed session live there.
+never_dir() {
+    mkdir -p "$NEVER_DIR" 2>/dev/null || return 1
+    chmod 700 "$NEVER_DIR" 2>/dev/null || true
+}
+
+# The wrong PINs in a row PIN_TRIES counts, read as jayos-bitwarden-unlock
+# reads it: none where there is no file, and every try spent where it holds
+# no number, so that writing nonsense into it never buys a try.
+pin_spent() {
+    local n=""
+    [[ -e "$PIN_TRIES" ]] || { printf '0'; return 0; }
+    IFS= read -r n < "$PIN_TRIES" 2>/dev/null
+    if [[ "$n" =~ ^[0-9]{1,9}$ ]] && (( 10#$n < PIN_LIMIT )); then
+        printf '%s' "$((10#$n))"
+    else
+        printf '%s' "$PIN_LIMIT"
+    fi
+}
+
+# Whether a PIN is set; whether it can unlock now, a sealed session there to
+# open and the helper there to open it; whether a face can, BW_FACE=1 and a
+# key held.
+pin_is_set() { [[ -f "$PIN_RECORD" ]]; }
+pin_armed() { pin_is_set && [[ -f "$SEALED" ]] && unlock_helper; }
+face_held() { (( FACE_ON )) && unlock_helper && "$UNLOCK_HELPER" face-has 2>/dev/null; }
+
+# The four keys every status-shaped answer carries after its own, as one
+# string to put at the end of an object: pinSet, pin, pinTries and face. A
+# package without them, 1.3.0, answers none, and JayOS reads that as no PIN
+# and no face. tools/contract.sh reads the keys of the printf below for
+# contract/status-keys.txt.
+held_json() {
+    local has_record=false can_pin=false can_face=false
+    pin_is_set && has_record=true
+    pin_armed && can_pin=true
+    face_held && can_face=true
+    printf ',"pinSet":%s,"pin":%s,"pinTries":%s,"face":%s' \
+        "$has_record" "$can_pin" "$(( PIN_LIMIT - $(pin_spent) ))" "$can_face"
+}
+
+# The session just unlocked, whichever way, kept where a PIN and a face can
+# open it again: sealed to the PIN's public half where a PIN is set, and put
+# in the keyring under BW_FACE=1; and bw marked as holding a copy of the
+# vault's key. Neither failing fails the unlock, which has happened: the next
+# status says what the PIN and the face can do. The key reaches the helper on
+# its stdin, through printf, a builtin, so in no argv.
+arm_unlocks() {
+    local key="$1"
+    never_dir || return 0
+    : > "$BW_HELD" 2>/dev/null
+    unlock_helper || return 0
+    if pin_is_set; then
+        printf '%s' "$key" | "$UNLOCK_HELPER" seal "$PIN_RECORD" "$SEALED" "$PIN_TRIES" >/dev/null 2>&1
+    fi
+    if (( FACE_ON )); then
+        printf '%s' "$key" | "$UNLOCK_HELPER" face-put "$FACE_SECONDS" >/dev/null 2>&1
+    fi
+    return 0
+}
+
+# The face's key made new with its idle timeout, where one is held, at the
+# first use of the session in a run: the key lasts the idle lock from the last
+# use, as the session does, rather than from the unlock.
+face_touch() {
+    (( FACE_ON && FACE_SECONDS > 0 && ! FACE_TOUCHED )) || return 0
+    FACE_TOUCHED=1
+    face_held || return 0
+    printf '%s' "$1" | "$UNLOCK_HELPER" face-put "$FACE_SECONDS" >/dev/null 2>&1
+    return 0
+}
+
+# What lock --master, logout and pin-clear take away: the sealed session,
+# wherever it is, and the face's key. The record stays; logout and pin-clear
+# wipe it themselves.
+forget_unlocks() {
+    wipe_file "$SEALED_RUN"
+    wipe_file "$SEALED_KEPT"
+    unlock_helper && "$UNLOCK_HELPER" face-drop >/dev/null 2>&1
+    return 0
+}
+
+# bw lock, which takes bw's own copy of the vault's key away, and the mark
+# that it may hold one.
+bw_lock() {
+    installed && BW_NOINTERACTION=true bw lock >/dev/null 2>&1 </dev/null
+    rm -f "$BW_HELD"
+}
+
+# A soft lock's end: where bw may hold a copy of the vault's key and nothing
+# is left that could open the vault with it -- no session in either place, no
+# sealed session the PIN can open, no face's key -- bw lock, once.
+lock_if_nothing_held() {
+    [[ -e "$BW_HELD" ]] || return 0
+    [[ -e "$SESSION_FILE" || -e "$NEVER_SESSION" ]] && return 0
+    pin_armed && return 0
+    face_held && return 0
+    bw_lock
+}
+
+# The sealed session and the face's key settled for this run's settings
+# before anything reads them, as settle_session settles the session: a sealed
+# session moved to where BW_PIN_AFTER_RESTART keeps it, over none there, and
+# wiped where it was; a face's key let go of under any BW_FACE but 1; and bw
+# locked where nothing is left to open the vault with.
+settle_unlocks() {
+    local other="$SEALED_KEPT"
+    (( PIN_AFTER_RESTART )) && other="$SEALED_RUN"
+    if [[ -e "$other" ]]; then
+        if [[ ! -e "$SEALED" ]] && { (( ! PIN_AFTER_RESTART )) || never_dir; }; then
+            { cat -- "$other" > "$SEALED.new" && mv -f -- "$SEALED.new" "$SEALED"; } 2>/dev/null \
+                || rm -f -- "$SEALED.new"
+        fi
+        wipe_file "$other"
+    fi
+    if (( ! FACE_ON )) && unlock_helper; then
+        "$UNLOCK_HELPER" face-drop >/dev/null 2>&1
+    fi
+    lock_if_nothing_held
+}
+
+# unlock_by <pin|face>: unlock --pin and unlock --face. The session key is
+# jayos-bitwarden-unlock's answer on its stdout, the PIN reaching it on stdin
+# straight from this command's, so never through a variable here; it is then
+# checked with bw unlock --check under it, which answers from bw's own data
+# whether the key still opens the vault (program.ts in bitwarden/clients'
+# apps/cli, read) -- bw may have been locked or signed out from a terminal
+# since the key was sealed or held -- and kept as unlock keeps a key. Answers,
+# and exits.
+unlock_by() {
+    local how="$1" key errf why status
+    unlock_helper || die_json "locked" true "$UNLOCK_NOHELPER_WHY"
+    if [[ "$how" == pin ]]; then
+        pin_is_set || die_json "locked" true "There is no PIN set, so unlock with the master password."
+        [[ -f "$SEALED" ]] || die_json "locked" true "$PIN_AGAIN_WHY"
+    else
+        (( FACE_ON )) || die_json "locked" true "$FACE_OFF_WHY"
+    fi
+    errf=$(reason_file)
+    if [[ "$how" == pin ]]; then
+        key=$("$UNLOCK_HELPER" open "$PIN_RECORD" "$SEALED" "$PIN_TRIES" "$PIN_LIMIT" 2>"$errf")
+    else
+        key=$("$UNLOCK_HELPER" face-get "$FACE_SERVICE" 2>"$errf" </dev/null)
+    fi
+    status=$?
+    why=$(reason_in "$errf")
+    if (( status != 0 )) || [[ -z "$key" ]]; then
+        unset key
+        # The helper's statuses (its src/main.rs): 4 and 7 a sealed session
+        # gone or wiped, 5 the last wrong PIN, which wiped it, 6 a wrong PIN;
+        # the face's, 8 no key held, 9 not recognised and 10 no service, are
+        # said in its own sentence, as is anything else.
+        case "$how:$status" in
+            pin:4|pin:7)
+                lock_if_nothing_held
+                die_json "locked" true "$PIN_AGAIN_WHY" ;;
+            pin:5)
+                lock_if_nothing_held
+                die_json "locked" true "That was the last wrong PIN allowed, so the master password is needed once." ;;
+            pin:6)
+                die_json "locked" true "That is not the PIN." ;;
+            *)
+                die_json "locked" true "${why:-jayos-bitwarden-unlock did not say why.}" ;;
+        esac
+    fi
+    if ! BW_SESSION="$key" BW_NOINTERACTION=true bw unlock --check >/dev/null 2>&1 </dev/null; then
+        unset key
+        if [[ "$how" == pin ]]; then
+            wipe_file "$SEALED"
+        else
+            "$UNLOCK_HELPER" face-drop >/dev/null 2>&1
+        fi
+        lock_if_nothing_held
+        die_json "locked" true "That key no longer opens the vault, which was locked another way since, so unlock with the master password once."
+    fi
+    touch_session "$key" || { unset key; die_json "locked" true "$UNKEPT_WHY"; }
+    arm_unlocks "$key"
+    unset key
+    arm_offline
+    answer unlocked
+    exit 0
+}
+
 # ── SSH keys ─────────────────────────────────────────────────────────────────
 #
 # A vault's SSH key items (type 5, an `sshKey` of privateKey, publicKey and
@@ -471,6 +831,7 @@ with_session() {
     local key
     key=$(read_session) || return 1
     touch_session "$key"
+    face_touch "$key"
     BW_SESSION="$key" "$@"
 }
 
@@ -684,7 +1045,15 @@ ITEM_VIEW='
     notes: (.notes // ""),
     favorite: (.favorite // false),
     folderId: (.folderId // ""),
-    archived: ((.archivedDate // null) != null)
+    archived: ((.archivedDate // null) != null),
+    organizationId: (.organizationId // ""),
+    collectionIds: [(.collectionIds // [])[] | strings],
+    attachments: [(.attachments // [])[] | {
+        id: .id,
+        fileName: (.fileName // ""),
+        size: ((.size // 0) | tostring | tonumber? // 0),
+        sizeName: (.sizeName // "")
+    }]
 }
 + (if .type == 1 then {login: {
     username: (.login.username // ""),
@@ -936,6 +1305,105 @@ forget_key_dir() {
     KEY_DIR=""
 }
 
+# ── folders, organisations and attachments ──────────────────────────────────
+#
+# FOLDERS, ORGANISATIONS AND ATTACHMENTS. A folder is the person's own place
+# for an item, an organisation's collection one the organisation shares, and
+# an item is in at most one folder and in any of its organisation's
+# collections. Each verb is the bw command of its name (vault.program.ts and
+# the commands under apps/cli/src in bitwarden/clients, read): `bw list
+# folders`, whose "No Folder", id null, is left out, since an item with no
+# folder is one with folderId ""; `bw create folder` and `bw edit folder`,
+# the name in encoded JSON on stdin, as edit and create hand an item; `bw
+# delete folder`, after which bw leaves its items in no folder; `bw list
+# organizations` and `bw list collections`; `bw move`, which moves a personal
+# item into an organisation and one collection at least, an encoded array of
+# their ids on stdin; `bw edit item-collections`, the same array, for an item
+# already an organisation's; and `bw create attachment`, `bw get attachment`
+# and `bw delete attachment`, each with --itemid. A move to another folder is
+# an edit of the item's folderId. The object names are the ones every bw
+# release takes -- folder, folders, collections and item-collections, which
+# bitwarden/clients' main also calls my-folder and shared-folders -- and
+# every verb holds each id to id_ok before bw sees it. bw answers create,
+# edit and move with the whole item or folder, decrypted, which goes nowhere
+# but the jq that takes its id.
+
+# bw_act <word> <arg>...: bw under the session, with BW_NOINTERACTION and
+# stdin from nothing, for a command whose answer nobody reads: <word> where it
+# did what it was asked, and bw's own first line of reason on stderr, and 1,
+# where it did not, as archive's arm answers.
+bw_act() {
+    local word="$1" out why
+    shift
+    if out=$(with_session env BW_NOINTERACTION=true bw "$@" 2>&1 </dev/null); then
+        echo "$word"
+        return 0
+    fi
+    why=$(printf '%s\n' "$out" | tr -d '\r' | sed -n '/[^[:space:]]/{p;q;}')
+    echo "${why:-bw did not say why}" >&2
+    exit 1
+}
+
+# bw_refused <file>: bw's reason from the file, or that it gave none, and 1.
+bw_refused() {
+    local why
+    why=$(reason_in "$1")
+    refuse "${why:-bw did not say why}"
+}
+
+# A file written where it is asked for, never over one there: made in a
+# directory of this run's own beside it, mktemp's, so that a half-written
+# file is never at the name asked for, then moved with mv -n, whose rename
+# refuses a name taken, the file left behind being the sign. SAVE_DIR is that
+# directory, removed at the end of the run or whatever stops it.
+unset SAVE_DIR
+SAVE_DIR=""
+forget_save_dir() {
+    [[ -n "$SAVE_DIR" && -d "$SAVE_DIR" ]] && rm -rf -- "${SAVE_DIR:?}"
+    SAVE_DIR=""
+}
+save_dir_in() { # save_dir_in <dir>: SAVE_DIR made there, or status 1
+    trap forget_save_dir EXIT
+    trap 'exit 1' HUP INT TERM
+    SAVE_DIR=$(mktemp -d "$1/.jayos-bitwarden.XXXXXX" 2>/dev/null) || { SAVE_DIR=""; return 1; }
+}
+place_file() { # place_file <file> <path>: moved there, or status 1 where it is taken
+    mv -n -- "$1" "$2" 2>/dev/null
+    [[ ! -e "$1" ]]
+}
+
+# One item of list's array, and of trash's, as jq makes it of an item bw
+# lists: only what the popup needs to search, label and sort it, and no
+# secret, for list's reason; an SSH key's public half, whether the agent
+# holds it and whether it may log in here, from the two lists of keys given;
+# and from 1.4.0 where it is kept -- the organisation it is in, "" for a
+# personal item, its collections -- and how many files are attached.
+# tools/contract.sh reads its keys for contract/item-keys.txt.
+ITEM_ROW='
+def row($agent; $allowed): {
+    id: .id,
+    name: (.name // ""),
+    username: (.login.username // ""),
+    uri: ((.login.uris // []) | if length > 0 then .[0].uri else "" end),
+    totp: ((.login.totp // "") | length > 0),
+    type: .type,
+    favorite: (.favorite // false),
+    archived: ((.archivedDate // null) != null),
+    folderId: (.folderId // ""),
+    publicKey: (.sshKey.publicKey // ""),
+    fingerprint: (.sshKey.keyFingerprint // ""),
+    loaded: ((.sshKey.publicKey // "") as $k
+        | ($k | split(" ") | .[0:2] | join(" ")) as $tb
+        | $k != "" and ($agent | index($tb)) != null),
+    allowed: ((.sshKey.publicKey // "") as $k
+        | ($k | split(" ") | .[0:2] | join(" ")) as $tb
+        | $k != "" and ($allowed | index($tb)) != null),
+    organizationId: (.organizationId // ""),
+    collectionIds: [(.collectionIds // [])[] | strings],
+    attachments: ((.attachments // []) | length),
+    pending: false
+};'
+
 # ── generating ───────────────────────────────────────────────────────────────
 #
 # GENERATING: a password or a passphrase from bw generate, which asks for no
@@ -954,6 +1422,110 @@ sep_ok() {
     local LC_ALL=C
     [[ ${#1} -eq 1 && "$1" == [[:print:]] && "$1" != [\"\'] ]]
 }
+
+# ── Send ─────────────────────────────────────────────────────────────────────
+#
+# SEND: a text or a file shared through a link, which Bitwarden deletes at its
+# deletion date and stops giving out at its expiry or its most accesses. Each
+# verb is `bw send`'s own (send.program.ts and commands/ under
+# apps/cli/src/tools/send in bitwarden/clients, read). bw send create and bw
+# send edit read the Send's JSON, encoded, from their stdin where no argument
+# gives it, so the text and a password reach bw on a pipe, as an item does;
+# the JSON is bw's own shape, made here from the simpler one send-create
+# takes (SEND_CHECK and SEND_MAKE below). An edit is bw's Send as bw send get
+# gives it, with what was given put over it, since bw send edit sets every
+# field from what it is handed and would otherwise take the key, the file and
+# the auth type away; a password left out is kept, as bw keeps one it is not
+# given. bw answers each with the whole Send, its text among it, of which only
+# the id and the address leave jq. send-text prints a text Send's text alone,
+# as reveal prints a secret.
+#
+# send-receive is the one verb that needs no unlock, since bw send receive
+# needs no account (receiveCommand, which checks for none, read): `bw send
+# receive <url> --obj`, the Send's password, where one is given on stdin, in
+# bw's environment through --passwordenv, never an argument. A file Send is
+# then received again without --obj, into a directory of this run's own under
+# Downloads -- $XDG_DOWNLOAD_DIR where it is an absolute path, else
+# ~/Downloads -- and moved to its own name there, or "name (1).ext" and on to
+# 99 where that is taken, as a browser names a download, never over a file.
+# The address is the one secret that is an argument: bw takes it no other way,
+# and JayOS hands it as one; it is a link made to be passed on, whose key
+# opens that one Send.
+
+# What send-create and send-edit take, checked before bw is asked anything.
+# Prints the reason it is refused, or nothing. $mode is create or edit.
+SEND_CHECK='
+def whole($v; $lo; $hi): ($v | type) == "number" and $v == ($v | floor) and $v >= $lo and $v <= $hi;
+["type", "name", "text", "file", "hidden", "deletionDays", "expirationDays", "maxAccessCount", "password",
+ "hideEmail", "notes"] as $keys
+| if type != "object" then "The Send must come as one JSON object."
+  else first(
+    (keys_unsorted[] | select(. as $k | $keys | index($k) | not) | "A Send has no \(.) to set."),
+    (["type", "name", "text", "file", "password", "notes"][] as $k | select(has($k))
+        | select(.[$k] | type != "string") | "\($k) must be a string."),
+    (["hidden", "hideEmail"][] as $k | select(has($k)) | select(.[$k] | type != "boolean")
+        | "\($k) must be true or false."),
+    (select(has("type")) | select([.type] | inside(["text", "file"]) | not) | "The type must be text or file."),
+    (select($mode == "create" and (has("type") | not)) | "A new Send needs a type, text or file."),
+    (select((has("name") or $mode == "create") and (.name // "") == "") | "A Send needs a name."),
+    (select($mode == "create" and .type == "text" and (.text // "") == "") | "A text Send needs its text."),
+    (select($mode == "create" and .type == "file" and (.file // "") == "") | "A file Send needs a file."),
+    (select(.type == "text" and has("file")) | "A text Send has no file."),
+    (select(.type == "file" and (has("text") or has("hidden"))) | "A file Send has no text."),
+    (select($mode == "edit" and has("file")) | "A file Send keeps its file: delete it and make another for a new one."),
+    (select(has("text") and .text == "") | "A text Send needs its text."),
+    (select($mode == "create" and (has("deletionDays") | not)) | "A new Send needs deletionDays."),
+    (select(has("deletionDays")) | select(whole(.deletionDays; 1; 31) | not)
+        | "deletionDays must be a whole number of days from 1 to 31."),
+    (select(has("expirationDays") and .expirationDays != null) | select(whole(.expirationDays; 1; 31) | not)
+        | "expirationDays must be a whole number of days from 1 to 31, or null."),
+    (select(has("maxAccessCount") and .maxAccessCount != null) | select(whole(.maxAccessCount; 1; 1000000) | not)
+        | "maxAccessCount must be a whole number from 1, or null."),
+    (select(has("password") and .password == "") | "A password cannot be empty: send-remove-password takes one off.")
+  ) // "" end'
+
+# bw's Send, as jq makes it of two documents: the Send as bw send get gives
+# it, or {} for a new one, then what was given, checked by SEND_CHECK. The
+# days given are counted from now. $file is the file's absolute path, for a
+# new file Send. Prints the Send to hand bw, or a string, the reason it is
+# refused.
+SEND_MAKE='
+def days($n): now + $n * 86400 | floor | todate;
+.[0] as $b | .[1] as $p
+| if $mode == "edit" and ($p | has("type")) and (if ($b.type // 0) == 1 then "file" else "text" end) != $p.type then
+      "A Send keeps its type: delete it and make another of the other."
+  elif $mode == "edit" and ($b.type // 0) == 1 and ($p | has("text") or has("hidden")) then
+      "That Send is a file, so it has no text."
+  else
+      (if $mode == "create" then
+          {name: $p.name, notes: null, type: (if $p.type == "file" then 1 else 0 end),
+           text: (if $p.type == "text" then {text: $p.text, hidden: ($p.hidden // false)} else null end),
+           file: (if $p.type == "file" then {fileName: $file} else null end),
+           maxAccessCount: null, deletionDate: null, expirationDate: null, password: null,
+           disabled: false, hideEmail: false}
+       else $b end)
+      | if $p | has("name") then .name = $p.name else . end
+      | if $p | has("notes") then .notes = (if $p.notes == "" then null else $p.notes end) else . end
+      | if $p | has("text") then .text.text = $p.text else . end
+      | if $p | has("hidden") then .text.hidden = $p.hidden else . end
+      | if $p | has("deletionDays") then .deletionDate = days($p.deletionDays) else . end
+      | if $p | has("expirationDays") then
+            .expirationDate = (if $p.expirationDays == null then null else days($p.expirationDays) end)
+        else . end
+      | if $p | has("maxAccessCount") then .maxAccessCount = $p.maxAccessCount else . end
+      | if $p | has("password") then .password = $p.password else . end
+      | if $p | has("hideEmail") then .hideEmail = $p.hideEmail else . end
+  end'
+
+# What send-create, send-edit and send-remove-password answer of bw's Send:
+# its id and its address, which carries the key that opens it; nothing where
+# bw gave no Send.
+SEND_MADE='if type == "object" and (.id | type) == "string" and (.accessUrl | type) == "string"
+    then {id: .id, accessUrl: .accessUrl} else empty end'
+
+# The directory send-receive saves a file Send into.
+DOWNLOADS="${XDG_DOWNLOAD_DIR:-}"
+[[ "$DOWNLOADS" == /* ]] || DOWNLOADS="$HOME/Downloads"
 
 # ── Secrets Manager ──────────────────────────────────────────────────────────
 #
@@ -1091,6 +1663,15 @@ sm_helper_ready() {
     sm_token_ready
 }
 
+# need_sm_server: as need_server, for the Secrets Manager's server, which
+# SM_SERVER names once sm_token_ready has worked it out: bws keeps no cache,
+# so every sm- verb that runs it, or the helper, needs the server, reading
+# ones too.
+SM_OFFLINE_WHY="The Secrets Manager server cannot be reached from this computer, so nothing was done. Try again once it is online."
+need_sm_server() {
+    [[ "$(reachable "$SM_SERVER")" != offline ]] || refuse "$SM_OFFLINE_WHY"
+}
+
 # bws_run <arg>...: bws, the kept token in its environment alone, SM_SERVER
 # in its environment where there is one, and none of the caller's
 # BWS_SERVER_URL where there is not; JSON, no colour, and stdin from
@@ -1148,11 +1729,358 @@ sm_failed() {
     exit 1
 }
 
+# ── offline ──────────────────────────────────────────────────────────────────
+#
+# OFFLINE, from 1.5.0. bw keeps the vault in a local cache and reads it there:
+# a master password unlocks it by decrypting what the cache holds
+# (unlockWithMasterPassword in libs/unlock's default-unlock.service.ts, the
+# unlock data read from state), and list, get and totp read the cache too
+# (list.command.ts and get.command.ts in apps/cli, cipherService.getAllDecrypted
+# and get) -- all read in bitwarden/clients' main, none run against a real bw.
+# Every change goes to the server first, and only then into the cache
+# (cipherService.createWithServer in vault/create.command.ts, and the edit,
+# delete, move and share commands beside it), as do a sync, a sign-in, an
+# attachment's download and a Send received. So with no server to reach, the
+# reading verbs work as they always did, and every verb that needs the server
+# asks first whether it can be reached (need_server), and answers at once
+# with OFFLINE_WHY rather than wait on bw's own timeout, which for a server
+# that drops packets is minutes, or say bw's own words for a failed request.
+# One verb that writes is the exception: ssh-create and ssh-import, offline,
+# hold the new key on this computer until it can be uploaded, sealed so that
+# only the unlocked vault opens it (HELD KEYS, below).
+#
+# Where a master password unlock is due one of bw's key migrations, bw runs it
+# and then syncs (runMigrations in default-encrypted-migrator.ts, read), which
+# needs the server: offline, such an unlock fails with bw's own reason, said
+# as unlock says it.
+#
+# THE PROBE. reachable asks the server's API whether it is there, with curl:
+# <server>/api/alive, or the cloud's api.bitwarden.com or api.bitwarden.eu,
+# whose /alive answers with the time (InfoController in bitwarden/server,
+# read). Any HTTP answer at all, whatever its status, is a server reached; no
+# answer within PROBE_SECONDS -- no route, no name, a refused or dropped
+# connection, a TLS handshake that fails, a proxy that refuses the tunnel --
+# is offline. It sends nothing of the vault's: no cookie, no credential, no
+# header but curl's own and a user agent naming this package, and -q first so
+# that no ~/.curlrc adds any; the address's own user and password, where one
+# was given, are taken off. curl reads the proxy from the environment as it
+# always does (https_proxy, HTTPS_PROXY, ALL_PROXY and no_proxy), so the probe
+# goes the way bw's own requests go. Bounded twice: curl's own --max-time,
+# and timeout(1) around it, a second longer, should curl not keep to it. One
+# probe a run, at most. Without curl the answer is unknown, null in status,
+# and nothing is refused for it: the verbs then do what they did before.
+PROBE_SECONDS=3
+OFFLINE_WHY="The Bitwarden server cannot be reached from this computer, so nothing was changed. Try again once it is online."
+unset REACH
+REACH=""
+
+# probe_url <server>: the address the probe asks, for the server bw is set to,
+# "" being Bitwarden's US cloud.
+probe_url() {
+    local url="${1%/}"
+    # The address's user and password, where it has any, are never sent.
+    if [[ "$url" =~ ^(https?://)[^/@]*@(.*)$ ]]; then
+        url="${BASH_REMATCH[1]}${BASH_REMATCH[2]}"
+    fi
+    case "$url" in
+        ""|https://bitwarden.com|https://vault.bitwarden.com) printf 'https://api.bitwarden.com/alive' ;;
+        https://bitwarden.eu|https://vault.bitwarden.eu) printf 'https://api.bitwarden.eu/alive' ;;
+        http://*|https://*) printf '%s/api/alive' "$url" ;;
+    esac
+}
+
+# reachable <server>: online, offline or unknown, once a run.
+reachable() {
+    local url code
+    if [[ -z "$REACH" ]]; then
+        url=$(probe_url "$1")
+        if [[ -z "$url" ]] || ! command -v curl >/dev/null 2>&1; then
+            REACH=unknown
+        else
+            code=$(timeout "$(( PROBE_SECONDS + 1 ))" curl -q --silent --output /dev/null \
+                    --write-out '%{http_code}' --connect-timeout 2 --max-time "$PROBE_SECONDS" \
+                    --proto '=http,https' --max-redirs 0 --user-agent jayos-bitwarden \
+                    -- "$url" 2>/dev/null </dev/null) || true
+            if [[ "$code" =~ ^[1-5][0-9][0-9]$ ]]; then REACH=online; else REACH=offline; fi
+        fi
+    fi
+    printf '%s' "$REACH"
+}
+
+# The server bw is set to, as bw config server says it.
+vault_server() {
+    BW_NOINTERACTION=true bw config server 2>/dev/null </dev/null | tr -d '\r' | sed -n '1p'
+}
+
+vault_reach() {
+    [[ -n "$REACH" ]] || reachable "$(vault_server)" >/dev/null
+    printf '%s' "$REACH"
+}
+
+# need_server: OFFLINE_WHY on stderr, and 1, where the vault's server cannot
+# be reached; nothing where it can or nobody can tell. Every verb that needs
+# the server calls it before it runs bw for anything that changes.
+need_server() {
+    [[ "$(vault_reach)" != offline ]] || refuse "$OFFLINE_WHY"
+}
+
+# ── held keys ────────────────────────────────────────────────────────────────
+#
+# HELD KEYS. An SSH key made or imported offline is held on this computer
+# until it can be uploaded, as the item bw create item would have been
+# handed, sealed to the offline key: an X25519 pair whose private half is an
+# item in the vault, made at the first unlock that can reach the server under
+# BW_OFFLINE_KEYS=1, the shell's setting, and whose public half is kept
+# beside the PIN's record. jayos-bitwarden-unlock's src/offline.rs says what
+# the sealing is and why the private half is in the vault; docs/BITWARDEN.md,
+# *Offline*, what somebody with the disk, the session or the locked vault can
+# and cannot get.
+#
+# The binding: a key is sealed to the public half worked out of the private
+# half the vault holds, read from its local cache when the key is made, and
+# the file on the disk has to match it, or nothing is held. So a public half
+# somebody put on the disk is never sealed to: the vault's item is encrypted
+# under the vault's key, which they do not have, so they cannot make it name
+# theirs. Every unlock checks the file against the vault again (arm_offline),
+# writes back one found changed, and leaves OFFLINE_CHANGED behind, which
+# status says, until the key is made new or forgotten.
+#
+# Held keys are listed with the vault's (pending), can be loaded into the
+# agent while the vault is unlocked, since that opens them, and are uploaded
+# by offline-upload and after a sync: each opened, made by bw create item,
+# read back by its public half, and only then wiped. One already in the vault
+# by its public half -- uploaded by a run stopped before it wiped the file --
+# is wiped without being made again. A held key whose upload fails stays
+# held. ssh-discard wipes one, and logout refuses while any is held, unless
+# --discard-held says to wipe them, since the next account signed in here
+# would have no vault to open them with.
+OFFLINE_KEYS=0
+[[ "${BW_OFFLINE_KEYS:-}" == 1 ]] && OFFLINE_KEYS=1
+OFFLINE_KEYFILE="$NEVER_DIR/offline-key"
+OFFLINE_CHANGED="$NEVER_DIR/offline-key-changed"
+HELD_DIR="$NEVER_DIR/held"
+# The vault item's mark: a text field of this name and value, which a note of
+# the person's own does not have.
+OFFLINE_MARK_NAME=jayos-bitwarden
+OFFLINE_MARK_VALUE="offline-key 1"
+NO_OFFLINE_KEY_WHY="This computer cannot reach the Bitwarden server, and it has no offline key to hold a new SSH key with, so nothing was made. Turn on adding SSH keys offline and unlock once while online, or try again once it is online."
+OFFLINE_KEY_UNREAD_WHY="The vault's offline key could not be read, so nothing was held."
+OFFLINE_CHANGED_WHY="The offline key's public half on this computer is not the one the vault holds, so nothing was held. Unlock while online to set it right."
+
+# The private half, from the vault's item, as a line on stdout for the pipe
+# it opens: only from an item that carries the mark, so that a key file
+# naming another item of the person's reads nothing. jq is the only program
+# it passes through, on the pipe from bw to the helper.
+OFFLINE_PRIVATE='select(type == "object")
+    | select(any((.fields // [])[]; .name == $mark and .value == $value))
+    | first((.fields // [])[] | select(.name == "privateKey" and .type == 1) | .value | strings) // empty'
+offline_private() { # offline_private <item id>
+    with_session bw get item "$1" 2>/dev/null </dev/null \
+        | jq -r --arg mark "$OFFLINE_MARK_NAME" --arg value "$OFFLINE_MARK_VALUE" "$OFFLINE_PRIVATE" 2>/dev/null
+}
+
+# item_of <id>: an item's JSON on stdout, the vault's or, for a held key's
+# id, the held key's own, opened: what ssh-add and copy read an SSH key from.
+# Never a variable: the private half is in it.
+item_of() {
+    if [[ "$1" == held-* ]]; then
+        held_ok "$1" && [[ -f "$HELD_DIR/$1.sealed" ]] && unlock_helper || return 1
+        held_open "$HELD_DIR/$1.sealed" | jq -c '.item | objects' 2>/dev/null
+    else
+        with_session bw get item "$1" 2>/dev/null </dev/null
+    fi
+}
+
+# The offline key's vault item, as the key file names it, or status 1.
+offline_key_id() {
+    local id
+    id=$(jq -r 'if type == "object" then (.id | strings) else empty end' "$OFFLINE_KEYFILE" 2>/dev/null) || return 1
+    id_ok "$id" || return 1
+    printf '%s' "$id"
+}
+
+# none, ready or changed: whether there is an offline key on this computer,
+# and whether the last unlock found its file changed.
+offline_key_state() {
+    if [[ ! -f "$OFFLINE_KEYFILE" ]]; then
+        printf 'none'
+    elif [[ -e "$OFFLINE_CHANGED" ]]; then
+        printf 'changed'
+    else
+        printf 'ready'
+    fi
+}
+
+# The held keys, a path a line, in the order they were made.
+held_files() {
+    local f
+    [[ -d "$HELD_DIR" ]] || return 0
+    for f in "$HELD_DIR"/held-*.sealed; do
+        [[ -f "$f" ]] && printf '%s\n' "$f"
+    done
+}
+held_count() { held_files | grep -c . ; }
+held_ok() { [[ "$1" =~ ^held-[0-9a-f]{16}$ ]]; }
+
+# The held keys' items, opened, on stdout: as offline-open writes them, a
+# line each, {"held","item"} or {"held","opened":false}. The helper's 13 for
+# one that did not open is no failure of the rest, whose lines it wrote, so
+# that under pipefail one bad file never takes the others with it.
+held_open() { # held_open <held file>...
+    local kid
+    kid=$(offline_key_id) || return 1
+    offline_private "$kid" | { "$UNLOCK_HELPER" offline-open "$@" 2>/dev/null || true; }
+}
+
+# A new offline key: the pair made by the helper, its private half in a new
+# secure note of the vault's, made by bw create item on its stdin, and the
+# key file bound to it. A note whose key file cannot be written is put in the
+# trash again, so a run that fails leaves no key the computer does not know.
+# The private half goes from the helper through jq to bw encode on a pipe.
+offline_make() {
+    local base id errf host
+    host=$(uname -n 2>/dev/null)
+    base=$(item_base 2 item.securenote secureNote)
+    [[ -n "$base" ]] || return 1
+    errf=$(reason_file)
+    id=$("$UNLOCK_HELPER" offline-make 2>/dev/null \
+            | jq -c --argjson base "$base" --arg host "${host:-this computer}" \
+                --arg mark "$OFFLINE_MARK_NAME" --arg value "$OFFLINE_MARK_VALUE" '
+                $base + {
+                    name: "JayOS offline key (\($host))",
+                    notes: "Made by jayos-bitwarden. Its private half opens the SSH keys made on \($host) while it could not reach this server, until they are uploaded. Delete it only once none is held there.",
+                    secureNote: {type: 0},
+                    fields: [
+                        {name: $mark, value: $value, type: 0, linkedId: null},
+                        {name: "privateKey", value: .privateKey, type: 1, linkedId: null},
+                        {name: "publicKey", value: .publicKey, type: 0, linkedId: null}
+                    ]
+                }' 2>/dev/null \
+            | create_item "$errf") || id=""
+    rm -f "$errf"
+    id_ok "$id" || return 1
+    never_dir || return 1
+    if ! offline_private "$id" | "$UNLOCK_HELPER" offline-bind "$OFFLINE_KEYFILE" "$id" >/dev/null 2>&1; then
+        with_session env BW_NOINTERACTION=true bw delete item "$id" >/dev/null 2>&1 </dev/null
+        return 1
+    fi
+    rm -f "$OFFLINE_CHANGED"
+}
+
+# offline_item_gone <id>: status 0 where the vault has no item of that id,
+# bw saying "Not found.", or has one without the mark.
+offline_item_gone() {
+    local errf marked why
+    errf=$(reason_file)
+    marked=$(with_session bw get item "$1" 2>"$errf" </dev/null \
+        | jq -r --arg mark "$OFFLINE_MARK_NAME" --arg value "$OFFLINE_MARK_VALUE" \
+            'select(type == "object") | any((.fields // [])[]; .name == $mark and .value == $value)' 2>/dev/null)
+    why=$(reason_in "$errf")
+    [[ "$marked" == false || ( -z "$marked" && "$why" == "Not found." ) ]]
+}
+
+# After every unlock, whichever way it came: the key file checked against
+# the vault, and written again where it was changed; where there is none and
+# BW_OFFLINE_KEYS=1, a key made, if the server can be reached. A key file
+# whose item the vault no longer has -- another account signed in, or the
+# note deleted -- is let go of, unless a held key needs it. Nothing here
+# fails the unlock.
+arm_offline() {
+    local kid status
+    unlock_helper || return 0
+    if [[ -f "$OFFLINE_KEYFILE" ]]; then
+        kid=$(offline_key_id) || kid=""
+        if [[ -n "$kid" ]]; then
+            offline_private "$kid" | "$UNLOCK_HELPER" offline-bind "$OFFLINE_KEYFILE" "$kid" >/dev/null 2>&1
+            status=${PIPESTATUS[1]}
+            case "$status" in
+                0) return 0 ;;
+                11) : > "$OFFLINE_CHANGED"; return 0 ;;
+            esac
+        fi
+        # No private half read. Let go of the key file only where the vault
+        # says the item is not there, or not this package's, and no held key
+        # needs it: a bw that failed for another reason is no reason to make
+        # a second note in the vault at the next unlock.
+        (( $(held_count) == 0 )) || return 0
+        [[ -z "$kid" ]] || offline_item_gone "$kid" || return 0
+        wipe_file "$OFFLINE_KEYFILE"
+        rm -f "$OFFLINE_CHANGED"
+    fi
+    (( OFFLINE_KEYS )) || return 0
+    [[ "$(vault_reach)" == online ]] || return 0
+    offline_make || true
+    return 0
+}
+
+# HELD KEYS, above: each held key uploaded. UPLOADED and LEFT say how many
+# were uploaded and how many are still held, and where any is, it returns 1
+# with UPLOAD_WHY saying why. Run in this shell, never a subshell, which would
+# keep the three to itself.
+unset UPLOAD_WHY UPLOADED LEFT
+UPLOAD_WHY=""
+UPLOADED=0
+LEFT=0
+upload_held() {
+    local f name pub tb made errf vault_keys got
+    local -a held=()
+    UPLOADED=0 LEFT=0 UPLOAD_WHY=""
+    mapfile -t held < <(held_files)
+    (( ${#held[@]} )) || return 0
+    if ! unlock_helper; then
+        UPLOAD_WHY="$UNLOCK_NOHELPER_WHY"
+        LEFT=${#held[@]}
+        return 1
+    fi
+    # The vault's SSH keys by type and base64, to find one made already.
+    vault_keys=$(with_session bw list items 2>/dev/null </dev/null \
+        | jq -c '[.[]? | select(.type == 5) | {id, k: ((.sshKey.publicKey // "") | split(" ") | .[0:2] | join(" "))}]' \
+            2>/dev/null) || vault_keys='[]'
+    [[ -n "$vault_keys" ]] || vault_keys='[]'
+    for f in "${held[@]}"; do
+        name=${f##*/}
+        name=${name%.sealed}
+        pub=$(held_open "$f" | jq -r '.item.sshKey.publicKey // empty' 2>/dev/null)
+        if [[ -z "$pub" ]]; then
+            LEFT=$((LEFT + 1))
+            UPLOAD_WHY="A held SSH key did not open with the vault's offline key, so it stays held."
+            continue
+        fi
+        tb=$(cut -d' ' -f1,2 <<<"$pub")
+        made=$(jq -r --arg k "$tb" 'first(.[] | select(.k == $k) | .id) // empty' <<<"$vault_keys")
+        if ! id_ok "$made"; then
+            errf=$(reason_file)
+            made=$(held_open "$f" | jq -c '.item | objects' 2>/dev/null | create_item "$errf") || made=""
+            if ! id_ok "$made"; then
+                LEFT=$((LEFT + 1))
+                UPLOAD_WHY="A held SSH key did not upload: $(reason_in "$errf")"
+                UPLOAD_WHY=${UPLOAD_WHY%: }
+                continue
+            fi
+            rm -f "$errf"
+            # Read back, by its public half, before the held copy goes.
+            got=$(with_session bw get item "$made" 2>/dev/null </dev/null \
+                    | jq -r '.sshKey.publicKey // empty' 2>/dev/null | cut -d' ' -f1,2)
+            if [[ "$got" != "$tb" ]]; then
+                LEFT=$((LEFT + 1))
+                UPLOAD_WHY="A held SSH key was sent, but could not be read back from the vault, so it stays held until the next upload finds it."
+                continue
+            fi
+        fi
+        wipe_file "$f"
+        # The agent's copy, where it was loaded held, is the vault's item's now.
+        [[ -f "$SSH_DIR/$name.pub" ]] && mv -f -- "$SSH_DIR/$name.pub" "$SSH_DIR/$made.pub"
+        UPLOADED=$((UPLOADED + 1))
+    done
+    (( LEFT == 0 ))
+}
+
 # ── commands ─────────────────────────────────────────────────────────────────
 
 # Every verb but version, which makes nothing, finds the key where its
-# setting keeps it.
-[[ "${1:-}" == version ]] || settle_session
+# setting keeps it, and the sealed session and the face's key where theirs
+# do.
+[[ "${1:-}" == version ]] || { settle_session; settle_unlocks; }
 
 case "${1:-status}" in
     status)
@@ -1216,8 +2144,18 @@ case "${1:-status}" in
         server=$(jq -c '.serverUrl // ""' <<< "$doc" 2>/dev/null || echo '""')
         [[ -n "$server" && "$server" != null ]] || server='""'
 
-        printf '{"installed":true,"state":"%s","email":%s,"lastSync":"%s","server":%s}\n' \
-            "$cli_state" "$email" "$last" "$server"
+        # OFFLINE, above, from 1.5.0: whether that server can be reached,
+        # null where nobody can tell; how many SSH keys are held for it; and
+        # whether there is an offline key to hold one with. lastSync is how
+        # old the vault the cache holds is.
+        case "$(reachable "$(jq -r '.serverUrl // ""' <<< "$doc" 2>/dev/null)")" in
+            online) offline=false ;;
+            offline) offline=true ;;
+            *) offline=null ;;
+        esac
+
+        printf '{"installed":true,"state":"%s","email":%s,"lastSync":"%s","server":%s,"offline":%s,"pendingKeys":%s,"offlineKey":"%s"%s}\n' \
+            "$cli_state" "$email" "$last" "$server" "$offline" "$(held_count)" "$(offline_key_state)" "$(held_json)"
         ;;
 
     login)
@@ -1244,6 +2182,8 @@ case "${1:-status}" in
 
         [[ -n "$email"  ]] || die_json "unauthenticated" true "No email was given."
         [[ -n "$master" ]] || die_json "unauthenticated" true "No password was given."
+        # OFFLINE, above: a sign-in is the server's to answer.
+        [[ "$(vault_reach)" != offline ]] || { unset master; die_json "unauthenticated" true "$OFFLINE_WHY"; }
         # TwoFactorProviderType's: 0 an authenticator app, 1 email, 3 a
         # YubiKey OTP -- the three the CLI takes a code for without a browser.
         [[ -z "$method" || "$method" =~ ^[013]$ ]] || die_json "unauthenticated" true "There is no such two-step method."
@@ -1281,8 +2221,10 @@ case "${1:-status}" in
         fi
 
         touch_session "$key" || { unset key; die_json "locked" true "$UNKEPT_WHY"; }
+        arm_unlocks "$key"
         unset key
-        printf '{"installed":true,"state":"unlocked"}\n'
+        arm_offline
+        answer unlocked
         ;;
 
     apikey)
@@ -1301,6 +2243,8 @@ case "${1:-status}" in
         IFS= read -r -s master
         [[ -n "$client_id" && -n "$client_secret" ]] || die_json "unauthenticated" true "The client ID and secret are both needed."
         [[ -n "$master" ]] || die_json "unauthenticated" true "No password was given."
+        [[ "$(vault_reach)" != offline ]] \
+            || { unset master client_secret; die_json "unauthenticated" true "$OFFLINE_WHY"; }
 
         err=$(BW_NOINTERACTION=true BW_CLIENTID="$client_id" BW_CLIENTSECRET="$client_secret" \
                 bw login --apikey 2>&1 >/dev/null | tr -d '\r' | tail -n2 | tr '\n' ' ' | sed 's/[[:space:]]*$//')
@@ -1315,8 +2259,10 @@ case "${1:-status}" in
         unset master
         [[ -n "$key" ]] || die_json "locked" true "Signed in, but the master password did not unlock the vault."
         touch_session "$key" || { unset key; die_json "locked" true "$UNKEPT_WHY"; }
+        arm_unlocks "$key"
         unset key
-        printf '{"installed":true,"state":"unlocked"}\n'
+        arm_offline
+        answer unlocked
         ;;
 
     server)
@@ -1331,16 +2277,43 @@ case "${1:-status}" in
         # The extension's first server follows, and its answer is no part of
         # this one: the popup's server is set either way.
         extension_server "$url" >/dev/null 2>&1
-        printf '{"installed":true,"state":"unauthenticated","server":"%s"}\n' "$(json_text "$url")"
+        printf '{"installed":true,"state":"unauthenticated","server":"%s"%s}\n' "$(json_text "$url")" "$(held_json)"
         ;;
 
     logout)
         installed || die_json "missing" false "The Bitwarden CLI (bw) is not installed."
+        # HELD KEYS, above: not while an SSH key made offline waits here to be
+        # uploaded, unless --discard-held says to wipe it -- the next account
+        # signed in here has no vault to open it with, so leaving it would be
+        # leaving a key nobody can upload -- and with no other word.
+        case "${2:-}" in
+            "") discard_held=0 ;;
+            --discard-held) discard_held=1 ;;
+            *) die_json "$(if read_session >/dev/null; then echo unlocked; else echo locked; fi)" true \
+                   "logout takes --discard-held, or nothing." ;;
+        esac
+        held_now=$(held_count)
+        if (( held_now > 0 && ! discard_held )); then
+            if (( held_now == 1 )); then
+                held_said="An SSH key made offline is held here, waiting to be uploaded."
+            else
+                held_said="$held_now SSH keys made offline are held here, waiting to be uploaded."
+            fi
+            die_json "$(if read_session >/dev/null; then echo unlocked; else echo locked; fi)" true \
+                "$held_said Upload it once online, or sign out and wipe it." held
+        fi
+        while IFS= read -r f; do wipe_file "$f"; done < <(held_files)
         bw logout >/dev/null 2>&1 || true
         # forget_session, as lock has it: the key overwritten, and the SSH keys
-        # this vault loaded taken out of the agent with it.
+        # this vault loaded taken out of the agent with it; and the PIN with
+        # them, its record, its count and its sealed session, and the face's
+        # key, since the next account signed in to here is not this one.
         forget_session
-        printf '{"installed":true,"state":"unauthenticated"}\n'
+        forget_unlocks
+        wipe_file "$PIN_RECORD"
+        wipe_file "$PIN_TRIES"
+        rm -f "$BW_HELD"
+        answer unauthenticated
         ;;
 
     unlock)
@@ -1356,6 +2329,14 @@ case "${1:-status}" in
         # under sudo, with another HOME.
         [[ -n "${XDG_RUNTIME_DIR:-}" ]] \
             || die_json "locked" true "There is no session runtime directory to keep the key in."
+
+        # A PIN OR A FACE, above.
+        case "${2:-}" in
+            "") ;;
+            --pin) unlock_by pin ;;
+            --face) unlock_by face ;;
+            *) die_json "locked" true "unlock takes the master password on stdin, or --pin or --face." ;;
+        esac
 
         # Read from stdin, never argv: a master password on a command line is
         # visible in /proc to every process on the machine.
@@ -1396,8 +2377,12 @@ case "${1:-status}" in
         fi
 
         touch_session "$key" || { unset key; die_json "locked" true "$UNKEPT_WHY"; }
+        # The new key sealed for the PIN and held for a face, where they are
+        # on: a master password re-arms the PIN without asking for it.
+        arm_unlocks "$key"
         unset key
-        printf '{"installed":true,"state":"unlocked"}\n'
+        arm_offline
+        answer unlocked
         ;;
 
     lock)
@@ -1408,17 +2393,90 @@ case "${1:-status}" in
         # setting, and wipes the key from the disk under never.
         if [[ "${2:-}" == --screen && ( "$LOCK_ON" == restart || "$LOCK_ON" == never ) ]]; then
             if read_session >/dev/null; then
-                printf '{"installed":true,"state":"unlocked"}\n'
+                answer unlocked
             else
-                printf '{"installed":true,"state":"locked"}\n'
+                answer locked
             fi
             exit 0
         fi
         # The key first, then bw: JayOS's lock.sh gives this a deadline, and a
         # bw that is slow to lock must not keep the key on disk while it works.
+        #
+        # A PIN OR A FACE, above: where the PIN or a face can open the vault
+        # again, bw keeps its copy of the vault's key, which a sealed key
+        # opens, and is not locked -- a soft lock. lock --master, the popup's
+        # "Lock and require the master password", forgets the sealed session
+        # and the face's key as well, and locks bw, so that only the master
+        # password opens the vault; the PIN's record stays, and the next
+        # master-password unlock arms it again.
         forget_session
-        installed && bw lock >/dev/null 2>&1
-        printf '{"installed":true,"state":"locked"}\n'
+        if [[ "${2:-}" == --master ]]; then
+            forget_unlocks
+            bw_lock
+        elif ! pin_armed && ! face_held; then
+            bw_lock
+        fi
+        answer locked
+        ;;
+
+    pin-set)
+        # The PIN on stdin, straight to jayos-bitwarden-unlock's, which makes
+        # the key pair and the record; then this session sealed to it, so that
+        # the PIN unlocks from the next lock on. Needs the vault unlocked: a
+        # PIN set over a locked vault would have no session to seal until the
+        # master password was typed anyway.
+        installed || die_json "missing" false "The Bitwarden CLI (bw) is not installed."
+        key=$(read_session) || die_json "locked" true "$LOCKED_WHY"
+        unlock_helper || { unset key; die_json "unlocked" true "$UNLOCK_NOHELPER_WHY"; }
+        never_dir || { unset key; die_json "unlocked" true "There is nowhere to keep the PIN: $NEVER_DIR cannot be made."; }
+        errf=$(reason_file)
+        if ! "$UNLOCK_HELPER" pin-set "$PIN_RECORD" "$PIN_TRIES" >/dev/null 2>"$errf"; then
+            unset key
+            why=$(reason_in "$errf")
+            die_json "unlocked" true "${why:-jayos-bitwarden-unlock did not say why.}"
+        fi
+        rm -f "$errf"
+        arm_unlocks "$key"
+        unset key
+        answer unlocked
+        ;;
+
+    pin-clear)
+        # The record, its count and the sealed session, wiped; needs no bw and
+        # no session. A vault soft-locked with nothing else to open it is
+        # locked.
+        wipe_file "$PIN_RECORD"
+        wipe_file "$PIN_TRIES"
+        wipe_file "$SEALED_RUN"
+        wipe_file "$SEALED_KEPT"
+        lock_if_nothing_held
+        if read_session >/dev/null; then answer unlocked; else answer locked; fi
+        ;;
+
+    face-on)
+        # The session in the keyring now, as every unlock after this puts its
+        # own: needs BW_FACE=1, which the shell's setting exports, and an
+        # unlocked vault.
+        installed || die_json "missing" false "The Bitwarden CLI (bw) is not installed."
+        key=$(read_session) || die_json "locked" true "$LOCKED_WHY"
+        (( FACE_ON )) || { unset key; die_json "unlocked" true "$FACE_OFF_WHY"; }
+        unlock_helper || { unset key; die_json "unlocked" true "$UNLOCK_NOHELPER_WHY"; }
+        errf=$(reason_file)
+        if ! printf '%s' "$key" | "$UNLOCK_HELPER" face-put "$FACE_SECONDS" >/dev/null 2>"$errf"; then
+            unset key
+            why=$(reason_in "$errf")
+            die_json "unlocked" true "${why:-jayos-bitwarden-unlock did not say why.}"
+        fi
+        rm -f "$errf"
+        unset key
+        answer unlocked
+        ;;
+
+    face-off)
+        # The keyring's key let go of; needs no bw and no session.
+        unlock_helper && "$UNLOCK_HELPER" face-drop >/dev/null 2>&1
+        lock_if_nothing_held
+        if read_session >/dev/null; then answer unlocked; else answer locked; fi
         ;;
 
     list)
@@ -1476,27 +2534,44 @@ case "${1:-status}" in
         exec {archived_fd}<&-
         jq -e 'type == "array"' >/dev/null 2>&1 <<<"$active" || { echo '[]'; exit 0; }
         jq -e 'type == "array"' >/dev/null 2>&1 <<<"$archived" || archived='[]'
+        # HELD KEYS, above, from 1.5.0: each SSH key held offline, opened, as
+        # a row of its own after the vault's, its id the held key's and
+        # pending true; one that does not open, as a row with no name or key
+        # that can still be discarded. Opened only where any is held, and
+        # through jq on the pipe, as the vault's lists are.
+        held_rows='[]'
+        mapfile -t held_paths < <(held_files)
+        if (( ${#held_paths[@]} )) && unlock_helper; then
+            held_rows=$(held_open "${held_paths[@]}" \
+                | jq -cs --argjson agent "$agent_keys" --argjson allowed "$allowed_keys" "$ITEM_ROW"'
+                    [ .[] | if .item then (.item | row($agent; $allowed)) + {id: .held, pending: true}
+                            else ({type: 5} | row($agent; $allowed)) + {id: .held, pending: true} end ]' \
+                    2>/dev/null) || held_rows='[]'
+            [[ -n "$held_rows" ]] || held_rows='[]'
+        fi
         printf '%s\n%s\n' "$active" "$archived" | jq -cs 'add | unique_by(.id)' 2>/dev/null \
-            | jq -c --argjson agent "$agent_keys" --argjson allowed "$allowed_keys" '
-            [ .[] | {
-                id: .id,
-                name: (.name // ""),
-                username: (.login.username // ""),
-                uri: ((.login.uris // []) | if length > 0 then .[0].uri else "" end),
-                totp: ((.login.totp // "") | length > 0),
-                type: .type,
-                favorite: (.favorite // false),
-                archived: ((.archivedDate // null) != null),
-                folderId: (.folderId // ""),
-                publicKey: (.sshKey.publicKey // ""),
-                fingerprint: (.sshKey.keyFingerprint // ""),
-                loaded: ((.sshKey.publicKey // "") as $k
-                    | ($k | split(" ") | .[0:2] | join(" ")) as $tb
-                    | $k != "" and ($agent | index($tb)) != null),
-                allowed: ((.sshKey.publicKey // "") as $k
-                    | ($k | split(" ") | .[0:2] | join(" ")) as $tb
-                    | $k != "" and ($allowed | index($tb)) != null)
-            } ]' 2>/dev/null || echo '[]'
+            | jq -c --argjson agent "$agent_keys" --argjson allowed "$allowed_keys" --argjson held "$held_rows" \
+                "$ITEM_ROW"' [ .[] | row($agent; $allowed) ] + $held' 2>/dev/null || echo '[]'
+        ;;
+
+    trash)
+        # FOLDERS, ORGANISATIONS AND ATTACHMENTS, above: the items bw keeps
+        # in the trash, `bw list items --trash` (list.command.ts in
+        # bitwarden/clients' apps/cli, read), each as list's, with the date it
+        # was deleted, after which Bitwarden takes it for good. An item in the
+        # trash is in no agent and logs in nowhere.
+        installed || exit 1
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        errf=$(reason_file)
+        out=$(with_session bw list items --trash 2>"$errf" </dev/null \
+                | jq -c "$ITEM_ROW"' if type == "array" then [ .[] | row([]; []) + {deletedDate: (.deletedDate // "")} ] else empty end' \
+                    2>/dev/null) || out=""
+        if [[ -z "$out" ]]; then
+            why=$(reason_in "$errf")
+            refuse "${why:-bw did not say why}"
+        fi
+        rm -f "$errf"
+        printf '%s\n' "$out"
         ;;
 
     item)
@@ -1544,7 +2619,13 @@ case "${1:-status}" in
 
         # Captured into a variable rather than piped through a file, and never
         # echoed. The subshell keeps it out of the parent's environment.
-        if [[ -z "$path" ]]; then
+        if [[ "$id" == held-* ]]; then
+            # A held key's public half and fingerprint, the two a held key
+            # can give before it is uploaded (HELD KEYS, above).
+            [[ "$field" == publickey || "$field" == fingerprint ]] \
+                || refuse "A held SSH key gives its publickey or fingerprint until it is uploaded."
+            value=$(item_of "$id" | jq -r "$path // empty" 2>/dev/null)
+        elif [[ -z "$path" ]]; then
             value=$(with_session bw get "$field" "$id" 2>/dev/null)
         else
             value=$(with_session bw get item "$id" 2>/dev/null | jq -r --arg name "$name" "$path // empty" 2>/dev/null)
@@ -1649,9 +2730,17 @@ case "${1:-status}" in
     sync)
         installed || exit 1
         read_session >/dev/null || { echo "$LOCKED_WHY" >&2; exit 1; }
+        need_server
         # bw's reason where it fails: this printed nothing and the popup said
-        # "Vault synced" whatever the exit status.
+        # "Vault synced" whatever the exit status. From 1.5.0 a sync also
+        # uploads the SSH keys held offline (HELD KEYS, above), and says where
+        # one stays held.
         if out=$(with_session bw sync 2>&1); then
+            if ! upload_held; then
+                [[ -n "$UPLOAD_WHY" ]] || UPLOAD_WHY="a held SSH key did not upload."
+                echo "Synced, but ${UPLOAD_WHY,}" >&2
+                exit 1
+            fi
             echo synced
         else
             why=$(printf '%s\n' "$out" | tr -d '\r' | sed -n '/[^[:space:]]/{p;q;}')
@@ -1665,19 +2754,32 @@ case "${1:-status}" in
     # restore item, which brings one back from the archive as from the trash:
     # bitwarden/clients#16502, read). Premium's, and not an organisation's
     # item: bw's own reason is said where it refuses, as sync's is.
-    archive|unarchive|delete)
+    archive|unarchive|delete|restore)
         installed || exit 1
         id="${2:-}"
         id_ok "$id" || { echo "usage: $(basename "$0") $1 <id>" >&2; exit 1; }
+        # delete takes --permanent after the id, and no other word, so that a
+        # flag mistyped never deletes for good, nor puts in the trash an item
+        # somebody meant to be gone.
+        if [[ "$1" == delete && -n "${3:-}" && "$3" != --permanent ]]; then
+            echo "usage: $(basename "$0") delete <id> [--permanent]" >&2
+            exit 1
+        fi
         read_session >/dev/null || { echo "$LOCKED_WHY" >&2; exit 1; }
+        need_server
         # delete is bw's own, without --permanent: the item goes to the
-        # vault's trash, where Bitwarden keeps it 30 days and `bw restore
-        # item` brings it back, as it does from the archive. A permanent
-        # delete is the web vault's, where the trash is in sight.
+        # vault's trash, where Bitwarden keeps it 30 days and restore, `bw
+        # restore item`, brings it back, as unarchive brings one back from
+        # the archive. delete --permanent is `bw delete item --permanent`,
+        # which takes it for good, from the vault or from the trash
+        # (delete.command.ts in bitwarden/clients' apps/cli, read), for the
+        # trash's own Delete forever.
         case "$1" in
             archive) verb=(archive item "$id"); done_word=archived ;;
             unarchive) verb=(restore item "$id"); done_word=unarchived ;;
-            delete) verb=(delete item "$id"); done_word=deleted ;;
+            restore) verb=(restore item "$id"); done_word=restored ;;
+            delete) verb=(delete item "$id"); done_word=deleted
+                    [[ "${3:-}" == --permanent ]] && verb+=(--permanent) ;;
         esac
         # BW_NOINTERACTION, which bw reads in place of asking (the pull
         # request's own prompts say so), with stdin from nothing: a question
@@ -1704,6 +2806,7 @@ case "${1:-status}" in
         id="${2:-}"
         id_ok "$id" || { echo "usage: $(basename "$0") edit <id>" >&2; exit 1; }
         read_session >/dev/null || refuse "$LOCKED_WHY"
+        need_server
         patch=$(cat)
         printf '%s' "$patch" | jq -se 'length == 1 and (.[0] | type) == "object"' >/dev/null 2>&1 \
             || refuse "The changes must come on stdin as one JSON object."
@@ -1742,6 +2845,7 @@ case "${1:-status}" in
         # which only its id leaves jq (made_id).
         installed || exit 1
         read_session >/dev/null || refuse "$LOCKED_WHY"
+        need_server
         input=$(cat)
         printf '%s' "$input" | jq -se 'length == 1 and (.[0] | type) == "object"' >/dev/null 2>&1 \
             || refuse "The item must come on stdin as one JSON object."
@@ -1769,6 +2873,225 @@ case "${1:-status}" in
         printf '{"id":"%s"}\n' "$id"
         ;;
 
+    move)
+        # FOLDERS, ORGANISATIONS AND ATTACHMENTS, above: the item as bw has
+        # it, its folderId set in jq on the pipe -- null for "", no folder --
+        # then bw encode | bw edit item, as edit hands an item.
+        installed || exit 1
+        id="${2:-}"
+        folder="${3-}"
+        { [[ $# -eq 3 ]] && id_ok "$id" && { [[ -z "$folder" ]] || id_ok "$folder"; }; } \
+            || { echo "usage: $(basename "$0") move <id> <folder id, or \"\" for none>" >&2; exit 1; }
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        need_server
+        errf=$(reason_file)
+        if ! with_session bw get item "$id" 2>"$errf" </dev/null \
+                | jq -ce --arg folder "$folder" \
+                    'select(type == "object") | .folderId = (if $folder == "" then null else $folder end)' 2>/dev/null \
+                | bw encode 2>/dev/null \
+                | with_session env BW_NOINTERACTION=true bw edit item "$id" >/dev/null 2>>"$errf"; then
+            bw_refused "$errf"
+        fi
+        rm -f "$errf"
+        echo moved
+        ;;
+
+    folders)
+        # The person's folders, with no "No Folder" row.
+        installed || exit 1
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        errf=$(reason_file)
+        out=$(with_session bw list folders 2>"$errf" </dev/null | jq -c '
+            if type == "array" then [ .[] | select(.id | type == "string") | {
+                id: .id,
+                name: (.name // "")
+            } ] else empty end' 2>/dev/null) || out=""
+        [[ -n "$out" ]] || bw_refused "$errf"
+        rm -f "$errf"
+        printf '%s\n' "$out"
+        ;;
+
+    folder-create|folder-rename)
+        # The name through jq into encoded JSON on bw's stdin, as an item
+        # goes: a name is no secret, but it is the person's, and a name with
+        # a quote or a newline in it is still one JSON string.
+        installed || exit 1
+        if [[ "$1" == folder-create ]]; then
+            id=""
+            name="${2:-}"
+            verb=(create folder)
+            usage_of="folder-create <name>"
+        else
+            id="${2:-}"
+            name="${3:-}"
+            verb=(edit folder "$id")
+            usage_of="folder-rename <id> <name>"
+        fi
+        { [[ -n "$name" && "$name" != *[[:cntrl:]]* ]] && { [[ "$1" == folder-create ]] || id_ok "$id"; }; } \
+            || { echo "usage: $(basename "$0") $usage_of" >&2; exit 1; }
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        need_server
+        errf=$(reason_file)
+        made=$(printf '%s' "$name" | jq -Rsc '{name: .}' 2>/dev/null | bw encode 2>/dev/null \
+                | with_session env BW_NOINTERACTION=true bw "${verb[@]}" 2>"$errf" | made_id) || made=""
+        id_ok "$made" || bw_refused "$errf"
+        rm -f "$errf"
+        printf '{"id":"%s"}\n' "$made"
+        ;;
+
+    folder-delete)
+        installed || exit 1
+        id="${2:-}"
+        id_ok "$id" || { echo "usage: $(basename "$0") folder-delete <id>" >&2; exit 1; }
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        need_server
+        bw_act deleted delete folder "$id"
+        ;;
+
+    organizations)
+        # The organisations the person is a member of.
+        installed || exit 1
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        errf=$(reason_file)
+        out=$(with_session bw list organizations 2>"$errf" </dev/null | jq -c '
+            if type == "array" then [ .[] | select(.id | type == "string") | {
+                id: .id,
+                name: (.name // "")
+            } ] else empty end' 2>/dev/null) || out=""
+        [[ -n "$out" ]] || bw_refused "$errf"
+        rm -f "$errf"
+        printf '%s\n' "$out"
+        ;;
+
+    collections)
+        # Every collection the person can see, or one organisation's.
+        installed || exit 1
+        args=(list collections)
+        if [[ -n "${2:-}" ]]; then
+            id_ok "$2" || { echo "usage: $(basename "$0") collections [<organization id>]" >&2; exit 1; }
+            args+=(--organizationid "$2")
+        fi
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        errf=$(reason_file)
+        out=$(with_session bw "${args[@]}" 2>"$errf" </dev/null | jq -c '
+            if type == "array" then [ .[] | select(.id | type == "string") | {
+                id: .id,
+                name: (.name // ""),
+                organizationId: (.organizationId // "")
+            } ] else empty end' 2>/dev/null) || out=""
+        [[ -n "$out" ]] || bw_refused "$errf"
+        rm -f "$errf"
+        printf '%s\n' "$out"
+        ;;
+
+    share|collections-set)
+        # share moves a personal item into an organisation, `bw move`;
+        # collections-set changes an organisation's item's collections, `bw
+        # edit item-collections`. Each takes one collection at least: an
+        # organisation's item in none is seen by its administrators alone,
+        # which is not what either was asked for. The ids go to bw as an
+        # encoded JSON array on its stdin.
+        installed || exit 1
+        verb_name="$1"
+        id="${2:-}"
+        if [[ "$verb_name" == share ]]; then
+            org="${3:-}"
+            usage_of="share <id> <organization id> <collection id>..."
+            { (( $# >= 4 )) && id_ok "$id" && id_ok "$org"; } || { echo "usage: $(basename "$0") $usage_of" >&2; exit 1; }
+            shift 3
+        else
+            usage_of="collections-set <id> <collection id>..."
+            { (( $# >= 3 )) && id_ok "$id"; } || { echo "usage: $(basename "$0") $usage_of" >&2; exit 1; }
+            shift 2
+        fi
+        for c in "$@"; do
+            id_ok "$c" || { echo "usage: $(basename "$0") $usage_of" >&2; exit 1; }
+        done
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        need_server
+        if [[ "$verb_name" == share ]]; then
+            verb=(move "$id" "$org")
+        else
+            verb=(edit item-collections "$id")
+        fi
+        errf=$(reason_file)
+        if ! printf '%s\n' "$@" | jq -Rsc 'split("\n") | map(select(. != ""))' 2>/dev/null | bw encode 2>/dev/null \
+                | with_session env BW_NOINTERACTION=true bw "${verb[@]}" >/dev/null 2>"$errf"; then
+            bw_refused "$errf"
+        fi
+        rm -f "$errf"
+        if [[ "$verb_name" == share ]]; then
+            echo shared
+        else
+            printf '{"id":"%s"}\n' "$id"
+        fi
+        ;;
+
+    attachment-add)
+        # A file attached, `bw create attachment --file`, which answers with
+        # the item, decrypted: the new attachment is the one whose id the
+        # item did not have before, asked first. The path made absolute, so
+        # that bw never reads one with a dash in front as an option.
+        installed || exit 1
+        id="${2:-}"
+        { [[ $# -eq 3 && -n "${3:-}" ]] && id_ok "$id"; } \
+            || { echo "usage: $(basename "$0") attachment-add <id> <path>" >&2; exit 1; }
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        need_server
+        path=$(realpath -e -- "$3" 2>/dev/null) || path=""
+        [[ -n "$path" && -f "$path" && -r "$path" ]] || refuse "There is no file to attach at $3."
+        errf=$(reason_file)
+        before=$(with_session bw get item "$id" 2>"$errf" </dev/null \
+                    | jq -c 'select(type == "object") | [(.attachments // [])[] | .id]' 2>/dev/null) || before=""
+        [[ -n "$before" ]] || bw_refused "$errf"
+        made=$(with_session env BW_NOINTERACTION=true bw create attachment --file "$path" --itemid "$id" \
+                    2>"$errf" </dev/null \
+                | jq -r --argjson before "$before" \
+                    'first((.attachments // [])[] | .id | strings | select(. as $a | $before | index($a) | not)) // empty' \
+                    2>/dev/null) || made=""
+        id_ok "$made" || bw_refused "$errf"
+        rm -f "$errf"
+        printf '{"id":"%s"}\n' "$made"
+        ;;
+
+    attachment-save)
+        # An attachment saved where the person asks, never over a file: bw
+        # get attachment writes it, 0600, into a directory of this run's own
+        # beside the path (A file written where it is asked for, above), and
+        # it is moved to the path from there.
+        installed || exit 1
+        id="${2:-}"
+        attachment="${3:-}"
+        { [[ $# -eq 4 && -n "${4:-}" ]] && id_ok "$id" && id_ok "$attachment"; } \
+            || { echo "usage: $(basename "$0") attachment-save <id> <attachment id> <path>" >&2; exit 1; }
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        need_server
+        path=$(realpath -m -- "$4")
+        [[ ! -e "$path" && ! -L "$path" ]] || refuse "There is a file at $path already, so nothing was saved."
+        [[ -d "${path%/*}/" ]] || refuse "There is no directory ${path%/*} to save into."
+        save_dir_in "${path%/*}/" || refuse "Nothing can be written in ${path%/*}."
+        errf=$(reason_file)
+        if ! with_session env BW_NOINTERACTION=true bw get attachment "$attachment" --itemid "$id" \
+                --output "$SAVE_DIR/file" >/dev/null 2>"$errf" </dev/null || [[ ! -f "$SAVE_DIR/file" ]]; then
+            bw_refused "$errf"
+        fi
+        rm -f "$errf"
+        place_file "$SAVE_DIR/file" "$path" || refuse "There is a file at $path already, so nothing was saved."
+        forget_save_dir
+        echo saved
+        ;;
+
+    attachment-delete)
+        installed || exit 1
+        id="${2:-}"
+        attachment="${3:-}"
+        { id_ok "$id" && id_ok "$attachment"; } \
+            || { echo "usage: $(basename "$0") attachment-delete <id> <attachment id>" >&2; exit 1; }
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        need_server
+        bw_act deleted delete attachment "$attachment" --itemid "$id"
+        ;;
+
     ssh-add)
         installed || exit 1
         id="${2:-}"
@@ -1780,7 +3103,7 @@ case "${1:-status}" in
 
         # The public half first, on its own: it names the key to the agent
         # when the lock removes it, and says whether the item is an SSH key.
-        pub=$(with_session bw get item "$id" 2>/dev/null | jq -r '.sshKey.publicKey // empty' 2>/dev/null)
+        pub=$(item_of "$id" | jq -r '.sshKey.publicKey // empty' 2>/dev/null)
         [[ -n "$pub" ]] || { echo "That item is not an SSH key." >&2; exit 1; }
 
         # NO LIFETIME (ssh-add -t). It was the idle lock's seconds, counted
@@ -1814,7 +3137,7 @@ case "${1:-status}" in
         # line inside, which an encrypted PEM key's headers end with, stays.
         # All of it in jq, on the pipe, so the private half still reaches no
         # variable: KEY_LAYOUT, which ssh-import lays a pasted key out with too.
-        if ! agent_why=$(with_session bw get item "$id" 2>/dev/null \
+        if ! agent_why=$(item_of "$id" \
                 | jq -j ".sshKey.privateKey // empty | $KEY_LAYOUT" 2>/dev/null \
                 | SSH_AUTH_SOCK="$sock" ssh-add -q - 2>&1 >/dev/null); then
             unset pub
@@ -1857,11 +3180,26 @@ case "${1:-status}" in
         # bitwarden/clients' main reads the key again itself and keeps its
         # own public half and fingerprint (SshKeyImporter, read), which for
         # an Ed25519 key are these.
+        #
+        # OFFLINE, from 1.5.0, the key is made or read here as ever, and held
+        # rather than made into an item (HELD KEYS, above): sealed to the
+        # offline key whose private half the vault's cache gives, under
+        # $HELD_DIR, and answered with a held id and pending true. Refused
+        # before anything is made where there is no offline key, or the vault
+        # cannot give its private half.
         installed || exit 1
         read_session >/dev/null || refuse "$LOCKED_WHY"
         command -v ssh-keygen >/dev/null 2>&1 \
             || refuse "ssh-keygen is not installed, and it comes with openssh (pacman -S openssh)."
         (( ! RUNTIME_ON_DISK )) || refuse "There is no session runtime directory to make the key in."
+        hold=0
+        if [[ "$(vault_reach)" == offline ]]; then
+            hold=1
+            [[ -f "$OFFLINE_KEYFILE" ]] || refuse "$NO_OFFLINE_KEY_WHY"
+            [[ ! -e "$OFFLINE_CHANGED" ]] || refuse "$OFFLINE_CHANGED_WHY"
+            unlock_helper || refuse "$UNLOCK_NOHELPER_WHY"
+            kid=$(offline_key_id) || refuse "$OFFLINE_KEY_UNREAD_WHY"
+        fi
         input=$(cat)
         printf '%s' "$input" | jq -se 'length == 1 and (.[0] | type) == "object"' >/dev/null 2>&1 \
             || refuse "The key must come on stdin as one JSON object."
@@ -1894,11 +3232,39 @@ case "${1:-status}" in
         [[ -n "$pub" && -n "$fp" ]] || refuse "ssh-keygen gave no public half or fingerprint for the key."
         base=$(item_base 5)
         [[ -n "$base" ]] || refuse "bw gave no template to make the item from."
+        # The item, as bw create item is handed it online and as a held key
+        # keeps it offline.
+        SSH_ITEM='.[0] + {name: .[1].name, notes: (.[1].notes // null),
+                          sshKey: {privateKey: $key, publicKey: $pub, keyFingerprint: $fp}}'
+        if (( hold )); then
+            # The vault's private half, a line, then the item, on the
+            # helper's stdin: the two programs that hold them write into one
+            # pipe in turn. The name is the held key's id, 16 random hex.
+            never_dir && mkdir -p "$HELD_DIR" && chmod 700 "$HELD_DIR" \
+                || refuse "There is nowhere to hold the key: $HELD_DIR cannot be made."
+            held_id="held-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+            held_ok "$held_id" || refuse "There were no random bytes to name the held key with."
+            errf=$(reason_file)
+            { offline_private "$kid"
+              printf '%s\n%s\n' "$base" "$input" \
+                  | jq -cs --rawfile key "$KEY_DIR/key" --arg pub "$pub" --arg fp "$fp" "$SSH_ITEM" 2>/dev/null
+            } | "$UNLOCK_HELPER" offline-seal "$OFFLINE_KEYFILE" "$HELD_DIR/$held_id.sealed" >/dev/null 2>"$errf"
+            status=${PIPESTATUS[1]}
+            unset input
+            forget_key_dir
+            case "$status" in
+                0) rm -f "$errf" ;;
+                11) rm -f "$errf"; refuse "$OFFLINE_CHANGED_WHY" ;;
+                2) rm -f "$errf"; refuse "$OFFLINE_KEY_UNREAD_WHY" ;;
+                *) why=$(reason_in "$errf"); refuse "${why:-jayos-bitwarden-unlock did not say why.}" ;;
+            esac
+            printf '{"id":"%s","publicKey":"%s","fingerprint":"%s","pending":true}\n' \
+                "$held_id" "$(json_text "$pub")" "$(json_text "$fp")"
+            exit 0
+        fi
         errf=$(reason_file)
         id=$(printf '%s\n%s\n' "$base" "$input" \
-                | jq -cs --rawfile key "$KEY_DIR/key" --arg pub "$pub" --arg fp "$fp" '
-                    .[0] + {name: .[1].name, notes: (.[1].notes // null),
-                            sshKey: {privateKey: $key, publicKey: $pub, keyFingerprint: $fp}}' 2>/dev/null \
+                | jq -cs --rawfile key "$KEY_DIR/key" --arg pub "$pub" --arg fp "$fp" "$SSH_ITEM" 2>/dev/null \
                 | create_item "$errf") || id=""
         unset input
         forget_key_dir
@@ -1907,7 +3273,81 @@ case "${1:-status}" in
             refuse "${why:-bw did not say why}"
         fi
         rm -f "$errf"
-        printf '{"id":"%s","publicKey":"%s","fingerprint":"%s"}\n' "$id" "$(json_text "$pub")" "$(json_text "$fp")"
+        printf '{"id":"%s","publicKey":"%s","fingerprint":"%s","pending":false}\n' \
+            "$id" "$(json_text "$pub")" "$(json_text "$fp")"
+        ;;
+
+    ssh-discard)
+        # HELD KEYS, above: a held SSH key wiped, and taken out of the agent
+        # where it was loaded. Needs the vault unlocked, so that somebody at
+        # a locked screen cannot throw away a key that waits to be uploaded.
+        id="${2:-}"
+        held_ok "$id" || { echo "usage: $(basename "$0") ssh-discard <held id>" >&2; exit 1; }
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        [[ -f "$HELD_DIR/$id.sealed" ]] || refuse "No SSH key of that id is held here."
+        if [[ -f "$SSH_DIR/$id.pub" ]]; then
+            sock=$(agent_socket)
+            [[ -n "$sock" ]] && command -v ssh-add >/dev/null 2>&1 \
+                && SSH_AUTH_SOCK="$sock" ssh-add -q -d "$SSH_DIR/$id.pub" >/dev/null 2>&1
+            rm -f "$SSH_DIR/$id.pub"
+        fi
+        wipe_file "$HELD_DIR/$id.sealed"
+        echo discarded
+        ;;
+
+    offline-upload)
+        # HELD KEYS, above: every held SSH key made into an item, what sync
+        # does after it syncs, for a person who asks for it alone. JSON: how
+        # many were uploaded and how many are still held; or, where any is
+        # still held, why, and 1.
+        installed || exit 1
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        need_server
+        if ! upload_held; then
+            [[ -n "$UPLOAD_WHY" ]] || UPLOAD_WHY="A held SSH key did not upload."
+            refuse "$UPLOAD_WHY"
+        fi
+        printf '{"uploaded":%s,"held":%s}\n' "$UPLOADED" "$LEFT"
+        ;;
+
+    offline-key-forget|offline-key-rotate)
+        # The offline key put in the vault's trash and forgotten here, or a
+        # new one made and then the old one put in the trash: each needs the
+        # server, and is refused while a key is held, which is sealed to the
+        # key it would replace -- upload or discard it first. A rotation makes
+        # the new key before it lets go of the old, and puts the old key file
+        # back where the new one cannot be made.
+        installed || exit 1
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        need_server
+        unlock_helper || refuse "$UNLOCK_NOHELPER_WHY"
+        held_now=$(held_count)
+        (( held_now == 0 )) \
+            || refuse "SSH keys made offline are held here, sealed to this offline key, so upload or discard them first."
+        old=$(offline_key_id) || old=""
+        if [[ "$1" == offline-key-rotate ]]; then
+            if [[ -f "$OFFLINE_KEYFILE" ]]; then
+                mv -f -- "$OFFLINE_KEYFILE" "$OFFLINE_KEYFILE.old" || refuse "The offline key's file could not be moved aside."
+            fi
+            if ! offline_make; then
+                [[ -f "$OFFLINE_KEYFILE.old" ]] && mv -f -- "$OFFLINE_KEYFILE.old" "$OFFLINE_KEYFILE"
+                refuse "A new offline key could not be made in the vault, so the old one is kept."
+            fi
+            rm -f "$OFFLINE_KEYFILE.old"
+        else
+            wipe_file "$OFFLINE_KEYFILE"
+        fi
+        rm -f "$OFFLINE_CHANGED"
+        if [[ -n "$old" ]]; then
+            errf=$(reason_file)
+            if ! with_session env BW_NOINTERACTION=true bw delete item "$old" >/dev/null 2>"$errf" </dev/null; then
+                why=$(reason_in "$errf")
+                [[ "$why" == "Not found." ]] \
+                    || echo "The old offline key stays in the vault, since bw did not put it in the trash${why:+: $why}" >&2
+            fi
+            rm -f "$errf"
+        fi
+        if [[ "$1" == offline-key-rotate ]]; then echo rotated; else echo forgotten; fi
         ;;
 
     generate)
@@ -1992,6 +3432,202 @@ case "${1:-status}" in
         fi
         ;;
 
+    sends)
+        # SEND, above: every Send of the person's, without its text, whether
+        # it has a password, not the password, and a file Send's file's name.
+        installed || exit 1
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        errf=$(reason_file)
+        out=$(with_session bw send list 2>"$errf" </dev/null | jq -c '
+            if type == "array" then [ .[] | select(.id | type == "string") | {
+                id: .id,
+                name: (.name // ""),
+                type: (if .type == 1 then "file" else "text" end),
+                accessUrl: (.accessUrl // ""),
+                deletionDate: (.deletionDate // ""),
+                expirationDate: (.expirationDate // null),
+                maxAccessCount: (.maxAccessCount // null),
+                accessCount: (.accessCount // 0),
+                disabled: (.disabled // false),
+                hasPassword: (.passwordSet // false),
+                hideEmail: (.hideEmail // false),
+                fileName: (.file.fileName // "")
+            } ] else empty end' 2>/dev/null) || out=""
+        [[ -n "$out" ]] || bw_refused "$errf"
+        rm -f "$errf"
+        printf '%s\n' "$out"
+        ;;
+
+    send-create|send-edit)
+        # SEND, above: what was given checked by SEND_CHECK, made bw's by
+        # SEND_MAKE -- over bw send get's Send, for an edit -- and handed to bw
+        # send create or bw send edit, encoded, on its stdin.
+        installed || exit 1
+        id=""
+        if [[ "$1" == send-edit ]]; then
+            id="${2:-}"
+            id_ok "$id" || { echo "usage: $(basename "$0") send-edit <id>" >&2; exit 1; }
+        fi
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        need_server
+        mode=${1#send-}
+        input=$(cat)
+        printf '%s' "$input" | jq -se 'length == 1' >/dev/null 2>&1 \
+            || { unset input; refuse "The Send must come on stdin as one JSON object."; }
+        why=$(printf '%s' "$input" | jq -r --arg mode "$mode" "$SEND_CHECK" 2>/dev/null)
+        [[ -z "$why" ]] || { unset input; refuse "$why"; }
+        file=""
+        if [[ "$mode" == create ]]; then
+            given=$(printf '%s' "$input" | jq -r '.file // empty' 2>/dev/null)
+            if [[ -n "$given" ]]; then
+                file=$(realpath -e -- "$given" 2>/dev/null) || file=""
+                [[ -n "$file" && -f "$file" && -r "$file" ]] || { unset input; refuse "There is no file to send at $given."; }
+            fi
+            base='{}'
+        else
+            errf=$(reason_file)
+            base=$(with_session bw send get "$id" 2>"$errf" </dev/null | jq -c 'select(type == "object")' 2>/dev/null) \
+                || base=""
+            [[ -n "$base" ]] || { unset input; bw_refused "$errf"; }
+            rm -f "$errf"
+        fi
+        made=$(printf '%s\n%s\n' "$base" "$input" | jq -cs --arg mode "$mode" --arg file "$file" "$SEND_MAKE" 2>/dev/null) \
+            || made=""
+        unset input base
+        [[ -n "$made" ]] || refuse "The Send could not be made into bw's."
+        if [[ "$made" == \"* ]]; then
+            why=$(printf '%s' "$made" | jq -r .)
+            unset made
+            refuse "$why"
+        fi
+        errf=$(reason_file)
+        said=$(printf '%s' "$made" | bw encode 2>/dev/null \
+                | with_session env BW_NOINTERACTION=true bw send "$mode" 2>"$errf" \
+                | jq -c "$SEND_MADE" 2>/dev/null) || said=""
+        unset made
+        [[ -n "$said" ]] || bw_refused "$errf"
+        rm -f "$errf"
+        printf '%s\n' "$said"
+        ;;
+
+    send-text)
+        # A text Send's text, from bw send get through jq to stdout, reaching
+        # no variable, with one newline after it, as reveal prints a secret. A
+        # file Send has none, which jq says by its status, 5.
+        installed || exit 1
+        id="${2:-}"
+        id_ok "$id" || { echo "usage: $(basename "$0") send-text <id>" >&2; exit 1; }
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        errf=$(reason_file)
+        with_session bw send get "$id" 2>"$errf" </dev/null \
+            | jq -je 'if type != "object" then empty
+                      elif .type == 1 then "" | halt_error(5)
+                      else (.text.text // "") + "\n" end' 2>/dev/null
+        piped=("${PIPESTATUS[@]}")
+        if (( piped[1] == 5 )); then
+            rm -f "$errf"
+            refuse "That Send is a file, so it has no text."
+        fi
+        (( piped[0] == 0 && piped[1] == 0 )) || bw_refused "$errf"
+        rm -f "$errf"
+        ;;
+
+    send-delete)
+        installed || exit 1
+        id="${2:-}"
+        id_ok "$id" || { echo "usage: $(basename "$0") send-delete <id>" >&2; exit 1; }
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        need_server
+        bw_act deleted send delete "$id"
+        ;;
+
+    send-remove-password)
+        installed || exit 1
+        id="${2:-}"
+        id_ok "$id" || { echo "usage: $(basename "$0") send-remove-password <id>" >&2; exit 1; }
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        need_server
+        errf=$(reason_file)
+        said=$(with_session env BW_NOINTERACTION=true bw send remove-password "$id" 2>"$errf" </dev/null \
+                | jq -c "$SEND_MADE" 2>/dev/null) || said=""
+        [[ -n "$said" ]] || bw_refused "$errf"
+        rm -f "$errf"
+        printf '%s\n' "$said"
+        ;;
+
+    send-receive)
+        # SEND, above. A Send with a password that was given none answers
+        # {"needsPassword":true}, so that the popup can ask for it.
+        installed || exit 1
+        url="${2:-}"
+        [[ $# -eq 2 && "$url" =~ ^https?://[^[:space:]]+$ ]] \
+            || { echo "usage: $(basename "$0") send-receive <url>" >&2; exit 1; }
+        need_server
+        password=""
+        IFS= read -r -s password || true
+        password="${password%$'\r'}"
+        args=(send receive "$url")
+        [[ -n "$password" ]] && args+=(--passwordenv BW_SEND_PASSWORD)
+        errf=$(reason_file)
+        if [[ -n "$password" ]]; then
+            opened=$(BW_NOINTERACTION=true BW_SEND_PASSWORD="$password" bw "${args[@]}" --obj 2>"$errf" </dev/null) || opened=""
+        else
+            opened=$(BW_NOINTERACTION=true bw "${args[@]}" --obj 2>"$errf" </dev/null) || opened=""
+        fi
+        kind=$(printf '%s' "$opened" | jq -r 'if type == "object" then (if .type == 1 then "file" elif .type == 0 then "text" else empty end) else empty end' 2>/dev/null)
+        if [[ -z "$kind" ]]; then
+            unset opened password
+            why=$(reason_in "$errf")
+            case "$why" in
+                *"Password required"*) echo '{"needsPassword":true}'; exit 0 ;;
+                *"Invalid password"*) refuse "That is not the Send's password." ;;
+            esac
+            refuse "${why:-bw did not say why}"
+        fi
+        rm -f "$errf"
+        if [[ "$kind" == text ]]; then
+            printf '%s' "$opened" | jq -c '{type: "text", text: (.text.text // "")}'
+            unset opened password
+            exit 0
+        fi
+        # The file's own name, without a directory, a control character or a
+        # name that is no file's.
+        name=$(printf '%s' "$opened" | jq -r '.file.fileName // ""' 2>/dev/null | tr -d '\000-\037')
+        unset opened
+        name=${name##*/}
+        [[ -n "$name" && "$name" != . && "$name" != .. ]] || name=Send
+        mkdir -p -- "$DOWNLOADS" 2>/dev/null
+        save_dir_in "$DOWNLOADS" || { unset password; refuse "Nothing can be written in $DOWNLOADS."; }
+        errf=$(reason_file)
+        if [[ -n "$password" ]]; then
+            BW_NOINTERACTION=true BW_SEND_PASSWORD="$password" bw "${args[@]}" --output "$SAVE_DIR/file" \
+                >/dev/null 2>"$errf" </dev/null
+        else
+            BW_NOINTERACTION=true bw "${args[@]}" --output "$SAVE_DIR/file" >/dev/null 2>"$errf" </dev/null
+        fi
+        unset password
+        [[ -f "$SAVE_DIR/file" ]] || bw_refused "$errf"
+        rm -f "$errf"
+        stem=$name ext=""
+        if [[ "$name" == ?*.* ]]; then
+            stem=${name%.*}
+            ext=.${name##*.}
+        fi
+        saved=""
+        for n in "" $(seq 1 99); do
+            try="$DOWNLOADS/$name"
+            [[ -n "$n" ]] && try="$DOWNLOADS/$stem ($n)$ext"
+            [[ -e "$try" || -L "$try" ]] && continue
+            if place_file "$SAVE_DIR/file" "$try"; then
+                saved=$try
+                break
+            fi
+        done
+        forget_save_dir
+        [[ -n "$saved" ]] || refuse "Every name for $name in $DOWNLOADS is taken, so nothing was saved."
+        jq -cn --arg name "$name" --arg path "$saved" '{type: "file", fileName: $name, path: $path}'
+        ;;
+
     # SECRETS MANAGER, above. Every one but sm-status and sm-forget needs bws,
     # and every one but those and sm-token a token kept, each said where it
     # is missing before anything runs.
@@ -2012,6 +3648,7 @@ case "${1:-status}" in
         [[ -n "$token" ]] || refuse "No access token was given."
         [[ ! "$token" =~ [[:space:]] ]] || { unset token; refuse "That is not an access token: it has a space in it."; }
         SM_SERVER=$(sm_server)
+        need_sm_server
         SM_TOKEN_GIVEN="$token"
         errf=$(reason_file)
         answer=$(bws_run project list 2>"$errf") || answer=""
@@ -2049,6 +3686,7 @@ case "${1:-status}" in
 
     sm-projects)
         sm_ready || exit 1
+        need_sm_server
         errf=$(reason_file)
         out=$(bws_run project list 2>"$errf" \
                 | jq -c 'if type == "array" then [.[] | {id: .id, name: (.name // "")}] else empty end' 2>/dev/null) || out=""
@@ -2064,6 +3702,7 @@ case "${1:-status}" in
         # each secret's project named from bws project list.
         # tools/contract.sh reads them for contract/sm-item-keys.txt.
         sm_ready || exit 1
+        need_sm_server
         errf=$(reason_file)
         projects=$(bws_run project list 2>"$errf") || projects=""
         printf '%s' "$projects" | jq -e 'type == "array"' >/dev/null 2>&1 || sm_failed "$errf"
@@ -2091,6 +3730,7 @@ case "${1:-status}" in
         id="${2:-}"
         id_ok "$id" || { echo "usage: $(basename "$0") $1 <id>" >&2; exit 1; }
         sm_ready || exit 1
+        need_sm_server
         errf=$(reason_file)
         if [[ "$1" == sm-reveal ]]; then
             bws_run secret get "$id" 2>"$errf" \
@@ -2123,6 +3763,7 @@ case "${1:-status}" in
             id_ok "$id" || { echo "usage: $(basename "$0") sm-edit <id>" >&2; exit 1; }
         fi
         sm_helper_ready || exit 1
+        need_sm_server
         input=$(cat)
         printf '%s' "$input" | jq -se 'length == 1 and (.[0] | type) == "object"' >/dev/null 2>&1 \
             || refuse "The secret must come on stdin as one JSON object."
@@ -2148,6 +3789,7 @@ case "${1:-status}" in
         id="${2:-}"
         id_ok "$id" || { echo "usage: $(basename "$0") sm-delete <id>" >&2; exit 1; }
         sm_ready || exit 1
+        need_sm_server
         errf=$(reason_file)
         bws_run secret delete "$id" >/dev/null 2>"$errf" || sm_failed "$errf"
         rm -f "$errf"
@@ -2186,7 +3828,7 @@ case "${1:-status}" in
         ;;
 
     *)
-        echo "usage: $(basename "$0") status|login|apikey|server|logout|unlock|lock|list|item|copy|reveal|totp|totp-now|sync|archive|unarchive|delete|edit|create|ssh-add|ssh-remove|ssh-create|ssh-import|generate|sm-status|sm-token|sm-forget|sm-projects|sm-list|sm-copy|sm-reveal|sm-create|sm-edit|sm-delete|agent|extension-server|version" >&2
+        echo "usage: $(basename "$0") status|login|apikey|server|logout|unlock|lock|pin-set|pin-clear|face-on|face-off|list|trash|item|copy|reveal|totp|totp-now|sync|archive|unarchive|delete|restore|edit|create|move|folders|folder-create|folder-rename|folder-delete|organizations|collections|share|collections-set|attachment-add|attachment-save|attachment-delete|ssh-add|ssh-remove|ssh-create|ssh-import|ssh-discard|offline-upload|offline-key-forget|offline-key-rotate|generate|sends|send-create|send-edit|send-text|send-delete|send-remove-password|send-receive|sm-status|sm-token|sm-forget|sm-projects|sm-list|sm-copy|sm-reveal|sm-create|sm-edit|sm-delete|agent|extension-server|version" >&2
         exit 1
         ;;
 esac

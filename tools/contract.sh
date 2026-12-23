@@ -10,12 +10,19 @@
 # is missing, or jq, which runs ITEM_VIEW -- which is not the same answer as
 # "current".
 #
-# Eleven files are made here, from the code and never by hand: a contract
+# Eighteen files are made here, from the code and never by hand: a contract
 # written by hand beside the code would be a second description of it, and the
 # two would drift. verbs.txt from the dispatch of src/jayos-bitwarden;
 # status-keys.txt from the objects its JSON verbs print, status's own first,
-# then die_json's, then the rest; item-keys.txt from the object list's jq
-# program makes of each item; agent-keys.txt from the objects agent prints;
+# then die_json's, then the rest, then the four held_json puts after every
+# one of them; item-keys.txt from ITEM_ROW, the object list's jq program
+# makes of each item; trash-keys.txt from trash's own program, run over an
+# item; send-made-keys.txt from SEND_MADE, which send-create's arm prints
+# with, run over a Send; send-received-keys.txt from every object
+# send-receive's arm prints; agent-keys.txt from the objects agent prints;
+# folder-keys.txt, organization-keys.txt, collection-keys.txt and
+# send-keys.txt from the object the jq program of folders', organizations',
+# collections' and sends' arms makes of each;
 # item-detail-keys.txt from ITEM_VIEW, the jq program item prints an item
 # with, run over an item of each kind, since which keys it prints depends on
 # the kind; totp-keys.txt from the object totp-now prints;
@@ -25,7 +32,9 @@
 # and writes -- each environment variable it reads, the state under the
 # runtime directory, the session kept under the state directory under never,
 # the extension's managed-storage file, authorized_keys and gcr's agent
-# socket; lock-on.txt from the words the command takes for BW_LOCK_ON,
+# socket, and from 1.4.0 the PIN's record, count and sealed session, the
+# mark that bw may hold the vault's key and the Downloads a Send is saved
+# into; lock-on.txt from the words the command takes for BW_LOCK_ON,
 # LOCK_ON_WORDS; and steps.txt from packaging/steps.sh's dispatch.
 #
 # files.txt is the other kind: a promise, written by hand, of where the
@@ -81,20 +90,65 @@ keys_of() { grep -oE '"[a-zA-Z]+":' | tr -d '":' | awk '!seen[$0]++'; }
 # What the JSON verbs print: status's own answer, from its arm's printf; then
 # die_json's, the answer of every verb that stops with a reason; then every
 # other object that starts with "installed", the short answers of login,
-# apikey, server, logout, unlock and lock.
+# apikey, server, logout, unlock, lock and answer(); then the four keys
+# held_json puts at the end of each of them.
 status_keys() { # status_keys <code>
     {
         sed -n '/^    status)$/,/^        ;;$/p' <<<"$1" | grep -E "printf '\\{"
         sed -n '/^die_json() {$/,/^}$/p' <<<"$1" | grep -E "printf '\\{"
         grep -E "(printf|echo) '\\{\"installed\"" <<<"$1"
+        sed -n '/^held_json() {$/,/^}$/p' <<<"$1" | grep -E "printf '"
     } | keys_of
 }
 
-# The object list's jq program makes of each item: a key a line, from the
-# `[ .[] | {` that opens it to the `} ]'` that closes it.
+# The object list's and trash's jq programs make of each item, ITEM_ROW's
+# row: a key a line, from the `def row` that opens it to the `};'` that
+# closes it.
 item_keys() { # item_keys <code>
-    sed -n '/^    list)$/,/^        ;;$/p' <<<"$1" \
-        | sed -n '/\[ \.\[\] | {$/,/} \]'"'"'/p' \
+    sed -n "/^ITEM_ROW='\$/,/^};'\$/p" <<<"$1" \
+        | sed -n -E 's/^[[:space:]]+([a-zA-Z]+): .*/\1/p' | awk '!seen[$0]++'
+}
+
+# The object trash's jq program makes of each item: the program, ITEM_ROW
+# and the single-quoted part of the line of trash's arm that calls row, run
+# over one item, so that what it adds to the row is read with the row.
+trash_keys() { # trash_keys <code>
+    local row prog
+    row=$(sed -n "/^ITEM_ROW='\$/,/^};'\$/p" <<<"$1" | sed "1s/^ITEM_ROW='//; \$s/'\$//")
+    prog=$(sed -n '/^    trash)$/,/^        ;;$/p' <<<"$1" | grep -F 'row(' \
+        | sed -n -E 's/^.*"\$ITEM_ROW"'"'"'(.*)'"'"'[[:space:]]*\\?$/\1/p' | head -n 1)
+    [[ -n "$row" && -n "$prog" ]] || return 0
+    printf '%s\n' '[{"id":"t","deletedDate":"d"}]' | jq -c "$row $prog" 2>/dev/null \
+        | jq -r '.[0] | keys_unsorted[]' 2>/dev/null
+}
+
+# The object send-create prints: SEND_MADE, which its arm runs bw's answer
+# through, run over a Send of bw's with more keys than it keeps; nothing
+# where the arm does not run it.
+send_made_keys() { # send_made_keys <code>
+    local arm prog
+    arm=$(sed -n '/^    send-create|send-edit)$/,/^        ;;$/p' <<<"$1")
+    [[ "$arm" == *'"$SEND_MADE"'* ]] || return 0
+    prog=$(sed -n "/^SEND_MADE='/,/'\$/p" <<<"$1" | sed "1s/^SEND_MADE='//; \$s/'\$//")
+    [[ -n "$prog" ]] || return 0
+    printf '%s\n' '{"id":"i","accessUrl":"u","name":"n","text":{"text":"t"},"key":"k"}' | jq -r "$prog | keys_unsorted[]" 2>/dev/null
+}
+
+# Every key of every object send-receive's arm prints, in the order the arm
+# names them: an object echoed whole, "key":, and one jq makes, {key: or
+# , key:.
+send_received_keys() { # send_received_keys <code>
+    sed -n '/^    send-receive)$/,/^        ;;$/p' <<<"$1" \
+        | grep -oE "echo '\\{[^']*\\}'|'\\{[a-zA-Z]+: [^']*\\}'" \
+        | grep -oE '"[a-zA-Z]+":|[{,] *[a-zA-Z]+: ' | tr -d '{,": ' | awk '!seen[$0]++'
+}
+
+# The object the jq program of an arm makes of each thing it lists: a key a
+# line, from the line ending `| {` that opens it to the `} ]` that closes it,
+# the shape of folders', organizations', collections' and sends' programs.
+arm_keys() { # arm_keys <verb> <code>
+    sed -n "/^    $1)\$/,/^        ;;\$/p" <<<"$2" \
+        | sed -n '/| {$/,/^[[:space:]]*} \]/p' \
         | sed -n -E 's/^[[:space:]]+([a-zA-Z]+): .*/\1/p' | awk '!seen[$0]++'
 }
 
@@ -116,7 +170,7 @@ item_detail_keys() { # item_detail_keys <code>
     prog=$(sed -n "/^ITEM_VIEW='\$/,/'\$/p" <<<"$1" | sed "1d; \$s/'\$//")
     [[ -n "$prog" ]] || return 0
     {
-        printf '%s\n' '{"id":"l","type":1,"login":{"uris":[{"uri":"u"}]},"fields":[{"name":"f","type":1,"value":"v"}]}'
+        printf '%s\n' '{"id":"l","type":1,"login":{"uris":[{"uri":"u"}]},"collectionIds":["c"],"attachments":[{"id":"a","fileName":"f","size":"1","sizeName":"1 Bytes"}],"fields":[{"name":"f","type":1,"value":"v"}]}'
         printf '%s\n' '{"id":"c","type":3,"card":{}}'
         printf '%s\n' '{"id":"i","type":4,"identity":{}}'
         printf '%s\n' '{"id":"k","type":5,"sshKey":{}}'
@@ -153,7 +207,7 @@ sm_item_keys() { # sm_item_keys <code>
 # extension's managed-storage file under the home directory, by the
 # extension's id; authorized_keys; and gcr's agent socket.
 runtime() { # runtime <code>
-    local text=$1 env state session ssh pub never never_session ext_id manifest keys gcr
+    local text=$1 env state session ssh pub never never_session ext_id manifest keys gcr downloads
     env=$(grep -oE '\$\{[A-Z][A-Z0-9_]*:-' <<<"$text" | sed -E 's/^\$\{//; s/:-$//' | awk '!seen[$0]++')
     [[ -n "$env" ]] || die "read no environment variable from src/jayos-bitwarden"
     state=$(sed -n -E 's|^STATE_DIR="\$RUNTIME/quickshell/([^"]+)"$|\1|p' <<<"$text")
@@ -176,13 +230,39 @@ runtime() { # runtime <code>
     [[ -n "$keys" ]] || die "read no authorized_keys from src/jayos-bitwarden"
     gcr=$(grep -oE 'sock="\$\{XDG_RUNTIME_DIR:-\}/[^"]+"' <<<"$text" | sed -E 's|^sock="\$\{XDG_RUNTIME_DIR:-\}/([^"]+)"$|\1|' | head -n 1)
     [[ -n "$gcr" ]] || die "read no agent socket under XDG_RUNTIME_DIR from src/jayos-bitwarden"
+    # A PIN OR A FACE's files, each a NAME="$DIR/file" line: the sealed
+    # session under the runtime directory, and the record, its count, the
+    # sealed session under BW_PIN_AFTER_RESTART=1 and the mark under the
+    # state directory.
+    local name sealed_run
+    local -a kept=()
+    sealed_run=$(sed -n -E 's|^SEALED_RUN="\$STATE_DIR/([^"]+)"$|\1|p' <<<"$text")
+    [[ -n "$sealed_run" ]] || die "read no SEALED_RUN under STATE_DIR from src/jayos-bitwarden"
+    for name in PIN_RECORD PIN_TRIES SEALED_KEPT BW_HELD OFFLINE_KEYFILE OFFLINE_CHANGED; do
+        kept+=("$(sed -n -E "s|^$name=\"\\\$NEVER_DIR/([^\"]+)\"\$|\\1|p" <<<"$text")")
+        [[ -n "${kept[-1]}" ]] || die "read no $name under NEVER_DIR from src/jayos-bitwarden"
+    done
+    # HELD KEYS' directory under the state directory, from 1.5.0, each held
+    # key a file in it named by its held id.
+    local held
+    held=$(sed -n -E 's|^HELD_DIR="\$NEVER_DIR/([^"]+)"$|\1|p' <<<"$text")
+    [[ -n "$held" ]] || die "read no HELD_DIR under NEVER_DIR from src/jayos-bitwarden"
+    downloads=$(sed -n -E 's#^\[\[ "\$DOWNLOADS" == /\* \]\] [|][|] DOWNLOADS="\$HOME/([^"]+)"$#\1#p' <<<"$text")
+    [[ -n "$downloads" ]] || die "read no DOWNLOADS under the home directory from src/jayos-bitwarden"
 
     sed 's/^/env /' <<<"$env"
     printf 'writes $RUN/%s/\n' "$state"
     printf 'writes $RUN/%s/%s\n' "$state" "$session"
     printf 'writes $RUN/%s/%s/<id>%s\n' "$state" "$ssh" "$pub"
+    printf 'writes $RUN/%s/%s\n' "$state" "$sealed_run"
     printf 'writes $STATE/%s/\n' "$never"
     printf 'writes $STATE/%s/%s\n' "$never" "$never_session"
+    for name in "${kept[@]}"; do
+        printf 'writes $STATE/%s/%s\n' "$never" "$name"
+    done
+    printf 'writes $STATE/%s/%s/\n' "$never" "$held"
+    printf 'writes $STATE/%s/%s/<held id>.sealed\n' "$never" "$held"
+    printf 'writes ~/%s/<file>\n' "$downloads"
     printf 'writes ~/%s/%s.json\n' "$manifest" "$ext_id"
     printf 'reads ~/%s\n' "$keys"
     printf 'reads $XDG_RUNTIME_DIR/%s\n' "$gcr"
@@ -196,13 +276,14 @@ lock_on_words() { # lock_on_words <code>
 
 generate() { # generate <dir>
     local dir=$1 text verbs status item agent detail totp sm_status sm_item reads words steps
+    local folder organization collection send trash made received
     text=$(code "$CLI")
     verbs=$(dispatch "$text")
     [[ -n "$verbs" ]] || die "read no verbs from src/jayos-bitwarden's dispatch"
     status=$(status_keys "$text")
     [[ -n "$status" ]] || die "read no keys from the objects src/jayos-bitwarden's JSON verbs print"
     item=$(item_keys "$text")
-    [[ -n "$item" ]] || die "read no keys from the object src/jayos-bitwarden's list makes of an item"
+    [[ -n "$item" ]] || die "read no keys from ITEM_ROW, the object src/jayos-bitwarden's list makes of an item"
     agent=$(agent_keys "$text")
     [[ -n "$agent" ]] || die "read no keys from the objects src/jayos-bitwarden's agent prints"
     detail=$(item_detail_keys "$text")
@@ -213,6 +294,20 @@ generate() { # generate <dir>
     [[ -n "$sm_status" ]] || die "read no keys from the object src/jayos-bitwarden's sm_status prints"
     sm_item=$(sm_item_keys "$text")
     [[ -n "$sm_item" ]] || die "read no keys from the object src/jayos-bitwarden's sm-list makes of a secret"
+    folder=$(arm_keys folders "$text")
+    [[ -n "$folder" ]] || die "read no keys from the object src/jayos-bitwarden's folders makes of a folder"
+    organization=$(arm_keys organizations "$text")
+    [[ -n "$organization" ]] || die "read no keys from the object src/jayos-bitwarden's organizations makes of one"
+    collection=$(arm_keys collections "$text")
+    [[ -n "$collection" ]] || die "read no keys from the object src/jayos-bitwarden's collections makes of one"
+    send=$(arm_keys sends "$text")
+    [[ -n "$send" ]] || die "read no keys from the object src/jayos-bitwarden's sends makes of a Send"
+    trash=$(trash_keys "$text")
+    [[ -n "$trash" ]] || die "read no keys from the object src/jayos-bitwarden's trash makes of an item"
+    made=$(send_made_keys "$text")
+    [[ -n "$made" ]] || die "read no keys from SEND_MADE, the object src/jayos-bitwarden's send-create prints"
+    received=$(send_received_keys "$text")
+    [[ -n "$received" ]] || die "read no keys from the objects src/jayos-bitwarden's send-receive prints"
     reads=$(runtime "$text") || exit 1
     words=$(lock_on_words "$text")
     [[ -n "$words" ]] || die "read no LOCK_ON_WORDS from src/jayos-bitwarden"
@@ -222,11 +317,11 @@ generate() { # generate <dir>
     { header "The verbs of jayos-bitwarden, in /usr/bin, in its dispatch's order; with none it runs status." \
           "src/jayos-bitwarden's dispatch"
       printf '%s\n' "$verbs"; } > "$dir/verbs.txt"
-    { header "The keys of the objects jayos-bitwarden's JSON verbs print -- status, login, apikey, server, logout, unlock and lock -- status's first, in the order they are named." \
-          "the printf of status's arm, die_json and every other object starting with installed, in src/jayos-bitwarden"
+    { header "The keys of the objects jayos-bitwarden's JSON verbs print -- status, login, apikey, server, logout, unlock, lock, pin-set, pin-clear, face-on and face-off -- status's first, in the order they are named, the PIN's and the face's last. From 1.5.0 status's own include offline, pendingKeys and offlineKey." \
+          "the printf of status's arm, die_json, every other object starting with installed and held_json, in src/jayos-bitwarden"
       printf '%s\n' "$status"; } > "$dir/status-keys.txt"
     { header "The keys of each item in the array \`jayos-bitwarden list\` prints, in the order it prints them." \
-          "the jq program of list's arm in src/jayos-bitwarden"
+          "ITEM_ROW in src/jayos-bitwarden, the row list's jq program makes"
       printf '%s\n' "$item"; } > "$dir/item-keys.txt"
     { header "The keys of the object \`jayos-bitwarden agent\` prints." \
           "agent's arm in src/jayos-bitwarden"
@@ -234,6 +329,27 @@ generate() { # generate <dir>
     { header "The keys of the object \`jayos-bitwarden item <id>\` prints, as paths, in the order it prints them: login, card, identity and sshKey and the keys under each only for an item of that kind, and fields[] each field of the list." \
           "ITEM_VIEW in src/jayos-bitwarden, run over an item of each kind"
       printf '%s\n' "$detail"; } > "$dir/item-detail-keys.txt"
+    { header "The keys of each folder in the array \`jayos-bitwarden folders\` prints, in the order it prints them." \
+          "the jq program of folders' arm in src/jayos-bitwarden"
+      printf '%s\n' "$folder"; } > "$dir/folder-keys.txt"
+    { header "The keys of each organisation in the array \`jayos-bitwarden organizations\` prints, in the order it prints them." \
+          "the jq program of organizations' arm in src/jayos-bitwarden"
+      printf '%s\n' "$organization"; } > "$dir/organization-keys.txt"
+    { header "The keys of each collection in the array \`jayos-bitwarden collections\` prints, in the order it prints them." \
+          "the jq program of collections' arm in src/jayos-bitwarden"
+      printf '%s\n' "$collection"; } > "$dir/collection-keys.txt"
+    { header "The keys of each Send in the array \`jayos-bitwarden sends\` prints, in the order it prints them: never its text or its password." \
+          "the jq program of sends' arm in src/jayos-bitwarden"
+      printf '%s\n' "$send"; } > "$dir/send-keys.txt"
+    { header "The keys of each item in the array \`jayos-bitwarden trash\` prints, in the order it prints them: list's, then deletedDate." \
+          "trash's jq program in src/jayos-bitwarden, ITEM_ROW's row and what it adds, run over an item"
+      printf '%s\n' "$trash"; } > "$dir/trash-keys.txt"
+    { header "The keys of the object \`jayos-bitwarden send-create\` prints, which send-edit and send-remove-password print too, in the order they print them." \
+          "SEND_MADE in src/jayos-bitwarden, run over a Send"
+      printf '%s\n' "$made"; } > "$dir/send-made-keys.txt"
+    { header "Every key of the objects \`jayos-bitwarden send-receive\` prints, in the order its code names them: {\"needsPassword\":true} for a Send with a password and none given, {type, text} for a text Send, {type, fileName, path} for a file Send." \
+          "the objects of send-receive's arm in src/jayos-bitwarden"
+      printf '%s\n' "$received"; } > "$dir/send-received-keys.txt"
     { header "The keys of the object \`jayos-bitwarden totp-now <id>\` prints, in the order it prints them." \
           "totp-now's arm in src/jayos-bitwarden"
       printf '%s\n' "$totp"; } > "$dir/totp-keys.txt"
@@ -266,7 +382,24 @@ generate() { # generate <dir>
       printf '%s\n' "# handed, where it is an http or https address. The Secrets Manager's access token is kept"
       printf '%s\n' "# by the Secret Service through secret-tool, under the attributes service jayos-bitwarden"
       printf '%s\n' "# and kind bws-token, never in a file of this command's; bws keeps files of its own in"
-      printf '%s\n' "# ~/.config/bws."
+      printf '%s\n' "# ~/.config/bws. From 1.4.0: pin is the PIN's record, 0600, which jayos-bitwarden-unlock"
+      printf '%s\n' "# writes; pin-tries the wrong PINs in a row, a number; sealed the session sealed to the"
+      printf '%s\n' "# PIN, under \$RUN, or under \$STATE where BW_PIN_AFTER_RESTART is 1, each 0600, the other"
+      printf '%s\n' "# moved or wiped; bw-unlocked an empty mark that bw may hold the vault's key, which a run"
+      printf '%s\n' "# that finds nothing left to unlock with takes away with bw lock. Under BW_FACE=1 the"
+      printf '%s\n' "# session key is a user key named jayos-bitwarden:session in the kernel's user keyring,"
+      printf '%s\n' "# @u, view, read and search for its possessor and its user alone, its timeout the idle"
+      printf '%s\n' "# lock under idle; BW_FACE_SERVICE names the PAM service a face is asked of,"
+      printf '%s\n' "# quickshell-lock-howdy where it names none. attachment-save writes the path it is given,"
+      printf '%s\n' "# and send-receive a file Send under \$XDG_DOWNLOAD_DIR where it is an absolute path, else"
+      printf '%s\n' "# ~/Downloads, each through a directory mktemp makes beside it, and never over a file."
+      printf '%s\n' "# From 1.5.0: offline-key is the offline key's public half and its vault item's id, JSON,"
+      printf '%s\n' "# 0600, which jayos-bitwarden-unlock writes; offline-key-changed an empty mark that the"
+      printf '%s\n' "# last unlock found it changed and wrote it again from the vault; held/, 0700, the SSH keys"
+      printf '%s\n' "# made offline, each <held id>.sealed, 0600, sealed to the offline key, held id being held-"
+      printf '%s\n' "# and 16 hex digits. BW_OFFLINE_KEYS, 1 or not, has an unlock that reaches the server make"
+      printf '%s\n' "# an offline key where there is none. Whether the server can be reached is asked of curl,"
+      printf '%s\n' "# which reads its proxy from the environment as it always does; it reads no ~/.curlrc."
       printf '%s\n' "$reads"; } > "$dir/runtime.txt"
     { header "The words jayos-bitwarden takes for BW_LOCK_ON, when the vault locks by itself, the first the default, which any other word is read as." \
           "LOCK_ON_WORDS in src/jayos-bitwarden"
@@ -284,7 +417,7 @@ generate "$WORK/new"
 
 if [[ "${1:-}" == --write ]]; then
     cp "$WORK/new"/*.txt "$OUT/" || die "could not write contract/"
-    echo "  contract/: verbs.txt, status-keys.txt, item-keys.txt, agent-keys.txt, item-detail-keys.txt, totp-keys.txt, sm-status-keys.txt, sm-item-keys.txt, runtime.txt, lock-on.txt and steps.txt rewritten"
+    echo "  contract/: verbs.txt, status-keys.txt, item-keys.txt, agent-keys.txt, item-detail-keys.txt, folder-keys.txt, organization-keys.txt, collection-keys.txt, send-keys.txt, trash-keys.txt, send-made-keys.txt, send-received-keys.txt, totp-keys.txt, sm-status-keys.txt, sm-item-keys.txt, runtime.txt, lock-on.txt and steps.txt rewritten"
     exit 0
 fi
 [[ -z "${1:-}" ]] || { echo "usage: tools/contract.sh [--write]" >&2; exit 2; }

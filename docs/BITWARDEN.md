@@ -3,7 +3,8 @@
 `jayos-bitwarden` is the one command between the JayOS shell and a Bitwarden
 vault. The shell never runs `bw` itself: its `bitwarden.sh` hands every verb
 but `browser-passwords` to `/usr/bin/jayos-bitwarden`, with `BW_IDLE_LOCK`,
-`BW_CLIPBOARD_SECONDS` and `BW_LOCK_ON` exported from the shell's settings, and its vault popup,
+`BW_CLIPBOARD_SECONDS` and `BW_LOCK_ON` exported from the shell's settings,
+and from 1.4.0 `BW_PIN_AFTER_RESTART`, `BW_FACE` and `BW_FACE_SERVICE`, and its vault popup,
 its control room's Bitwarden page, its setup wizard, its lock screen, its
 install and its doctor read what this prints. `browser-passwords` stays in
 JayOS, since it writes a block into each browser profile's `user.js` through
@@ -19,34 +20,62 @@ Each claim below says what it stands on: **run** where a case in
 where it stands on Bitwarden's, Mozilla's, wl-clipboard's or another
 program's code or documentation, read and not run. No real `bw`, Bitwarden
 server, Wayland clipboard or `cliphist` has run any of it: the suites run the
-command against stand-ins for those, and against a real `ssh-agent`.
+command against stand-ins for those, and against a real `ssh-agent`. The
+unlock helper's PIN steps have run for real, its cryptography among them;
+PAM, howdy and a camera have not (below, *A PIN or a face*).
 
 ## The verbs
 
 | Verb | Reads | Prints |
 |---|---|---|
-| `status` | `bw status` | `{installed, state, email, lastSync, server}`, or `{installed, state, message}` where bw's answer cannot be read |
+| `status` | `bw status` | `{installed, state, email, lastSync, server}`, or `{installed, state, message}` where bw's answer cannot be read; from 1.5.0 `offline`, `pendingKeys` and `offlineKey` after `server` (below, *Offline*); from 1.4.0 each with `pinSet`, `pin`, `pinTries` and `face` after |
 | `login` | email, master password, two-step method and code on stdin, a line each | `{installed, state}`, or with `message`, and `reason` where the next step is a method or a code |
 | `apikey` | client id, client secret and master password on stdin | `{installed, state}`, or with `message` |
 | `server <url>` | the address | `{installed, state, server}` |
-| `logout` | | `{installed, state}` |
+| `logout [--discard-held]` | | `{installed, state}`; from 1.5.0, while an SSH key made offline is held, `{installed, state, message, reason: "held"}` and nothing forgotten, unless `--discard-held` |
 | `unlock` | master password on stdin | `{installed, state}`, or with `message` |
-| `lock [--screen]` | | `{"installed":true,"state":"locked"}`; with `--screen` under `BW_LOCK_ON=restart` or `never`, the state as it is |
-| `list` | | an array of `{id, name, username, uri, totp, type, favorite, archived, folderId, publicKey, fingerprint, loaded, allowed}` |
+| `unlock --pin` | the PIN on stdin | as `unlock`'s |
+| `unlock --face` | | as `unlock`'s |
+| `lock [--screen\|--master]` | | `{installed, state}`, `locked`; with `--screen` under `BW_LOCK_ON=restart` or `never`, the state as it is |
+| `pin-set` | the PIN on stdin | `{installed, state}`, or with `message` |
+| `pin-clear`, `face-on`, `face-off` | | `{installed, state}`, or with `message` |
+| `list` | | an array of `{id, name, username, uri, totp, type, favorite, archived, folderId, publicKey, fingerprint, loaded, allowed, organizationId, collectionIds, attachments}` |
+| `trash` | | an array of `contract/trash-keys.txt`'s objects: `list`'s for the items in the trash, each with `deletedDate` |
 | `item <id>` | | the item without its secrets, `contract/item-detail-keys.txt`'s keys |
 | `copy <id> <field>` | | `<field> copied` |
 | `reveal <id> <field>` | | the one secret, then a newline |
 | `totp <id>` | | the code |
 | `totp-now <id>` | | `{code, period, remaining, digits}` |
-| `sync` | | `synced` |
+| `sync` | | `synced`; from 1.5.0 after uploading the SSH keys held offline |
 | `archive <id>`, `unarchive <id>` | | `archived`, `unarchived` |
-| `delete <id>` | | `deleted` |
+| `delete <id> [--permanent]` | | `deleted` |
+| `restore <id>` | | `restored` |
 | `edit <id>` | the changes as JSON on stdin | `{id}` |
 | `create` | the new item as JSON on stdin | `{id}` |
+| `move <id> <folder>` | | `moved` |
+| `folders` | | an array of `{id, name}` |
+| `folder-create <name>`, `folder-rename <id> <name>` | | `{id}` |
+| `folder-delete <id>` | | `deleted` |
+| `organizations` | | an array of `{id, name}` |
+| `collections [<org>]` | | an array of `{id, name, organizationId}` |
+| `share <id> <org> <collection>...` | | `shared` |
+| `collections-set <id> <collection>...` | | `{id}` |
+| `attachment-add <id> <path>` | | `{id}`, the attachment's |
+| `attachment-save <id> <attachment> <path>` | | `saved` |
+| `attachment-delete <id> <attachment>` | | `deleted` |
 | `ssh-add <id>`, `ssh-remove <id>` | | `added`, `removed` |
-| `ssh-create` | a name, notes and a comment as JSON on stdin | `{id, publicKey, fingerprint}` |
-| `ssh-import` | a name, notes and a private key as JSON on stdin | `{id, publicKey, fingerprint}` |
+| `ssh-create` | a name, notes and a comment as JSON on stdin | `{id, publicKey, fingerprint, pending}`, `pending` from 1.5.0: `true`, and a held id, where the key is held offline |
+| `ssh-import` | a name, notes and a private key as JSON on stdin | as `ssh-create`'s |
+| `ssh-discard <held id>` | | from 1.5.0: `discarded` |
+| `offline-upload` | | from 1.5.0: `{uploaded, held}` |
+| `offline-key-forget`, `offline-key-rotate` | | from 1.5.0: `forgotten`, `rotated` |
 | `generate [<flag>...]` | | a password or passphrase, or `{"copied":true}` with `--copy` |
+| `sends` | | an array of `contract/send-keys.txt`'s objects, never the text |
+| `send-create`, `send-edit <id>` | the Send as JSON on stdin | `{id, accessUrl}` |
+| `send-text <id>` | | the text, then a newline |
+| `send-delete <id>` | | `deleted` |
+| `send-remove-password <id>` | | `{id, accessUrl}` |
+| `send-receive <url>` | the Send's password on stdin, where it has one | `{type, text}`, `{type, fileName, path}` or `{"needsPassword":true}` |
 | `sm-status` | | `{installed, token, server}` |
 | `sm-token` | the access token on stdin | `{installed, token, server}` |
 | `sm-forget` | | `{installed, token, server}` |
@@ -62,36 +91,46 @@ command against stand-ins for those, and against a real `ssh-agent`.
 | `version` | | the package's version |
 
 With no verb it answers `status`. The verbs 1.2.0 had that answer in JSON
-exit 0 whatever they say; the others, and every verb 1.3.0 added, `sm-status`
-apart, exit 0 having done what they say and 1 with the reason on stderr, but
+exit 0 whatever they say, and so do 1.4.0's `pin-set`, `pin-clear`,
+`face-on` and `face-off`; the others, and every verb 1.3.0 added, and 1.4.0's
+from `trash` to `send-receive`, `sm-status` apart, exit 0 having done what
+they say and 1 with the reason on stderr, but
 for `totp`, which exits with bw's own status, and `extension-server`, whose
 one line on stdout is its answer either way. An unknown verb is the usage on
 stderr, and 1. **Run**: every verb, each answer and status named here.
 `contract/verbs.txt`, `status-keys.txt`, `item-keys.txt`, `agent-keys.txt`,
-`item-detail-keys.txt`, `totp-keys.txt`, `sm-status-keys.txt` and
-`sm-item-keys.txt` list the verbs and keys, made from the code by
+`item-detail-keys.txt`, `folder-keys.txt`, `organization-keys.txt`,
+`collection-keys.txt`, `send-keys.txt`, `trash-keys.txt`,
+`send-made-keys.txt`, `send-received-keys.txt`, `totp-keys.txt`,
+`sm-status-keys.txt` and `sm-item-keys.txt` list the verbs and keys, made
+from the code by
 `tools/contract.sh`, and the suite holds what the command printed in every
 case to the same lists.
 
 **No secret goes in an argument**, this command's or any program's it runs:
 `/proc` shows every process's argv to every account on the machine. A secret
-comes in on stdin, goes to `bw`, `secret-tool` and `jayos-bitwarden-sm` on
-their stdin and to `bw`, `bws` and `jayos-bitwarden-sm` in their own
-environment, and reaches `jq` through a pipe or a file of the runtime
-directory's. **Run**: every secret the cases use -- a master
-password, a session key, a new password, a hidden field's value, a TOTP key,
-a private key, a generated password, an access token, a Secrets Manager value
--- looked for in what every stand-in was handed as its argv, and found in
-none.
+comes in on stdin, goes to `bw`, `secret-tool`, `jayos-bitwarden-sm` and
+`jayos-bitwarden-unlock` on their stdin and to `bw`, `bws` and
+`jayos-bitwarden-sm` in their own environment, and reaches `jq` through a
+pipe or a file of the runtime directory's. **Run**: every secret the cases
+use -- a master password, a session key, a new password, a hidden field's
+value, a TOTP key, a private key, a generated password, an access token, a
+Secrets Manager value, a PIN, a Send's text and its password -- looked for in
+what every stand-in was handed as its argv, and found in none. One argument
+carries a key all the same: `send-receive`'s address, whose part after `#`
+opens that one Send, since `bw send receive` takes it no other way and JayOS
+hands it as one. It is a link made to be passed on, and opens nothing else.
 
 With no `bw` installed, `status`, `login`, `apikey`, `server`, `logout` and
 `unlock` answer
 `{"installed":false,"state":"missing","message":"The Bitwarden CLI (bw) is not installed."}`,
 `lock` still answers locked, `list` answers `[]`, and `item`, `copy`,
 `reveal`, `totp`, `totp-now`, `sync`, `archive`, `unarchive`, `delete`,
-`edit`, `create`, `ssh-add`, `ssh-create`, `ssh-import` and `generate` exit 1
-and say nothing. The `sm-` verbs need `bws` instead (below, *Secrets
-Manager*). **Run**.
+`edit`, `create`, `ssh-add`, `ssh-create`, `ssh-import`, `generate` and every
+verb 1.4.0 added from `trash` to `send-receive` exit 1 and say nothing.
+`pin-set` and `face-on` answer that `bw` is missing, and `pin-clear` and
+`face-off`, which need no `bw`, do what they say. The `sm-` verbs need `bws`
+instead (below, *Secrets Manager*). **Run**.
 
 ## The settings
 
@@ -130,6 +169,15 @@ expiry; `lock --screen` locking under `idle` and `screen` and keeping the
 session and skipping `bw lock` under `restart` and `never`, and saying
 locked with no session; plain `lock` locking under `restart`, `screen` and
 `never`; and `lock-on.txt` the four words.
+
+**A PIN and a face, from 1.4.0.** `BW_PIN_AFTER_RESTART=1` keeps the session
+sealed to the PIN on the disk, so that the PIN still unlocks after a
+restart; anything else keeps it in the runtime directory, gone at a restart,
+as Bitwarden's own "lock with master password on restart" does. `BW_FACE=1`
+puts every unlock's key in the kernel's keyring for a face; anything else
+lets go of one held, at the next run. `BW_FACE_SERVICE` is the PAM service a
+face is asked of, `quickshell-lock-howdy` where it names none. Below, *A PIN
+or a face*. **Run**: each, both ways.
 
 ## The runtime directory
 
@@ -503,6 +551,383 @@ past them, each refusal, `--copy`, a locked vault, no session handed to `bw`,
 and the password in no argv. **Read**: `program.ts` and
 `tools/generate.command.ts` in bitwarden/clients' `apps/cli`.
 
+## A PIN or a face
+
+**Not the session key wrapped once.** `bw unlock` makes a new session key every
+time and the one before it stops working (`unlock`'s help in
+`apps/cli/src/program.ts`, read), so a key wrapped under the PIN at `pin-set`
+would be useless after the next master-password unlock, and wrapping the new
+one would need the PIN, which that unlock does not ask for. So the PIN wraps
+a key pair instead, which this package's second helper,
+`jayos-bitwarden-unlock`, keeps, beside `jayos-bitwarden-sm` in
+`/usr/lib/jayos-bitwarden/` and found the same way, never on PATH:
+
+- `pin-set` makes an X25519 key pair and writes the PIN record,
+  `$STATE/quickshell/bitwarden/pin`, 0600 in a directory of 0700: the private
+  half encrypted with XChaCha20-Poly1305 under the 32 bytes Argon2id makes
+  of the PIN and a random 16-byte salt, the public half, the salt, the nonce
+  and Argon2's cost, JSON. The cost, the salt and the public half are the
+  cipher's associated data, so a record with any of them changed does not
+  open.
+- Every unlock after it -- the master password, the PIN or a face, `login`
+  and `apikey` too -- seals the new session key to the public half and writes
+  it to `$RUN/bitwarden/sealed`, 0600: a key pair made for that one sealing,
+  its X25519 with the PIN's public half, HKDF-SHA256 over that with both
+  public halves as salt, and XChaCha20-Poly1305 under the result. No PIN is
+  needed to seal, so a master-password unlock re-arms the PIN without asking
+  for it.
+- `unlock --pin` hands the PIN to the helper's `open`, which opens the
+  private half with it and the sealed session with that, and gives the key
+  back on its stdout; the command checks with `bw unlock --check` under that
+  key that bw still takes it, which bw answers from its own data, and keeps
+  it as `unlock` keeps a key, sealing it again.
+
+**Argon2id at 192 MiB, three passes, one lane**, which took 0.46 to 0.56 s a
+`pin-set`, the program's start included, over five runs on a 2.3 GHz Xeon;
+128 MiB took 0.31 to 0.38 s and 256 MiB 0.61 to 0.66 s. RFC 9106's second
+recommended option is 64 MiB and three passes, and the helper will not build
+with a cost under it. The cost is in every record, so that it can be raised:
+a record made below the helper's cost is made again at it, under the same key
+pair, the next time its PIN opens it. **Run**: the timings, in the release
+build; the record and its re-making, in the helper's tests.
+
+**Five wrong PINs in a row wipe the sealed session**, not the record: the
+master password is then needed once, which seals the next session to the
+same record. The count is `pin-tries` beside the record, written before the
+PIN is tried and cleared after it opened, so that a run killed while Argon2
+works has spent its try; a count file that holds no number reads as every
+try spent. Any unlock clears it. `pinTries` is the tries left. **Run**: five
+wrong PINs through the command against the real helper, and the count's
+every edge in its tests.
+
+**A soft lock.** `lock`, and `lock --screen` where the screen's lock locks,
+wipe the session as always, but where the PIN or a face can open the vault
+again they run no `bw lock`: bw keeps its own copy of the vault's key,
+protected by the session key, which is what a sealed key opens. `lock
+--master` -- the popup's "Lock and require the master password" -- forgets
+the sealed session and the face's key as well and runs `bw lock`; the PIN's
+record stays. `logout` wipes the record too. `bw-unlocked`, an empty file
+beside the record, marks that bw may hold such a copy, made at every unlock
+and taken away at every `bw lock`, so that a run finding nothing left that
+could open the vault -- no session, no sealed session, no face's key, as after
+a restart under the default -- runs `bw lock` once rather than leave the copy
+lying about. An idle expiry is a soft lock too. **Run**: each, and `bw lock`
+run or not run as said.
+
+**After a restart.** The sealed session is in the runtime directory, so a
+restart takes it: the PIN is set, `pinSet` true, but cannot unlock, `pin`
+false, until the master password has been typed once. With
+`BW_PIN_AFTER_RESTART=1` it is kept at `$STATE/quickshell/bitwarden/sealed`
+instead, and every run moves it to where the setting keeps it. **Run**.
+
+**A face.** With `BW_FACE=1`, every unlock also puts the session key in the
+kernel's user keyring, never a file: a `user` key named
+`jayos-bitwarden:session`, view, read and search for its possessor and its
+user and nothing for anyone else, its timeout the idle lock under `idle`,
+made new at each use, and none otherwise. View and search are what finding
+it by name takes, and it has no write or setattr, so it is changed only by
+being replaced. `unlock --face` runs the helper's `face-get`, which, a key
+held, checks the service -- a plain name, `/etc/pam.d/<name>` root's and
+writable by nobody else in a directory that is the same, its auth lines
+naming `pam_howdy.so`, as JayOS's lock screen checks it before opening it,
+with the last added so that no stack that says yes without a face opens a
+vault -- then runs a PAM conversation for the account the process runs as,
+against `quickshell-lock-howdy`, jayos-hello's face-only service, or the one
+`BW_FACE_SERVICE` names, and only on `PAM_SUCCESS`, the account phase's
+included, reads the key back. The conversation answers no question, so a
+stack that asks for a password fails rather than being given anything. The
+keyring goes with the person's last process, at a sign-out or a restart, so
+a face never unlocks after one; where the user's systemd lingers, the keyring
+outlives a sign-out, and the idle timeout is then what bounds it. The user
+keyring has to be reachable from the process's session keyring for the
+helper to set the key's timeout and read it back, as Linux-PAM's
+`pam_keyinit` and systemd's services both make it (`pam_keyinit.c`, and
+`exec-invoke.c` in systemd, read); where it is not, as in a container that
+gives a process a keyring of its own, `face-on` says the keyring refused
+the key. `face-on`
+puts the session there now; `face-off` lets it go. `face` is whether a face
+can unlock now. **Run**: the command's side against a stand-in helper; the
+keyring's put, read, timeout and permissions against the kernel's own, in
+the helper's tests, under a name of their own; the face's order -- no key,
+no camera -- and every refusal of a service, against a stand-in PAM; and
+Linux-PAM itself, 1.7.3 in an Arch container, asked by the helper built
+here with `pam_howdy.so` stood in by `pam_permit.so`, `pam_deny.so` and a
+stack that then asks for a password: the key given back for the first and
+refused for the others, an account phase that refuses refused too, and a
+service that is missing, writable by its group or names no `pam_howdy.so`
+never asked. **Read**: howdy and a camera, neither of which has run.
+
+**What this guards, and what it does not.** A PIN and a face guard the vault
+against somebody at the keyboard of a locked session: five wrong PINs and
+the sealed session is gone, and a face is howdy's to recognise. They do not
+guard it against code already running as the person, which can read the PIN
+record and the sealed session and try every short PIN offline, at Argon2's
+cost each, or read the keyring's key -- exactly as it can read the session
+file of a vault left unlocked, which it always could. With
+`BW_PIN_AFTER_RESTART=1` the record and the sealed session are both on the
+disk, where the disk's encryption, and a PIN longer than four digits, are
+what stand between them and somebody with the disk. Face recognition is
+weaker than a password, as howdy says of itself.
+
+**Secrets on stdin alone.** The helper takes the PIN and the session key on
+its stdin and gives the key on its stdout, with no newline; every buffer that
+holds one is zeroed as it goes, Argon2's memory among them, and it makes
+itself undumpable as it starts, so that no core file is written of it and no
+other process of the person's but root's attaches with ptrace. Its statuses
+say what happened: 2 input it does not take, 3 no record, 4 no sealed
+session, 5 the last wrong PIN, 6 a wrong PIN, 7 a right PIN whose sealed
+session did not open, 8 no face's key held, 9 a face not recognised, 10 no
+face service. **Run**: the PIN and the key in no argv, through the command.
+
+**Its crates.** RustCrypto's argon2, chacha20poly1305, x25519-dalek, hkdf
+and sha2, zeroize and getrandom, and libc; PAM declared and linked by its
+soname, libpam.so.0, and the keyring reached through its syscalls, so that
+the package depends on pam and not on keyutils. argon2 is
+0.6.0-rc.8 exactly, the release candidate Bitwarden's SDK crates pin, since
+one lockfile holds one release of a crate's 0.6 line; 0.6.0 was diffed
+against it and adds doc comments, `#[must_use]`, a test and lint settings.
+`sm/unlock/Cargo.toml` says why each.
+
+## Offline
+
+From 1.5.0. **What works with no server.** bw keeps the vault in a local
+cache and reads it there. A master password unlocks by decrypting what the
+cache holds (`unlockWithMasterPassword` in libs/unlock's
+`default-unlock.service.ts`, the unlock data read from state), and `bw list`,
+`bw get` and `bw get totp` read the cache too (`list.command.ts` and
+`get.command.ts` in apps/cli). A PIN and a face open the session bw already
+holds. So unlock, by any of the three, `list`, `item`, `copy`, `reveal`,
+`totp`, `totp-now`, `trash`, `folders`, `organizations`, `collections`,
+`sends`, `send-text`, `generate`, `ssh-add` and `ssh-remove` work offline as
+they do online, from the vault as the cache last had it, which `status`'s
+`lastSync` dates. **Read**, in bitwarden/clients' main; no real `bw` has run
+offline here. Where an unlock is due one of bw's key migrations, bw runs it
+and then syncs (`runMigrations` in `default-encrypted-migrator.ts`, read),
+which needs the server, and such an unlock fails offline with bw's reason.
+
+**What needs the server.** Every change goes to the server first and only
+then into the cache (`cipherService.createWithServer` in
+`vault/create.command.ts`, and the edit, delete, move and share commands
+beside it, read), and a sync, a sign-in, an attachment's download and a Send
+received are requests to it. So `login`, `apikey`, `sync`, `archive`,
+`unarchive`, `delete`, `restore`, `edit`, `create`, `move`, `folder-create`,
+`folder-rename`, `folder-delete`, `share`, `collections-set`,
+`attachment-add`, `attachment-save`, `attachment-delete`, `send-create`,
+`send-edit`, `send-delete`, `send-remove-password`, `send-receive`,
+`offline-upload`, `offline-key-forget` and `offline-key-rotate` ask first
+whether the server can be reached, and where it cannot, answer at once,
+before bw is asked to change anything: "The Bitwarden server cannot be
+reached from this computer, so nothing was changed. Try again once it is
+online." on stderr and 1, or for `login` and `apikey` that as the message of
+`{installed, state: "unauthenticated"}`. The `sm-` verbs that run `bws` or
+the Secrets Manager's helper ask the same of the Secrets Manager's server,
+since bws keeps no cache. **Run**, each against the stand-in.
+
+**The probe.** `curl` asks the server's API whether it is there:
+`<server>/api/alive`, or for Bitwarden's clouds `https://api.bitwarden.com/alive`
+and `https://api.bitwarden.eu/alive` (`InfoController` in bitwarden/server,
+and the regions' addresses in `default-environment.service.ts`, read). Any
+HTTP answer, whatever its status, is a server reached; no answer within three
+seconds -- no route, no name, a refused or dropped connection, a TLS
+handshake that fails, a proxy that refuses the tunnel -- is offline. Bounded
+twice, by curl's `--max-time` and by `timeout` a second past it. It sends
+nothing of the vault's: `-q`, so no `~/.curlrc` adds a header or a
+credential, no cookie, no redirect followed, `http` and `https` alone, the
+server address's own user and password taken off, and a user agent naming
+this package. curl reads the proxy from the environment as it always does,
+so the probe goes the way bw's own requests go. One probe a run, and only
+where a verb needs the server, and `status`. Without curl nobody can tell:
+`status` says `offline: null` and nothing is refused for it. **Run**: each
+answer, the arguments, the bound against a server that never answers, and
+the proxy reaching curl, against a stand-in curl.
+
+`status` says `offline`, `true`, `false` or `null`; `pendingKeys`, how many
+SSH keys are held; and `offlineKey`, `none`, `ready`, or `changed` where the
+last unlock found the offline key's file changed (below).
+
+### SSH keys made offline
+
+**Held, sealed so that only the vault opens it.** `ssh-create` and
+`ssh-import` offline make or read the key as they do online, and then hold
+it on this computer rather than make it into an item: the item `bw create
+item` would have been handed, sealed and written to
+`$STATE/quickshell/bitwarden/held/<held id>.sealed`, 0600 in a directory of
+0700, under `$STATE` and not the runtime directory, since it has to outlast
+a restart. The answer is `{id, publicKey, fingerprint, pending: true}`, the
+id `held-` and 16 hex digits.
+
+**Sealed to the offline key, whose private half is in the vault.** With
+`BW_OFFLINE_KEYS=1`, the shell's setting, the first unlock that can reach the
+server makes an X25519 key pair in the unlock helper and puts its private
+half into the vault as a secure note of this package's: "JayOS offline key
+(<host>)", with a hidden field `privateKey`, a text field `publicKey` and a
+text field `jayos-bitwarden` of `offline-key 1`, the mark that says it is this
+package's. Its public half and the note's id are kept in
+`$STATE/quickshell/bitwarden/offline-key`, 0600. A held key is sealed for
+that pair: a key pair made for the one sealing, its X25519 with the offline
+key's public half, HKDF-SHA256 over that under the context string
+`jayos-bitwarden held SSH key 1` with both public halves as salt, and
+XChaCha20-Poly1305 under the result, the file's magic and the sealing's
+public half as associated data. XChaCha20-Poly1305 rather than
+ChaCha20-Poly1305's 12-byte nonce: the key is new at every sealing, so either
+nonce is safe, and the PIN's sealing already uses the 24-byte one, so one
+routine and its tests serve both. A file sealed for the PIN never opens as a
+held key, nor one held as a sealed session: each has its own magic and its
+own context string. With the setting off, no note is made; a key already made
+is still checked and used.
+
+**The binding: sealed to what the vault says, never to the file.** The file's
+public half is a copy somebody with the disk can change, and a key sealed to
+a public half of theirs would be theirs to open. A key is made only from an
+unlocked vault, offline from bw's cache, so when one is held the command reads
+the note from the cache, hands its private half to the helper on a pipe, and
+the helper works the public half out of it and seals to that. The file has to
+match it or nothing is held, and that is said. A file naming another item,
+one without the mark, gives no private half and holds nothing. The note
+itself is encrypted under the vault's key in bw's cache, which somebody with
+the disk alone cannot make say another key. Every unlock, offline ones too,
+checks the file against the note again and writes it back from the note where
+it was changed, leaving `offline-key-changed` behind, which `status` says as
+`offlineKey: "changed"` and which stops any key being held until the offline
+key is made new or forgotten: somebody was able to write the person's files.
+
+**Using a held key.** `list` lists each held key after the vault's items,
+opened, as a row with its name, public half, fingerprint and `pending: true`;
+the vault's own rows say `pending: false`. One that does not open is listed
+with no name, so that it can be discarded. `ssh-add` loads a held key into
+the agent from the opened item, as it loads one of the vault's, and `copy`
+copies its public half or fingerprint. Each needs the vault unlocked, since
+each opens it. `ssh-discard` wipes one.
+
+**Uploading.** `offline-upload`, and `sync` after it syncs, open each held
+key, look for one of its public half in the vault -- an upload stopped after
+bw made the item and before the file went -- and where there is none, make
+it with `bw create item`, read it back, and only when its public half is
+there wipe the held file; the agent's record of it follows to the new id.
+One that fails stays held, and is said. Nothing uploads by itself at an
+unlock: JayOS's popup offers the upload.
+
+**Rotating and forgetting.** `offline-key-rotate` makes a new note and key
+file first, then puts the old note in the vault's trash; `offline-key-forget`
+puts the note in the trash and wipes the file. Each needs the server, and is
+refused while any key is held, since a held key is sealed to the key it would
+replace: upload or discard it first.
+
+**Logout** refuses while any key is held, with `reason: "held"` and nothing
+forgotten, and with `--discard-held` wipes them first. The next account
+signed in here has no vault to open them with, so leaving them would leave a
+key nobody could upload; and losing one quietly is worse than asking. The
+offline key's file stays: the same account's next sign-in checks it against
+its note, and another account's finds no note of that id and lets it go.
+
+**What each side can get.**
+
+- *Somebody with the disk*, the machine off or the vault locked: the held
+  files, ciphertext under a key that is in the vault and nowhere else on the
+  disk; the offline key's public half and note id, which open nothing; and
+  bw's own cache, which the master password protects as it always has. They
+  can delete held files, which loses those keys, or change the key file,
+  which the next unlock finds and says. They cannot make a held key open, nor
+  have a new one sealed to a key of theirs.
+- *Somebody with the running session while the vault is unlocked*: what they
+  could get before, the whole vault, the offline key's private half among it,
+  and so every held key. Holding a key offline adds nothing to that.
+- *Somebody with the running session while the vault is locked*: the held
+  files and the key file, as with the disk. A PIN or a face opens the vault
+  as before; five wrong PINs wipe the sealed session, not the held keys.
+- *Weaker than online*: until it is uploaded, a held key's only copy is the
+  file on this computer, so a disk that fails, or a logout with
+  `--discard-held`, loses it, where a key made online is on the server at
+  once. It is also in the agent, if loaded, as an uploaded key is. And a key
+  made offline is in no other device's vault until it is uploaded.
+
+**Run**: the sealing, its every byte changed, another key, the two contexts
+kept apart, the file changed, the input wiped, in the helper's tests and its
+program's; and through the command against the real helper, the note made,
+a key held, listed, loaded into a real `ssh-agent`, refused over a changed
+key file and over a note without the mark, uploaded, found already uploaded,
+discarded, logout refused and with `--discard-held`, and the key rotated and
+forgotten. **Read**: that bw's cache encrypts a note's hidden field under the
+vault's key, and that `bw create item` takes the item back as it was handed.
+
+## Folders, organisations, the trash and attachments
+
+**Each verb is the `bw` command of its name**, under the session, with
+`BW_NOINTERACTION` and stdin from nothing where nothing is handed on it
+(`vault.program.ts`, `list.command.ts`, `edit.command.ts`,
+`vault/create.command.ts`, `vault/delete.command.ts` and
+`admin-console/commands/share.command.ts` in bitwarden/clients' `apps/cli`,
+read): `folders` is `bw list folders`, without its "No Folder", whose id is
+null; `folder-create` and `folder-rename` are `bw create folder` and `bw edit
+folder`, the name through `jq` into encoded JSON on bw's stdin, as an item
+goes; `folder-delete` is `bw delete folder`, after which bw leaves its items
+in no folder; `move` is the item from `bw get item` with its `folderId` set
+in `jq`, null for `""`, through `bw encode` to `bw edit item`;
+`organizations` and `collections` are `bw list organizations` and `bw list
+collections`, `--organizationid` where one is named; `share` is `bw move`,
+which moves a personal item into an organisation and one collection at
+least; `collections-set` is `bw edit item-collections`, for an item already
+an organisation's; each takes an encoded JSON array of collection ids on
+its stdin, and one at least, since an organisation's item in none is seen
+by its administrators alone. The object names are the ones every bw release
+takes: main also calls them `my-folder` and `shared-folders`, and takes the
+old names as aliases. Every id is held to `id_ok` before bw runs. bw answers
+each change with the whole item or folder, decrypted, of which only an id
+leaves `jq`. **Run**: each against a recording `bw`, what reached its stdin,
+a locked vault, an id refused, and bw's reason. **Read**: the commands and
+their JSON, in bitwarden/clients' source.
+
+**The trash.** `trash` is `bw list items --trash`, each item as `list` makes
+it, with the date it was deleted. `restore` is `bw restore item`, and
+`delete <id> --permanent` `bw delete item --permanent`, which takes an item
+for good from the vault or the trash; plain `delete` stays the trash's, and
+any other word after the id is refused, so that a mistyped flag neither
+deletes for good nor merely trashes. **Run**.
+
+**Attachments.** `attachment-add` hands `bw create attachment` the file's
+absolute path, so that bw never reads one with a dash in front as an
+option, and finds the new attachment as the one the item did not have
+before, asked first. `attachment-save` has `bw get attachment` write the
+file, 0600, into a directory of the run's own beside the path asked for, and
+moves it there with `mv -n`, whose rename refuses a name taken: never over a
+file, and never half a file at the name. `attachment-delete` is `bw delete
+attachment --itemid`. `item` shows each attachment's id, name, size in bytes
+and bw's `sizeName`, and `list` how many there are. **Run**.
+
+## Send
+
+**Each verb is `bw send`'s own** (`send.program.ts` and `commands/` under
+`apps/cli/src/tools/send` in bitwarden/clients, read). `sends` is `bw send
+list`, each Send without its text: whether it has a password, never the
+password, its address, its dates and limits, and a file Send's file's name.
+`send-create` takes a simpler JSON than bw's, checked before bw runs --
+`type`, `text` or `file`, `name`, `text` or `file`, `hidden`, `deletionDays`
+from 1 to 31, `expirationDays`, `maxAccessCount`, `password`, `hideEmail`
+and `notes` -- and makes bw's of it, the days counted from now, a file's
+path made absolute, and hands it to `bw send create`, encoded, on its
+stdin, so that the text and a password reach bw on a pipe. `send-edit` puts
+what it is given over the Send as `bw send get` gives it and hands that to
+`bw send edit` the same way, since bw sets every field from what it is
+handed and would otherwise lose the Send's key, its file and its auth type;
+a password not given is kept, as bw keeps one it is not handed, `null`
+clears an expiry or a limit, and a type changed, or a file Send's file, is
+refused. Each answers the Send's id and address. `send-text` prints a text
+Send's text, from bw through `jq`, reaching no variable. `send-delete` and
+`send-remove-password` are bw's. **Run**: each against a recording `bw`,
+the JSON bw was handed, every refusal, and the text and password in no argv.
+
+**`send-receive` needs no unlock**, as `bw send receive` needs no account.
+It runs `bw send receive <url> --obj` with `BW_NOINTERACTION`, the Send's
+password, where one comes on stdin, in bw's environment through
+`--passwordenv`; a Send that has one and was given none answers
+`{"needsPassword":true}`, and a wrong one is said. A text Send's answer is
+its text; a file Send is received again without `--obj` into a directory of
+the run's own under `$XDG_DOWNLOAD_DIR`, where that is an absolute path, or
+`~/Downloads`, and moved to its own name there, without any directory the
+Send's name carries, or to "name (1).ext" and on to 99 where that is taken,
+never over a file. **Run**: each, against a stand-in that answers as
+`receive.command.ts` reads, under `BW_NOINTERACTION`.
+
 ## Secrets Manager
 
 **Through `bws`, Bitwarden's Secrets Manager CLI**, which is optional and
@@ -698,10 +1123,10 @@ what they need.
 
 **Deleting moves an item to the vault's trash**: `bw delete item`, without
 `--permanent`, under `BW_NOINTERACTION` with stdin from nothing, as the
-archive's two are. Bitwarden keeps a trashed item 30 days, and `bw restore
-item` or the web vault brings it back; a permanent delete stays the web
-vault's, where the trash is in sight, since nothing in a popup could undo
-one. `bw`'s own reason is said where it refuses, as for an item an
+archive's two are. Bitwarden keeps a trashed item 30 days, and `restore`,
+`bw restore item`, brings it back; from 1.4.0, `delete <id> --permanent`
+deletes for good, for the trash's own Delete forever, where the trash is in
+sight (above, *Folders, organisations, the trash and attachments*). `bw`'s own reason is said where it refuses, as for an item an
 organisation's policy keeps. **Run**: against a recording `bw`, the command
 with no `--permanent` among its words, under `BW_NOINTERACTION`, `bw`'s reason,
 an id that is not one refused before `bw` runs, and a locked vault deleting
@@ -743,9 +1168,17 @@ again in an Arch container with bash 5.3.20, jq 1.8.2, gawk as `awk`,
 OpenSSH 10.6p2 and ShellCheck 0.12.0:
 
 - `tests/shell/test-cli.sh`, every verb above, against stand-ins for `bw`,
-  `bws`, `secret-tool`, `wl-copy`, `wl-paste`, `cliphist` and `systemctl`, a
-  real `ssh-agent` and the real `ssh-add` and `ssh-keygen`, under a PATH made
-  of the machine's own with the real ones of those left out;
+  `bws`, `secret-tool`, `wl-copy`, `wl-paste`, `cliphist`, `systemctl` and
+  `jayos-bitwarden-unlock`, a real `ssh-agent` and the real `ssh-add` and
+  `ssh-keygen`, under a PATH made of the machine's own with the real ones of
+  those left out; and the PIN's verbs again against the real
+  `jayos-bitwarden-unlock` where it is built, its face's verbs left to the
+  stand-in, so that no case reaches the person's keyring;
+- `cargo test` over `sm/`, `jayos-bitwarden-unlock`'s among it: the sealing
+  and the record, every byte of each changed, the count, the record's cost
+  raised, the program's statuses, the face's order and its service's checks
+  against a stand-in PAM, and the kernel's keyring itself, under a key name
+  of the tests' own;
 - `tests/shell/test-packaging.sh`, the package installed into a scratch
   directory and held to `contract/files.txt`, the steps and the recipe's
   functions, and every verb run with nothing on PATH but the commands of the
@@ -756,7 +1189,18 @@ OpenSSH 10.6p2 and ShellCheck 0.12.0:
   and what its ShellCheck step answers, against stand-ins and the real one;
 - `tools/contract.sh`, and ShellCheck 0.11.0 over every script.
 
-Read, not run: a real `bw` and Bitwarden's servers; a real `bws`, Bitwarden's
+For 1.4.0, on Ubuntu 24.04 again, with Rust 1.100.1, and the helpers built
+and their PAM's FFI run against Arch's libpam in the Arch container (below).
+
+For 1.5.0, on Ubuntu 24.04 again: `cargo test`, `cargo fmt --check` and
+`cargo clippy -D warnings` over `sm/`, `tests/shell/test-cli.sh` with its
+offline cases against a stand-in curl and the real unlock helper, and the
+other suites; ShellCheck in an Arch container.
+
+Read, not run: a real `bw` offline and Bitwarden's servers, the probe against
+a real server or proxy, `bw`'s folders,
+organisations, collections, trash, attachments and Send among them; PAM
+asked for a face, howdy and a camera, and JayOS's face-only service; a real `bws`, Bitwarden's
 Secrets Manager and its server; `secret-tool` and a Secret Service holding the
 token; a Wayland clipboard, `cliphist`, JayOS's clipboard history and
 wl-clip-persist; systemd's user manager and gcr's agent; the browser extension

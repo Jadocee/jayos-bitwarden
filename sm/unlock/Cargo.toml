@@ -1,0 +1,53 @@
+# jayos-bitwarden-unlock: the vault opened with a PIN or a face, for
+# jayos-bitwarden's pin-set, unlock --pin, unlock --face and face-on
+# (src/lib.rs says how, and docs/BITWARDEN.md, *A PIN or a face*).
+#
+# A CRATE OF ITS OWN, BESIDE jayos-bitwarden-sm IN ONE WORKSPACE. It takes
+# nothing of Bitwarden's SDK, whose crates the Secrets Manager helper takes
+# under the GPL, so it is this tree's MIT alone; one workspace keeps one
+# Cargo.lock and one target directory, so that packaging/steps.sh fetches,
+# builds and tests both with the commands it already runs.
+#
+# RUSTCRYPTO'S CRATES, AND NO OTHER CRYPTOGRAPHY. argon2 for the key a PIN
+# makes, chacha20poly1305's XChaCha20-Poly1305 for what that key and a sealed
+# session's key encrypt, x25519-dalek for the key pair a session is sealed to,
+# hkdf and sha2 for the key a sealing derives, and zeroize for every secret
+# held in memory. crypto_box's sealed box was the other way, and was not
+# taken: its newest release, 0.9.1, is built on the trait crates before the
+# ones chacha20poly1305 0.11 and x25519-dalek 3 are, so it would have brought
+# a second copy of each into the program. getrandom for every random byte.
+# PAM and the kernel's keyring are reached through libc alone, by the
+# declarations in src/pam.rs and the syscalls in src/keyring.rs: pam-client
+# builds its bindings with bindgen, which needs libclang at every build, and
+# linux-keyutils is the same five syscalls behind an API this would not use
+# most of.
+[package]
+name = "jayos-bitwarden-unlock"
+version = "1.5.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+description = "A Bitwarden vault's session sealed to a PIN, or held for a face, for jayos-bitwarden"
+
+[dependencies]
+# EXACTLY 0.6.0-rc.8, NOT 0.6.0. bitwarden-crypto 4.0.0, which the Secrets
+# Manager helper builds on, pins argon2 at =0.6.0-rc.8, and one lockfile holds
+# one release of a crate's 0.6 line. The two were diffed: 0.6.0 adds doc
+# comments, #[must_use], a test and lint settings to rc.8, and moves blake2
+# from 0.11.0-rc.5 to 0.11, and the algorithm's code is the same. When the
+# SDK's pin moves, this moves with it.
+argon2 = { version = "=0.6.0-rc.8", features = ["zeroize"] }
+base64 = "0.23"
+chacha20poly1305 = "0.11"
+getrandom = "0.4"
+hkdf = "0.13"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+x25519-dalek = { version = "3", features = ["static_secrets", "zeroize"] }
+zeroize = "1"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

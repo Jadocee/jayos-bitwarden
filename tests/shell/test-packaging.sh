@@ -83,6 +83,8 @@ check "the checkout recipe's pkgver is VERSION's, on one line" "$VERSION" "$PKGV
 check "and so is the command's, written out" "$VERSION" "$(sed -n 's/^VERSION_TEXT=//p' "$CLI")"
 check "and the Secrets Manager helper's, in sm/Cargo.toml" "$VERSION" \
     "$(sed -n '/^\[package\]/,/^\[/{s/^version = "\(.*\)"$/\1/p;}' "$SM/Cargo.toml")"
+check "and the unlock helper's, in sm/unlock/Cargo.toml" "$VERSION" \
+    "$(sed -n '/^\[package\]/,/^\[/{s/^version = "\(.*\)"$/\1/p;}' "$SM/unlock/Cargo.toml")"
 check "which \`jayos-bitwarden version\` prints" "$VERSION" \
     "$(env -i HOME="$WORK" PATH="/usr/bin:/bin" XDG_RUNTIME_DIR="$WORK" bash "$CLI" version 2>&1)"
 
@@ -100,6 +102,8 @@ cp -p "$CLI" "$TREE/src/"
 mkdir -p "$TREE/sm"
 cp "$SM/Cargo.toml" "$SM/Cargo.lock" "$TREE/sm/"
 cp -R "$SM/src" "$TREE/sm/"
+mkdir -p "$TREE/sm/unlock"
+cp -R "$SM/unlock/Cargo.toml" "$SM/unlock/src" "$TREE/sm/unlock/"
 
 # path_without <command>...: a directory of links to every program on PATH
 # but those named, printed, for a PATH on which they are not found wherever
@@ -121,7 +125,8 @@ path_without() {
 
 # A cargo and a rustc that write down what they were asked and in what
 # environment, and a build that leaves a program where cargo would.
-# CARGO_FAIL makes cargo fail, and CARGO_EMPTY build nothing.
+# CARGO_FAIL makes cargo fail, CARGO_EMPTY build nothing, and CARGO_NO_UNLOCK
+# build the Secrets Manager's helper alone.
 CARGO_BIN="$WORK/cargo-bin"
 mkdir -p "$CARGO_BIN"
 cat > "$CARGO_BIN/cargo" <<STUB
@@ -132,6 +137,10 @@ if [[ "\$1" == build && -z "\${CARGO_EMPTY:-}" ]]; then
     mkdir -p "\$CARGO_TARGET_DIR/release"
     printf '#!/bin/sh\\necho helper\\n' > "\$CARGO_TARGET_DIR/release/jayos-bitwarden-sm"
     chmod 755 "\$CARGO_TARGET_DIR/release/jayos-bitwarden-sm"
+    if [[ -z "\${CARGO_NO_UNLOCK:-}" ]]; then
+        printf '#!/bin/sh\\necho unlock\\n' > "\$CARGO_TARGET_DIR/release/jayos-bitwarden-unlock"
+        chmod 755 "\$CARGO_TARGET_DIR/release/jayos-bitwarden-unlock"
+    fi
 fi
 exit 0
 STUB
@@ -142,7 +151,8 @@ cargo_calls() { paste -sd'#' "$WORK/cargo.calls" 2>/dev/null; }
 # A helper as build leaves it, for the package cases before the build's.
 mkdir -p "$TREE/sm/target/release"
 printf '#!/bin/sh\necho built\n' > "$TREE/sm/target/release/jayos-bitwarden-sm"
-chmod 755 "$TREE/sm/target/release/jayos-bitwarden-sm"
+printf '#!/bin/sh\necho unlock built\n' > "$TREE/sm/target/release/jayos-bitwarden-unlock"
+chmod 755 "$TREE/sm/target/release/jayos-bitwarden-sm" "$TREE/sm/target/release/jayos-bitwarden-unlock"
 
 PKG="$WORK/pkg"
 OUT=$(bash "$TREE/packaging/steps.sh" package "$PKG" 2>&1); ST=$?
@@ -154,7 +164,7 @@ EXTRA=$(comm -13 <(printf '%s\n' "$WANT") <(printf '%s\n' "$GOT"))
 MISSING=$(comm -23 <(printf '%s\n' "$WANT") <(printf '%s\n' "$GOT"))
 [[ -n "$EXTRA" ]] && printf '         installed, not listed: %s\n' "${EXTRA//$'\n'/ }"
 [[ -n "$MISSING" ]] && printf '         listed, not installed: %s\n' "${MISSING//$'\n'/ }"
-check "the command and the helper are 755, everything else 644" "755|755|" \
+check "the command and the two helpers are 755, everything else 644" "755|755 755|" \
     "$(stat -c %a "$PKG"/usr/bin/* | paste -sd' ' -)|$(stat -c %a "$PKG"/usr/lib/jayos-bitwarden/* | paste -sd' ' -)|$(cd "$PKG" && find . -type f ! -path './usr/bin/*' ! -path './usr/lib/jayos-bitwarden/*' ! -perm 644 | paste -sd' ' -)"
 check "the command installed is the tree's, byte for byte" "same" \
     "$(cmp -s "$CLI" "$PKG/usr/bin/jayos-bitwarden" && echo same || echo changed)"
@@ -165,6 +175,13 @@ OUT=$(bash "$TREE/packaging/steps.sh" package "$WORK/pkg-nohelper" 2>&1); ST=$?
 check "package with no helper built: refused" 1 "$ST"
 says "saying to build first" "no sm/target/release/jayos-bitwarden-sm to install; run steps.sh build first" "$OUT"
 mv "$WORK/helper.away" "$TREE/sm/target/release/jayos-bitwarden-sm"
+check "the unlock helper installed is the one build left, byte for byte, beside the other" "same" \
+    "$(cmp -s "$TREE/sm/target/release/jayos-bitwarden-unlock" "$PKG/usr/lib/jayos-bitwarden/jayos-bitwarden-unlock" && echo same || echo changed)"
+mv "$TREE/sm/target/release/jayos-bitwarden-unlock" "$WORK/unlock.away"
+OUT=$(bash "$TREE/packaging/steps.sh" package "$WORK/pkg-nounlock" 2>&1); ST=$?
+check "package with no unlock helper built: refused" 1 "$ST"
+says "saying to build first" "no sm/target/release/jayos-bitwarden-unlock to install; run steps.sh build first" "$OUT"
+mv "$WORK/unlock.away" "$TREE/sm/target/release/jayos-bitwarden-unlock"
 check "the contract it installs lists itself: files.txt names every file in contract/" "" \
     "$(cd "$ROOT/contract" && for f in *; do grep -qxF "usr/share/jayos-bitwarden/contract/$f" "$FILES" || echo "$f"; done)"
 check "and the contract installed is the tree's, byte for byte" "" \
@@ -209,7 +226,12 @@ OUT=$(CARGO_TARGET_DIR="$WORK/elsewhere" RUSTUP_TOOLCHAIN=1.100.1 PATH="$WITH_CA
 check "build: the command parses and the helper builds, so exit 0" "0|" "$ST|$OUT"
 check "  cargo build --frozen --release, into the tree's sm/target whatever CARGO_TARGET_DIR the caller had, on the toolchain asked for" \
     "build --frozen --release --manifest-path $TREE/sm/Cargo.toml|$TREE/sm/target|1.100.1" "$(cargo_calls)"
-check "  leaving the program package installs" "yes" "$([[ -x "$TREE/sm/target/release/jayos-bitwarden-sm" ]] && echo yes)"
+check "  leaving the two programs package installs" "yes|yes" \
+    "$([[ -x "$TREE/sm/target/release/jayos-bitwarden-sm" ]] && echo yes)|$([[ -x "$TREE/sm/target/release/jayos-bitwarden-unlock" ]] && echo yes)"
+rm -f "$TREE/sm/target/release/jayos-bitwarden-unlock"
+OUT=$(CARGO_NO_UNLOCK=1 PATH="$WITH_CARGO" bash "$TREE/packaging/steps.sh" build 2>&1); ST=$?
+check "  a cargo that built the Secrets Manager's helper and not the unlock helper: refused" "1|1" \
+    "$ST|$(grep -c 'cargo built no sm/target/release/jayos-bitwarden-unlock' <<< "$OUT")"
 OUT=$(CARGO_FAIL=1 PATH="$WITH_CARGO" bash "$TREE/packaging/steps.sh" build 2>&1); ST=$?
 check "a helper that does not build: refused" "1|1" "$ST|$(grep -c 'the Secrets Manager helper did not build' <<< "$OUT")"
 rm -f "$TREE/sm/target/release/jayos-bitwarden-sm"
@@ -322,12 +344,13 @@ echo
 echo "depends and optdepends, against what the command runs"
 # Each a list of words, so that " $DEPENDS " can be asked for " <package> ".
 DEPENDS=$(recipe_array depends | paste -sd' ' -)
-# The packages depends names for the helper's libraries and the authorities
-# it trusts a server through, which no tour of the command's verbs runs:
-# tools/check.sh holds the program built to linking glibc's and gcc-libs'
-# libraries alone, through readelf, and sm/tests/server.rs runs it with no
+# The packages depends names for the helpers' libraries and the authorities
+# the Secrets Manager's trusts a server through, which no tour of the
+# command's verbs runs: tools/check.sh holds the programs built to linking
+# glibc's and gcc-libs' libraries, and the unlock helper pam's libpam.so.0
+# besides, through readelf, and sm/tests/server.rs runs the first with no
 # authorities.
-LINKED="glibc gcc-libs ca-certificates"
+LINKED="glibc gcc-libs pam ca-certificates"
 OPTIONAL=$(recipe_array optdepends | sed 's/:.*//' | paste -sd' ' -)
 
 # The commands each package provides that a script might run, on Arch. Not
@@ -353,12 +376,13 @@ declare -A PROVIDES=(
     [systemd]="busctl journalctl loginctl systemctl systemd-run"
     [bws]="bws"
     [libsecret]="secret-tool"
+    [curl]="curl"
 )
 declare -A OWNER=()
 for p in "${!PROVIDES[@]}"; do
     for c in ${PROVIDES[$p]}; do OWNER[$c]=$p; done
 done
-STANDINS=(bw wl-copy wl-paste cliphist ssh-add systemctl bws secret-tool)
+STANDINS=(bw wl-copy wl-paste cliphist ssh-add systemctl bws secret-tool curl)
 
 TOUR="$WORK/tour"
 TRACE="$TOUR/trace"
@@ -403,6 +427,18 @@ case "\$1 \${2:-}" in
     "create item") cat >/dev/null; printf '%s\n' '{"id":"new-1","object":"item"}' ;;
     "edit item") cat >/dev/null; printf '%s\n' '{"id":"ssh-1","object":"item"}' ;;
     "generate"*) printf 'Gen3rated-Pa55word\n' ;;
+    "list folders") printf '%s\n' '[{"id":"fold-1","name":"Work"}]' ;;
+    "list organizations") printf '%s\n' '[{"id":"org-1","name":"Acme"}]' ;;
+    "list collections") printf '%s\n' '[{"id":"col-1","name":"Ops","organizationId":"org-1"}]' ;;
+    "create folder"|"edit folder") cat >/dev/null; printf '%s\n' '{"id":"fold-2","name":"F","object":"folder"}' ;;
+    "move "*|"edit item-collections") cat >/dev/null; printf '%s' $(printf '%q' "$TOUR_ITEM") ;;
+    "create attachment") printf '%s\n' '{"id":"ssh-1","attachments":[{"id":"att-1","fileName":"f"}]}' ;;
+    "get attachment") while (( \$# )); do [[ "\$1" == --output ]] && { printf x > "\$2"; shift; }; shift; done ;;
+    "send list") printf '%s\n' '[{"id":"s-1","name":"S","type":0,"accessUrl":"https://send.example.org/#a/k","deletionDate":"2026-12-20T00:00:00Z"}]' ;;
+    "send get") printf '%s\n' '{"id":"s-1","name":"S","type":0,"text":{"text":"t3xt","hidden":false},"key":"k","accessUrl":"https://send.example.org/#a/k"}' ;;
+    "send create"|"send edit") cat >/dev/null; printf '%s\n' '{"id":"s-1","accessUrl":"https://send.example.org/#a/k"}' ;;
+    "send remove-password") printf '%s\n' '{"id":"s-1","accessUrl":"https://send.example.org/#a/k"}' ;;
+    "send receive") printf '%s\n' '{"type":0,"text":{"text":"r3ceived"}}' ;;
 esac
 exit 0
 EOF
@@ -440,6 +476,9 @@ EOF
 )"
 standin ssh-add 'case "$*" in *-L*) printf "%s\n" "$TOUR_PUB" ;; *" -") cat >/dev/null ;; esac; exit 0'
 standin systemctl '[[ "$*" == "--user show-environment" ]] && printf "SSH_AUTH_SOCK=%s\n" "$SOCK"; exit 0'
+# curl, the probe of whether the server can be reached: never the machine's,
+# which would reach the network, and a server that answers.
+standin curl 'printf 200; exit 0'
 
 # A shim for each command of every package depends and optdepends name, but
 # the stand-ins: it writes down its name and runs the machine's program,
@@ -485,6 +524,21 @@ case "${1:-}" in
 esac
 EOF
 chmod 755 "$TOUR/usr/lib/jayos-bitwarden/jayos-bitwarden-sm"
+# And the unlock helper, as sm/unlock/src/main.rs answers, with bash's
+# builtins alone, so that what it runs is never counted as the command's: a
+# PIN set, a session sealed and opened, and no face's key held.
+cat > "$TOUR/usr/lib/jayos-bitwarden/jayos-bitwarden-unlock" <<'EOF'
+#!/bin/bash
+case "${1:-}" in
+    pin-set) IFS= read -r pin; printf 'pin\n' > "$2" ;;
+    seal) IFS= read -r key || true; printf '%s' "$key" > "$3" ;;
+    open) IFS= read -r pin; [[ -f "$3" ]] || exit 4; IFS= read -r key < "$3" || true; printf '%s' "$key" ;;
+    face-has|face-get) exit 8 ;;
+    face-drop) ;;
+    *) exit 2 ;;
+esac
+EOF
+chmod 755 "$TOUR/usr/lib/jayos-bitwarden/jayos-bitwarden-unlock"
 tour() {
     local input="$1"
     shift
@@ -538,6 +592,40 @@ every_verb() {
     tour "" sm-forget
     tour "" extension-server
     tour "" extension-server ""
+    tour $'2468\n' pin-set
+    tour "" lock
+    tour $'2468\n' unlock --pin
+    tour "" unlock --face
+    tour "" face-on
+    tour "" face-off
+    tour "" folders
+    tour "" folder-create Work
+    tour "" folder-rename fold-1 Work
+    tour "" folder-delete fold-1
+    tour "" move ssh-1 fold-1
+    tour "" organizations
+    tour "" collections org-1
+    tour "" share ssh-1 org-1 col-1
+    tour "" collections-set ssh-1 col-1
+    tour "" trash
+    tour "" restore ssh-1
+    tour "" delete ssh-1 --permanent
+    printf 'attached\n' > "$TOUR/home/attach.txt"
+    tour "" attachment-add ssh-1 "$TOUR/home/attach.txt"
+    rm -f "$TOUR/home/saved.txt"
+    tour "" attachment-save ssh-1 att-1 "$TOUR/home/saved.txt"
+    tour "" attachment-delete ssh-1 att-1
+    tour "" sends
+    tour '{"type":"text","name":"S","text":"t3xt","deletionDays":7}' send-create
+    printf 'sent\n' > "$TOUR/home/send.txt"
+    tour '{"type":"file","name":"F","file":"'"$TOUR/home/send.txt"'","deletionDays":1}' send-create
+    tour '{"name":"S2"}' send-edit s-1
+    tour "" send-text s-1
+    tour "" send-remove-password s-1
+    tour "" send-delete s-1
+    tour "" send-receive "https://send.example.org/#a/k"
+    tour "" pin-clear
+    tour "" lock --master
     tour "" lock
     tour "" logout
     tour "" frobnicate
@@ -571,6 +659,9 @@ else
     check "  and each of 1.3.0's verbs, the Secrets Manager's among them" \
         "item|totp|edit|create|generate|copied|token|projects|list|reveal|sm-create|sm-edit|deleted|forgotten" \
         "$(tour_said item out '\{"id":"ssh-1",.*"sshKey":.*')|$(tour_said totp err 'That item has no TOTP saved\.')|$(tour_said edit out '\{"id":"ssh-1"\}')|$(tour_said create out '\{"id":"new-1"\}')|$(tour_said generate out 'Gen3rated-Pa55word')|$(tour_said copied out '\{"copied":true\}')|$(tour_said token out '\{"installed":true,"token":true,"server":""\}')|$(tour_said projects out '\[\{"id":"p-1","name":"Production"\}\]')|$(tour_said list out '.*"projectName":"Production".*')|$(tour_said reveal out 'v4lue')|$(tour_said sm-create out '\{"id":"s-new"\}')|$(tour_said sm-edit out '\{"id":"s-1"\}')|$(tour_said deleted out '\{"deleted":true\}')|$(tour_said forgotten out '\{"installed":true,"token":false,"server":""\}')"
+    check "  and each of 1.4.0's verbs: the PIN's, folders, organisations, the trash, attachments and Send" \
+        "pin|folders|folder|collections|shared|restored|attached|saved|sends|send|text|received" \
+        "$(tour_said pin out '\{"installed":true,"state":"unlocked","pinSet":true,"pin":true,.*')|$(tour_said folders out '\[\{"id":"fold-1","name":"Work"\}\]')|$(tour_said folder out '\{"id":"fold-2"\}')|$(tour_said collections out '\[\{"id":"col-1","name":"Ops","organizationId":"org-1"\}\]')|$(tour_said shared out 'shared')|$(tour_said restored out 'restored')|$(tour_said attached out '\{"id":"att-1"\}')|$(tour_said saved out 'saved')|$(tour_said sends out '\[\{"id":"s-1",.*"fileName":""\}\]')|$(tour_said send out '\{"id":"s-1","accessUrl":"https://send.example.org/#a/k"\}')|$(tour_said text out 't3xt')|$(tour_said received out '\{"type":"text","text":"r3ceived"\}')"
     if command -v ssh-keygen >/dev/null 2>&1; then
         check "  and ssh-create and ssh-import, through the machine's ssh-keygen" "2" \
             "$(grep -c '^{"id":"new-1","publicKey":"ssh-ed25519 ' "$TOUR/out")"

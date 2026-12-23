@@ -115,7 +115,24 @@ openssh's says ssh-keygen. A minor release once more: verbs and contract
 files more, the schema the same, and 1.2.0's answers as they were but for
 three: `copy`'s sentence for a field it does not know, which names
 `field:<name>` too, the usage, which names the new verbs, and an id with a
-dash in front, now refused.
+dash in front, now refused. 1.4.0 adds a PIN and a face: `pin-set`,
+`pin-clear`, `unlock --pin`, `unlock --face`, `face-on`, `face-off` and
+`lock --master`, a soft lock where either can open the vault again, the four
+keys `pinSet`, `pin`, `pinTries` and `face` after every status-shaped
+answer's, and `BW_PIN_AFTER_RESTART`, `BW_FACE` and `BW_FACE_SERVICE`,
+through a second helper of the package's own, `jayos-bitwarden-unlock`,
+Rust in `sm/unlock/` beside the first, which links PAM, so that pam joins
+depends; and folders, organisations' collections, the trash, attachments and
+Send, from `folders` to `send-receive`, with `contract/folder-keys.txt`,
+`organization-keys.txt`, `collection-keys.txt`, `send-keys.txt`,
+`trash-keys.txt`, `send-made-keys.txt` and `send-received-keys.txt`, and
+`organizationId`, `collectionIds` and `attachments` added to `list`'s and
+`item`'s answers. A minor release again: the schema the same, and 1.3.0's
+answers as they were but for the keys added at their ends, a lock that skips
+`bw lock` where a PIN or a face is armed, and `delete` refusing a word after
+the id other than `--permanent`. JayOS reads the installed package's
+`contract/verbs.txt` to know what it may offer, so that a 1.3.0 still
+installed hides the new verbs rather than failing them.
 
 ## What has run, and what has only been read
 
@@ -131,6 +148,19 @@ whole, ShellCheck 0.11.0 among it, the archive the workflow pinned then.
 
 Run on GitHub: the release workflow for v1.0.0 and for v1.1.0, each of which
 verified the tag, passed `tools/check.sh` and published the release.
+
+For 1.4.0, again on Ubuntu 24.04, `tools/check.sh` over the whole, with
+ShellCheck at warning run from an Arch container, ShellCheck 0.12.0, and the
+unlock helper's PAM conversation run against that container's Linux-PAM 1.7.3,
+`pam_howdy.so` stood in by its `pam_permit.so` and `pam_deny.so`.
+
+For 1.5.0, again on Ubuntu 24.04, with Rust 1.100.1: `cargo test`,
+`cargo fmt --check` and `cargo clippy -D warnings` over `sm/`,
+`tests/shell/test-cli.sh` with its offline cases against a stand-in curl and
+the real unlock helper, `tests/shell/test-packaging.sh`,
+`tests/shell/test-check.sh` and `tests/shell/test-release.sh`, and
+`tools/contract.sh`; ShellCheck 0.11.0 at warning over every script, in an
+Arch container. Not tagged: nothing has published it.
 
 Read, not run: makepkg over either recipe; pacman installing what it makes;
 and the workflow over any tag since v1.1.0.
