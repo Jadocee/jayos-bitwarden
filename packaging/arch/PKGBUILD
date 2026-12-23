@@ -44,11 +44,13 @@ license=('MIT' 'GPL-3.0-only')
 # is not needed: the keyring is reached through its syscalls, which glibc
 # makes); and ca-certificates, the authorities the Secrets Manager's helper
 # trusts a server through, with none of which it can trust none
-# (sm/tests/server.rs runs that).
+# (sm/tests/server.rs runs that); and from 1.5.0 curl, which asks whether
+# the Bitwarden server can be reached before a verb that needs it, and which
+# every Arch system has already, since pacman needs it.
 # tests/shell/test-packaging.sh runs every verb with these packages' commands
 # alone on PATH, and holds this list and optdepends to what ran. JayOS's
 # recipe copies the lists word for word.
-depends=('bash' 'jq' 'coreutils' 'sed' 'grep' 'gawk' 'bitwarden-cli' 'wl-clipboard' 'glibc' 'gcc-libs' 'pam' 'ca-certificates')
+depends=('bash' 'jq' 'coreutils' 'sed' 'grep' 'gawk' 'bitwarden-cli' 'wl-clipboard' 'glibc' 'gcc-libs' 'pam' 'ca-certificates' 'curl')
 # bws is the AUR's, built from Bitwarden's source; no Arch repository carries
 # it, and the AUR's bws-bin, Bitwarden's own build, provides it too. Every
 # sm- verb but sm-create and sm-edit, which the helper answers, runs it.

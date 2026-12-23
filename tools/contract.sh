@@ -238,10 +238,15 @@ runtime() { # runtime <code>
     local -a kept=()
     sealed_run=$(sed -n -E 's|^SEALED_RUN="\$STATE_DIR/([^"]+)"$|\1|p' <<<"$text")
     [[ -n "$sealed_run" ]] || die "read no SEALED_RUN under STATE_DIR from src/jayos-bitwarden"
-    for name in PIN_RECORD PIN_TRIES SEALED_KEPT BW_HELD; do
+    for name in PIN_RECORD PIN_TRIES SEALED_KEPT BW_HELD OFFLINE_KEYFILE OFFLINE_CHANGED; do
         kept+=("$(sed -n -E "s|^$name=\"\\\$NEVER_DIR/([^\"]+)\"\$|\\1|p" <<<"$text")")
         [[ -n "${kept[-1]}" ]] || die "read no $name under NEVER_DIR from src/jayos-bitwarden"
     done
+    # HELD KEYS' directory under the state directory, from 1.5.0, each held
+    # key a file in it named by its held id.
+    local held
+    held=$(sed -n -E 's|^HELD_DIR="\$NEVER_DIR/([^"]+)"$|\1|p' <<<"$text")
+    [[ -n "$held" ]] || die "read no HELD_DIR under NEVER_DIR from src/jayos-bitwarden"
     downloads=$(sed -n -E 's#^\[\[ "\$DOWNLOADS" == /\* \]\] [|][|] DOWNLOADS="\$HOME/([^"]+)"$#\1#p' <<<"$text")
     [[ -n "$downloads" ]] || die "read no DOWNLOADS under the home directory from src/jayos-bitwarden"
 
@@ -255,6 +260,8 @@ runtime() { # runtime <code>
     for name in "${kept[@]}"; do
         printf 'writes $STATE/%s/%s\n' "$never" "$name"
     done
+    printf 'writes $STATE/%s/%s/\n' "$never" "$held"
+    printf 'writes $STATE/%s/%s/<held id>.sealed\n' "$never" "$held"
     printf 'writes ~/%s/<file>\n' "$downloads"
     printf 'writes ~/%s/%s.json\n' "$manifest" "$ext_id"
     printf 'reads ~/%s\n' "$keys"
@@ -310,7 +317,7 @@ generate() { # generate <dir>
     { header "The verbs of jayos-bitwarden, in /usr/bin, in its dispatch's order; with none it runs status." \
           "src/jayos-bitwarden's dispatch"
       printf '%s\n' "$verbs"; } > "$dir/verbs.txt"
-    { header "The keys of the objects jayos-bitwarden's JSON verbs print -- status, login, apikey, server, logout, unlock, lock, pin-set, pin-clear, face-on and face-off -- status's first, in the order they are named, the PIN's and the face's last." \
+    { header "The keys of the objects jayos-bitwarden's JSON verbs print -- status, login, apikey, server, logout, unlock, lock, pin-set, pin-clear, face-on and face-off -- status's first, in the order they are named, the PIN's and the face's last. From 1.5.0 status's own include offline, pendingKeys and offlineKey." \
           "the printf of status's arm, die_json, every other object starting with installed and held_json, in src/jayos-bitwarden"
       printf '%s\n' "$status"; } > "$dir/status-keys.txt"
     { header "The keys of each item in the array \`jayos-bitwarden list\` prints, in the order it prints them." \
@@ -386,6 +393,13 @@ generate() { # generate <dir>
       printf '%s\n' "# quickshell-lock-howdy where it names none. attachment-save writes the path it is given,"
       printf '%s\n' "# and send-receive a file Send under \$XDG_DOWNLOAD_DIR where it is an absolute path, else"
       printf '%s\n' "# ~/Downloads, each through a directory mktemp makes beside it, and never over a file."
+      printf '%s\n' "# From 1.5.0: offline-key is the offline key's public half and its vault item's id, JSON,"
+      printf '%s\n' "# 0600, which jayos-bitwarden-unlock writes; offline-key-changed an empty mark that the"
+      printf '%s\n' "# last unlock found it changed and wrote it again from the vault; held/, 0700, the SSH keys"
+      printf '%s\n' "# made offline, each <held id>.sealed, 0600, sealed to the offline key, held id being held-"
+      printf '%s\n' "# and 16 hex digits. BW_OFFLINE_KEYS, 1 or not, has an unlock that reaches the server make"
+      printf '%s\n' "# an offline key where there is none. Whether the server can be reached is asked of curl,"
+      printf '%s\n' "# which reads its proxy from the environment as it always does; it reads no ~/.curlrc."
       printf '%s\n' "$reads"; } > "$dir/runtime.txt"
     { header "The words jayos-bitwarden takes for BW_LOCK_ON, when the vault locks by itself, the first the default, which any other word is read as." \
           "LOCK_ON_WORDS in src/jayos-bitwarden"

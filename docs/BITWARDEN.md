@@ -28,11 +28,11 @@ PAM, howdy and a camera have not (below, *A PIN or a face*).
 
 | Verb | Reads | Prints |
 |---|---|---|
-| `status` | `bw status` | `{installed, state, email, lastSync, server}`, or `{installed, state, message}` where bw's answer cannot be read; from 1.4.0 each with `pinSet`, `pin`, `pinTries` and `face` after |
+| `status` | `bw status` | `{installed, state, email, lastSync, server}`, or `{installed, state, message}` where bw's answer cannot be read; from 1.5.0 `offline`, `pendingKeys` and `offlineKey` after `server` (below, *Offline*); from 1.4.0 each with `pinSet`, `pin`, `pinTries` and `face` after |
 | `login` | email, master password, two-step method and code on stdin, a line each | `{installed, state}`, or with `message`, and `reason` where the next step is a method or a code |
 | `apikey` | client id, client secret and master password on stdin | `{installed, state}`, or with `message` |
 | `server <url>` | the address | `{installed, state, server}` |
-| `logout` | | `{installed, state}` |
+| `logout [--discard-held]` | | `{installed, state}`; from 1.5.0, while an SSH key made offline is held, `{installed, state, message, reason: "held"}` and nothing forgotten, unless `--discard-held` |
 | `unlock` | master password on stdin | `{installed, state}`, or with `message` |
 | `unlock --pin` | the PIN on stdin | as `unlock`'s |
 | `unlock --face` | | as `unlock`'s |
@@ -46,7 +46,7 @@ PAM, howdy and a camera have not (below, *A PIN or a face*).
 | `reveal <id> <field>` | | the one secret, then a newline |
 | `totp <id>` | | the code |
 | `totp-now <id>` | | `{code, period, remaining, digits}` |
-| `sync` | | `synced` |
+| `sync` | | `synced`; from 1.5.0 after uploading the SSH keys held offline |
 | `archive <id>`, `unarchive <id>` | | `archived`, `unarchived` |
 | `delete <id> [--permanent]` | | `deleted` |
 | `restore <id>` | | `restored` |
@@ -64,8 +64,11 @@ PAM, howdy and a camera have not (below, *A PIN or a face*).
 | `attachment-save <id> <attachment> <path>` | | `saved` |
 | `attachment-delete <id> <attachment>` | | `deleted` |
 | `ssh-add <id>`, `ssh-remove <id>` | | `added`, `removed` |
-| `ssh-create` | a name, notes and a comment as JSON on stdin | `{id, publicKey, fingerprint}` |
-| `ssh-import` | a name, notes and a private key as JSON on stdin | `{id, publicKey, fingerprint}` |
+| `ssh-create` | a name, notes and a comment as JSON on stdin | `{id, publicKey, fingerprint, pending}`, `pending` from 1.5.0: `true`, and a held id, where the key is held offline |
+| `ssh-import` | a name, notes and a private key as JSON on stdin | as `ssh-create`'s |
+| `ssh-discard <held id>` | | from 1.5.0: `discarded` |
+| `offline-upload` | | from 1.5.0: `{uploaded, held}` |
+| `offline-key-forget`, `offline-key-rotate` | | from 1.5.0: `forgotten`, `rotated` |
 | `generate [<flag>...]` | | a password or passphrase, or `{"copied":true}` with `--copy` |
 | `sends` | | an array of `contract/send-keys.txt`'s objects, never the text |
 | `send-create`, `send-edit <id>` | the Send as JSON on stdin | `{id, accessUrl}` |
@@ -685,6 +688,168 @@ one lockfile holds one release of a crate's 0.6 line; 0.6.0 was diffed
 against it and adds doc comments, `#[must_use]`, a test and lint settings.
 `sm/unlock/Cargo.toml` says why each.
 
+## Offline
+
+From 1.5.0. **What works with no server.** bw keeps the vault in a local
+cache and reads it there. A master password unlocks by decrypting what the
+cache holds (`unlockWithMasterPassword` in libs/unlock's
+`default-unlock.service.ts`, the unlock data read from state), and `bw list`,
+`bw get` and `bw get totp` read the cache too (`list.command.ts` and
+`get.command.ts` in apps/cli). A PIN and a face open the session bw already
+holds. So unlock, by any of the three, `list`, `item`, `copy`, `reveal`,
+`totp`, `totp-now`, `trash`, `folders`, `organizations`, `collections`,
+`sends`, `send-text`, `generate`, `ssh-add` and `ssh-remove` work offline as
+they do online, from the vault as the cache last had it, which `status`'s
+`lastSync` dates. **Read**, in bitwarden/clients' main; no real `bw` has run
+offline here. Where an unlock is due one of bw's key migrations, bw runs it
+and then syncs (`runMigrations` in `default-encrypted-migrator.ts`, read),
+which needs the server, and such an unlock fails offline with bw's reason.
+
+**What needs the server.** Every change goes to the server first and only
+then into the cache (`cipherService.createWithServer` in
+`vault/create.command.ts`, and the edit, delete, move and share commands
+beside it, read), and a sync, a sign-in, an attachment's download and a Send
+received are requests to it. So `login`, `apikey`, `sync`, `archive`,
+`unarchive`, `delete`, `restore`, `edit`, `create`, `move`, `folder-create`,
+`folder-rename`, `folder-delete`, `share`, `collections-set`,
+`attachment-add`, `attachment-save`, `attachment-delete`, `send-create`,
+`send-edit`, `send-delete`, `send-remove-password`, `send-receive`,
+`offline-upload`, `offline-key-forget` and `offline-key-rotate` ask first
+whether the server can be reached, and where it cannot, answer at once,
+before bw is asked to change anything: "The Bitwarden server cannot be
+reached from this computer, so nothing was changed. Try again once it is
+online." on stderr and 1, or for `login` and `apikey` that as the message of
+`{installed, state: "unauthenticated"}`. The `sm-` verbs that run `bws` or
+the Secrets Manager's helper ask the same of the Secrets Manager's server,
+since bws keeps no cache. **Run**, each against the stand-in.
+
+**The probe.** `curl` asks the server's API whether it is there:
+`<server>/api/alive`, or for Bitwarden's clouds `https://api.bitwarden.com/alive`
+and `https://api.bitwarden.eu/alive` (`InfoController` in bitwarden/server,
+and the regions' addresses in `default-environment.service.ts`, read). Any
+HTTP answer, whatever its status, is a server reached; no answer within three
+seconds -- no route, no name, a refused or dropped connection, a TLS
+handshake that fails, a proxy that refuses the tunnel -- is offline. Bounded
+twice, by curl's `--max-time` and by `timeout` a second past it. It sends
+nothing of the vault's: `-q`, so no `~/.curlrc` adds a header or a
+credential, no cookie, no redirect followed, `http` and `https` alone, the
+server address's own user and password taken off, and a user agent naming
+this package. curl reads the proxy from the environment as it always does,
+so the probe goes the way bw's own requests go. One probe a run, and only
+where a verb needs the server, and `status`. Without curl nobody can tell:
+`status` says `offline: null` and nothing is refused for it. **Run**: each
+answer, the arguments, the bound against a server that never answers, and
+the proxy reaching curl, against a stand-in curl.
+
+`status` says `offline`, `true`, `false` or `null`; `pendingKeys`, how many
+SSH keys are held; and `offlineKey`, `none`, `ready`, or `changed` where the
+last unlock found the offline key's file changed (below).
+
+### SSH keys made offline
+
+**Held, sealed so that only the vault opens it.** `ssh-create` and
+`ssh-import` offline make or read the key as they do online, and then hold
+it on this computer rather than make it into an item: the item `bw create
+item` would have been handed, sealed and written to
+`$STATE/quickshell/bitwarden/held/<held id>.sealed`, 0600 in a directory of
+0700, under `$STATE` and not the runtime directory, since it has to outlast
+a restart. The answer is `{id, publicKey, fingerprint, pending: true}`, the
+id `held-` and 16 hex digits.
+
+**Sealed to the offline key, whose private half is in the vault.** With
+`BW_OFFLINE_KEYS=1`, the shell's setting, the first unlock that can reach the
+server makes an X25519 key pair in the unlock helper and puts its private
+half into the vault as a secure note of this package's: "JayOS offline key
+(<host>)", with a hidden field `privateKey`, a text field `publicKey` and a
+text field `jayos-bitwarden` of `offline-key 1`, the mark that says it is this
+package's. Its public half and the note's id are kept in
+`$STATE/quickshell/bitwarden/offline-key`, 0600. A held key is sealed for
+that pair: a key pair made for the one sealing, its X25519 with the offline
+key's public half, HKDF-SHA256 over that under the context string
+`jayos-bitwarden held SSH key 1` with both public halves as salt, and
+XChaCha20-Poly1305 under the result, the file's magic and the sealing's
+public half as associated data. XChaCha20-Poly1305 rather than
+ChaCha20-Poly1305's 12-byte nonce: the key is new at every sealing, so either
+nonce is safe, and the PIN's sealing already uses the 24-byte one, so one
+routine and its tests serve both. A file sealed for the PIN never opens as a
+held key, nor one held as a sealed session: each has its own magic and its
+own context string. With the setting off, no note is made; a key already made
+is still checked and used.
+
+**The binding: sealed to what the vault says, never to the file.** The file's
+public half is a copy somebody with the disk can change, and a key sealed to
+a public half of theirs would be theirs to open. A key is made only from an
+unlocked vault, offline from bw's cache, so when one is held the command reads
+the note from the cache, hands its private half to the helper on a pipe, and
+the helper works the public half out of it and seals to that. The file has to
+match it or nothing is held, and that is said. A file naming another item,
+one without the mark, gives no private half and holds nothing. The note
+itself is encrypted under the vault's key in bw's cache, which somebody with
+the disk alone cannot make say another key. Every unlock, offline ones too,
+checks the file against the note again and writes it back from the note where
+it was changed, leaving `offline-key-changed` behind, which `status` says as
+`offlineKey: "changed"` and which stops any key being held until the offline
+key is made new or forgotten: somebody was able to write the person's files.
+
+**Using a held key.** `list` lists each held key after the vault's items,
+opened, as a row with its name, public half, fingerprint and `pending: true`;
+the vault's own rows say `pending: false`. One that does not open is listed
+with no name, so that it can be discarded. `ssh-add` loads a held key into
+the agent from the opened item, as it loads one of the vault's, and `copy`
+copies its public half or fingerprint. Each needs the vault unlocked, since
+each opens it. `ssh-discard` wipes one.
+
+**Uploading.** `offline-upload`, and `sync` after it syncs, open each held
+key, look for one of its public half in the vault -- an upload stopped after
+bw made the item and before the file went -- and where there is none, make
+it with `bw create item`, read it back, and only when its public half is
+there wipe the held file; the agent's record of it follows to the new id.
+One that fails stays held, and is said. Nothing uploads by itself at an
+unlock: JayOS's popup offers the upload.
+
+**Rotating and forgetting.** `offline-key-rotate` makes a new note and key
+file first, then puts the old note in the vault's trash; `offline-key-forget`
+puts the note in the trash and wipes the file. Each needs the server, and is
+refused while any key is held, since a held key is sealed to the key it would
+replace: upload or discard it first.
+
+**Logout** refuses while any key is held, with `reason: "held"` and nothing
+forgotten, and with `--discard-held` wipes them first. The next account
+signed in here has no vault to open them with, so leaving them would leave a
+key nobody could upload; and losing one quietly is worse than asking. The
+offline key's file stays: the same account's next sign-in checks it against
+its note, and another account's finds no note of that id and lets it go.
+
+**What each side can get.**
+
+- *Somebody with the disk*, the machine off or the vault locked: the held
+  files, ciphertext under a key that is in the vault and nowhere else on the
+  disk; the offline key's public half and note id, which open nothing; and
+  bw's own cache, which the master password protects as it always has. They
+  can delete held files, which loses those keys, or change the key file,
+  which the next unlock finds and says. They cannot make a held key open, nor
+  have a new one sealed to a key of theirs.
+- *Somebody with the running session while the vault is unlocked*: what they
+  could get before, the whole vault, the offline key's private half among it,
+  and so every held key. Holding a key offline adds nothing to that.
+- *Somebody with the running session while the vault is locked*: the held
+  files and the key file, as with the disk. A PIN or a face opens the vault
+  as before; five wrong PINs wipe the sealed session, not the held keys.
+- *Weaker than online*: until it is uploaded, a held key's only copy is the
+  file on this computer, so a disk that fails, or a logout with
+  `--discard-held`, loses it, where a key made online is on the server at
+  once. It is also in the agent, if loaded, as an uploaded key is. And a key
+  made offline is in no other device's vault until it is uploaded.
+
+**Run**: the sealing, its every byte changed, another key, the two contexts
+kept apart, the file changed, the input wiped, in the helper's tests and its
+program's; and through the command against the real helper, the note made,
+a key held, listed, loaded into a real `ssh-agent`, refused over a changed
+key file and over a note without the mark, uploaded, found already uploaded,
+discarded, logout refused and with `--discard-held`, and the key rotated and
+forgotten. **Read**: that bw's cache encrypts a note's hidden field under the
+vault's key, and that `bw create item` takes the item back as it was handed.
+
 ## Folders, organisations, the trash and attachments
 
 **Each verb is the `bw` command of its name**, under the session, with
@@ -1027,7 +1192,13 @@ OpenSSH 10.6p2 and ShellCheck 0.12.0:
 For 1.4.0, on Ubuntu 24.04 again, with Rust 1.100.1, and the helpers built
 and their PAM's FFI run against Arch's libpam in the Arch container (below).
 
-Read, not run: a real `bw` and Bitwarden's servers, `bw`'s folders,
+For 1.5.0, on Ubuntu 24.04 again: `cargo test`, `cargo fmt --check` and
+`cargo clippy -D warnings` over `sm/`, `tests/shell/test-cli.sh` with its
+offline cases against a stand-in curl and the real unlock helper, and the
+other suites; ShellCheck in an Arch container.
+
+Read, not run: a real `bw` offline and Bitwarden's servers, the probe against
+a real server or proxy, `bw`'s folders,
 organisations, collections, trash, attachments and Send among them; PAM
 asked for a face, howdy and a camera, and JayOS's face-only service; a real `bws`, Bitwarden's
 Secrets Manager and its server; `secret-tool` and a Secret Service holding the

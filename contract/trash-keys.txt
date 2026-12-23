@@ -16,4 +16,5 @@ allowed
 organizationId
 collectionIds
 attachments
+pending
 deletedDate
