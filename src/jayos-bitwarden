@@ -2540,9 +2540,9 @@ case "${1:-status}" in
         # that can still be discarded. Opened only where any is held, and
         # through jq on the pipe, as the vault's lists are.
         held_rows='[]'
-        mapfile -t held_now < <(held_files)
-        if (( ${#held_now[@]} )) && unlock_helper; then
-            held_rows=$(held_open "${held_now[@]}" \
+        mapfile -t held_paths < <(held_files)
+        if (( ${#held_paths[@]} )) && unlock_helper; then
+            held_rows=$(held_open "${held_paths[@]}" \
                 | jq -cs --argjson agent "$agent_keys" --argjson allowed "$allowed_keys" "$ITEM_ROW"'
                     [ .[] | if .item then (.item | row($agent; $allowed)) + {id: .held, pending: true}
                             else ({type: 5} | row($agent; $allowed)) + {id: .held, pending: true} end ]' \
