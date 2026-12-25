@@ -26,8 +26,8 @@
 pkgname=jayos-bitwarden
 pkgver=1.6.0
 pkgrel=1
-pkgdesc="The Bitwarden vault for the JayOS shell: sign-in, unlock with the master password, a PIN or a face, and lock, the items without their secrets, an item viewed, edited and made, folders, organisations, the trash and attachments, a secret copied and cleared, which items belong to the window in front, Send, SSH keys made and put in the session's agent, held sealed while offline, and Secrets Manager, from the command the shell runs"
-# A bash script, and the three helpers, which are compiled.
+pkgdesc="The Bitwarden vault for the JayOS shell: sign-in, unlock with the master password, a PIN or a face, and lock, the items without their secrets, an item viewed, edited and made, folders, organisations, the trash and attachments, a secret copied and cleared, which items belong to the window in front, a login written into the sign-in a person pressed for, Send, SSH keys made and put in the session's agent, held sealed while offline, and Secrets Manager, from the command the shell runs"
+# A bash script, and the four helpers, which are compiled.
 arch=('x86_64' 'aarch64')
 url="https://github.com/Jadocee/jayos-bitwarden"
 # MIT, this tree's. The helper's program also carries Bitwarden's SDK
@@ -48,7 +48,9 @@ license=('MIT' 'GPL-3.0-only')
 # the Bitwarden server can be reached before a verb that needs it, and which
 # every Arch system has already, since pacman needs it; and from 1.6.0
 # publicsuffix-list, whose list says which part of a host is a site of its
-# own, for suggest.
+# own, for suggest, and from 1.7.0 for the helper that fills, which fills
+# nothing without it. That one reaches Hyprland and the two browsers it fills
+# over their own sockets, and needs no package for either.
 # tests/shell/test-packaging.sh runs every verb with these packages' commands
 # alone on PATH, and holds this list and optdepends to what ran. JayOS's
 # recipe copies the lists word for word.

@@ -170,20 +170,20 @@ run "contract" bash tools/contract.sh
 
 # ── the helpers ──────────────────────────────────────────────────────────────
 #
-# sm/, the one compiled part, a workspace of three programs -- the Secrets
-# Manager's helper and, in sm/unlock/, the PIN's and the face's, and in
-# sm/suggest/, suggest's -- whose default members are all three, so that each
-# cargo command below covers every one: formatted as its rustfmt.toml says,
-# clean under Clippy with every warning an error, its tests passing in both profiles --
-# the debug build's against a server of the tests' own over http, which a
-# release build refuses, and the release build's that refusal -- and two
-# things the
-# packaging suite cannot see without building it. Every crate of Bitwarden's
-# it builds on is licensed "GPL-3.0-only OR LicenseRef-Bitwarden-SDK", read
-# from cargo metadata, so no crate under the SDK licence alone comes in by a
-# dependency's new version; and each program built links only glibc's and
-# gcc-libs' libraries, and the unlock helper PAM's libpam.so.0 besides, the
-# recipe's depends for them, read with readelf.
+# sm/, the one compiled part, a workspace of four programs -- the Secrets
+# Manager's helper and, in sm/unlock/, the PIN's and the face's, in
+# sm/suggest/, suggest's, and in sm/fill/, the one that fills -- whose default
+# members are all four, so that each cargo command below covers every one:
+# formatted as its rustfmt.toml says, clean under Clippy with every warning an
+# error, its tests passing in both profiles -- the debug build's against a
+# server of the tests' own over http, which a release build refuses, and the
+# release build's that refusal -- and two things the packaging suite cannot see
+# without building it. Every crate of Bitwarden's it builds on is licensed
+# "GPL-3.0-only OR LicenseRef-Bitwarden-SDK", read from cargo metadata, so no
+# crate under the SDK licence alone comes in by a dependency's new version; and
+# each program built links only glibc's and gcc-libs' libraries, and the unlock
+# helper PAM's libpam.so.0 besides, the recipe's depends for them, read with
+# readelf.
 # Without cargo it says so and counts it, as ShellCheck's step does.
 step "the helpers (sm/)"
 sm_helper() {
@@ -214,7 +214,7 @@ sm_helper() {
         return 0
     fi
     local allowed='libc\.so\.6|libm\.so\.6|libgcc_s\.so\.1|ld-linux-[a-z0-9-]+\.so\.[0-9]+'
-    for bin in sm/target/release/jayos-bitwarden-{sm,unlock,suggest}; do
+    for bin in sm/target/release/jayos-bitwarden-{sm,unlock,suggest,fill}; do
         needed=$(readelf -d "$bin" | sed -n 's/.*(NEEDED).*\[\(.*\)\]$/\1/p' | sort | paste -sd' ' -)
         [[ -n "$needed" ]] || { echo "  readelf found no library $bin links; nothing was examined"; return 2; }
         if [[ "$bin" == *-unlock ]]; then

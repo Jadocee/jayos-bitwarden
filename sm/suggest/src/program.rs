@@ -94,6 +94,9 @@ const RUNNERS: [&str; 24] = [
 /// Where anything may put a file.
 const ANYBODYS: [&str; 4] = ["/tmp/", "/var/tmp/", "/dev/", "/proc/"];
 
+/// Where the package manager puts a program.
+const PACKAGED: [&str; 2] = ["/usr", "/opt"];
+
 /// The program of process `pid`, `/proc` being `proc`, or None where nothing
 /// can be told of it.
 pub fn of(proc: &Path, pid: u32) -> Option<Program> {
@@ -109,6 +112,65 @@ pub fn of(proc: &Path, pid: u32) -> Option<Program> {
         return Some(Program::App { key: format!("flatpak:{id}"), name });
     }
 
+    let (path, replaced, runs, here) = running(&dir)?;
+    at(&path, replaced, &runs, &here)
+}
+
+/// The name of the file process `pid` runs, where that is a browser's and the
+/// system's own, which nobody but root can write.
+///
+/// ONLY WHERE IT SEES THE FILES THIS PROCESS DOES. Any program can have file
+/// systems of its own making, and put a file of root's, an interpreter for
+/// one, where a browser that was just upgraded would have been. `of` lets that
+/// be, whose answer is a row of a list; this one's is who may be given a
+/// password. A Flatpak's browser has files of its own as well, and is not one.
+/// And only where the package manager put it (`is_packaged`).
+pub fn systems_browser(proc: &Path, pid: u32) -> Option<String> {
+    let dir = proc.join(pid.to_string());
+    let mounts = |dir: &Path| {
+        let about = fs::metadata(dir.join("ns/mnt")).ok()?;
+        Some((about.dev(), about.ino()))
+    };
+    if mounts(&dir)? != mounts(&proc.join("self"))? {
+        return None;
+    }
+    let (path, replaced, runs, here) = running(&dir)?;
+    let path = Path::new(&path);
+    if at(path.to_str()?, replaced, &runs, &here)? != Program::Browser || !is_packaged(path) {
+        return None;
+    }
+    path.file_name()?.to_str().map(str::to_string)
+}
+
+/// Whether nobody but root can have put the file at `path` there: it is in one
+/// of the package manager's places, and every directory down to it is root's
+/// alone to write.
+///
+/// WHOSE THE FILE IS SAYS TOO LITTLE. A file system says of its files whatever
+/// it was made to say, and a program of the person's can have one mounted with
+/// no password: over a directory of theirs, or from a file and under
+/// /run/media, where every directory on the way is root's.
+fn is_packaged(path: &Path) -> bool {
+    let roots = |dir: &Path| {
+        fs::metadata(dir).is_ok_and(|about| about.uid() == 0 && about.mode() & 0o022 == 0)
+    };
+    PACKAGED.iter().any(|place| path.starts_with(place)) && path.ancestors().skip(1).all(roots)
+}
+
+/// Whether processes `one` and `other` of `proc` run one program: the same
+/// file, or, where an upgrade replaced it under the older of them, the
+/// system's own at the same path.
+pub fn is_one_program(proc: &Path, one: &str, other: &str) -> bool {
+    let of = |who| running(&proc.join(who));
+    let (Some((path, _, one, _)), Some((others, _, other, _))) = (of(one), of(other)) else {
+        return false;
+    };
+    path == others && (one.which == other.which || (one.systems && other.systems))
+}
+
+/// The path of the file a process runs, whether it was replaced under it, that
+/// file and the one at the path now.
+fn running(dir: &Path) -> Option<(String, bool, File, File)> {
     let link = dir.join("exe");
     let path = fs::read_link(&link).ok()?;
     let text = path.to_str()?;
@@ -118,7 +180,7 @@ pub fn of(proc: &Path, pid: u32) -> Option<Program> {
         Some(rest) => (rest, true),
         None => (text, false),
     };
-    at(text, replaced, &File::of(&link)?, &File::of(Path::new(text))?)
+    Some((text.to_string(), replaced, File::of(&link)?, File::of(Path::new(text))?))
 }
 
 /// What is asked of a file: which it is, and who may write it.
@@ -248,6 +310,134 @@ mod tests {
             at("/usr/bin/firefoxy", false, &SYSTEMS, &SYSTEMS),
             app("exe:/usr/bin/firefoxy", "firefoxy")
         );
+    }
+
+    #[test]
+    fn a_file_is_packaged_where_nobody_but_root_can_put_one() {
+        assert!(is_packaged(Path::new("/usr/bin/env")));
+        // Every directory on the way to these is root's alone as well.
+        for path in ["/etc/passwd", "/firefox", "/opting/firefox", ""] {
+            assert!(!is_packaged(Path::new(path)), "{path}");
+        }
+        assert!(!is_packaged(Path::new("/usr/there-is-no-such-place/firefox")));
+    }
+
+    /// The one place a case can have a file of root's under a browser's name:
+    /// beside the test's own program, where that is one of the package
+    /// manager's places and root's to write.
+    fn a_place_of_roots() -> Option<PathBuf> {
+        let here = std::env::current_exe().ok()?.parent()?.to_path_buf();
+        if !is_packaged(&here.join("firefox")) {
+            return None;
+        }
+        let place = here.join(format!("systems-browser-{}", std::process::id()));
+        fs::create_dir(&place).ok()?;
+        Some(place)
+    }
+
+    #[test]
+    fn a_browser_to_be_given_something_is_roots_file_where_it_is_seen_from_here() {
+        use std::os::unix::fs::{PermissionsExt, chown, symlink};
+        let Some(place) = a_place_of_roots() else {
+            let what = "a file of root's under a browser's name";
+            let why = "not exercised: no place for one here, as root and under /opt";
+            let _ = std::io::Write::write_all(
+                &mut std::io::stdout(),
+                format!("  skip {what} {why}\n").as_bytes(),
+            );
+            return;
+        };
+        let made = Made::new();
+        let ns = |who: &str, which: &str| {
+            let dir = made.proc().join(who).join("ns");
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(which), "").unwrap();
+            let _ = fs::remove_file(dir.join("mnt"));
+            symlink(dir.join(which), dir.join("mnt")).unwrap();
+            dir
+        };
+        let file = |name: &str| {
+            let path = place.join(name);
+            fs::write(&path, "").unwrap();
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            made.runs(path.to_str().unwrap());
+            path
+        };
+        let own = ns("self", "ours").join("ours");
+        let theirs = ns("42", "its").join("mnt");
+        let told = || systems_browser(&made.proc(), Made::PID);
+
+        // In mounts of its own, whatever its file is.
+        let firefox = file("firefox");
+        assert_eq!(told(), None);
+        fs::remove_file(&theirs).unwrap();
+        assert_eq!(told(), None);
+        // In these.
+        symlink(&own, &theirs).unwrap();
+        assert_eq!(told().as_deref(), Some("firefox"));
+        file("zen-bin");
+        assert_eq!(told().as_deref(), Some("zen-bin"));
+        // Not one of a browser's name that somebody else may write, or has.
+        file("firefox");
+        fs::set_permissions(&firefox, fs::Permissions::from_mode(0o775)).unwrap();
+        assert_eq!(told(), None);
+        fs::set_permissions(&firefox, fs::Permissions::from_mode(0o755)).unwrap();
+        chown(&firefox, Some(65534), None).unwrap();
+        assert_eq!(told(), None);
+        chown(&firefox, Some(0), None).unwrap();
+        assert_eq!(told().as_deref(), Some("firefox"));
+        // Nor one where somebody else may put another.
+        for (mode, owner) in [(0o775, 0), (0o757, 0), (0o755, 65534)] {
+            fs::set_permissions(&place, fs::Permissions::from_mode(mode)).unwrap();
+            chown(&place, Some(owner), None).unwrap();
+            assert_eq!(told(), None, "{mode:o} {owner}");
+        }
+        fs::set_permissions(&place, fs::Permissions::from_mode(0o755)).unwrap();
+        chown(&place, Some(0), None).unwrap();
+        assert_eq!(told().as_deref(), Some("firefox"));
+        // Nor one of another name, a program's of its own or a runner's.
+        for name in ["gimp", "python3.14"] {
+            file(name);
+            assert_eq!(told(), None, "{name}");
+        }
+
+        // Replaced by an upgrade since it started, which is told by the end of
+        // its path alone: so nobody else's word for it is taken.
+        file("firefox (deleted)");
+        assert_eq!(told().as_deref(), Some("firefox"));
+        ns("42", "its");
+        assert_eq!(told(), None);
+        fs::remove_dir_all(&place).unwrap();
+    }
+
+    #[test]
+    fn one_program_is_one_file_or_an_upgrade_of_it() {
+        let made = Made::new();
+        let (one, other) = (made.proc().join("one"), made.proc().join("other"));
+        fs::write(&one, "").unwrap();
+        fs::write(&other, "").unwrap();
+        fs::create_dir(made.proc().join("self")).unwrap();
+        let this = |path: &Path| {
+            let link = made.proc().join("self/exe");
+            let _ = fs::remove_file(&link);
+            std::os::unix::fs::symlink(path, link).unwrap();
+        };
+        let same = || is_one_program(&made.proc(), "42", "self");
+        this(&one);
+        made.runs(one.to_str().unwrap());
+        assert!(same());
+        made.runs(other.to_str().unwrap());
+        assert!(!same());
+        // Replaced under the older of the two, it is one still where both are
+        // the system's, which a file of the test's own is not taken for.
+        let old = made.proc().join("one (deleted)");
+        fs::write(&old, "").unwrap();
+        fs::set_permissions(&old, std::os::unix::fs::PermissionsExt::from_mode(0o666)).unwrap();
+        made.runs(old.to_str().unwrap());
+        assert!(!same());
+        // And of a process that is not there nothing is said.
+        assert!(!is_one_program(&made.proc(), "43", "self"));
+        assert!(!is_one_program(&made.proc(), "42", "43"));
     }
 
     #[test]

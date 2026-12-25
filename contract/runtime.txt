@@ -14,14 +14,14 @@
 # idle where it is none of them. $STATE is $XDG_STATE_HOME where it is an absolute path, else
 # ~/.local/state: the person's state directory, on the disk. Under never the session is kept
 # there in place of $RUN, in the same two lines and the same modes, and every run but
-# version moves a session $RUN holds into it; under the other words every such run wipes a
-# session kept there, and lock and logout wipe both. ssh-create and ssh-import make a key's
-# files in a directory mktemp makes in $RUN/bitwarden, shredded and removed before they
-# answer, and refuse where $RUN is the on-disk stand-in. BW_SM_SERVER is the server bws is
-# handed, where it is an http or https address. The Secrets Manager's access token is kept
-# by the Secret Service through secret-tool, under the attributes service jayos-bitwarden
-# and kind bws-token, never in a file of this command's; bws keeps files of its own in
-# ~/.config/bws. From 1.4.0: pin is the PIN's record, 0600, which jayos-bitwarden-unlock
+# version, suggest and fill-greeting moves a session $RUN holds into it; under the other
+# words every such run wipes a session kept there, and lock and logout wipe both. ssh-create
+# and ssh-import make a key's files in a directory mktemp makes in $RUN/bitwarden, shredded
+# and removed before they answer, and refuse where $RUN is the on-disk stand-in. BW_SM_SERVER
+# is the server bws is handed, where it is an http or https address. The Secrets Manager's
+# access token is kept by the Secret Service through secret-tool, under the attributes service
+# jayos-bitwarden and kind bws-token, never in a file of this command's; bws keeps files of
+# its own in ~/.config/bws. From 1.4.0: pin is the PIN's record, 0600, which the unlock helper
 # writes; pin-tries the wrong PINs in a row, a number; sealed the session sealed to the
 # PIN, under $RUN, or under $STATE where BW_PIN_AFTER_RESTART is 1, each 0600, the other
 # moved or wiped; bw-unlocked an empty mark that bw may hold the vault's key, which a run
@@ -50,7 +50,12 @@
 # it asks of the bus DBUS_SESSION_BUS_ADDRESS names. From 1.7.0: again.XXXXXX, a directory
 # mktemp makes in $RUN/bitwarden for as long as a master password given for an item that asks
 # for it again is checked, 0700, with a copy of bw's data file, 0600 and without the vault's
-# items, which bw unlocks there; the next check removes one that a kill left.
+# items, which bw unlocks there; the next check removes one that a kill left. And fill, the
+# socket fill-helper's helper listens at in place of the accessibility bus, 0600, from when a
+# browser is chosen until its stdin ends; it writes nothing else, and reads the list and
+# the domains suggest's helper reads, the /proc entry of whoever connects, and Hyprland's
+# two sockets, .socket.sock and .socket2.sock, under
+# $XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE. fill-greeting makes nothing.
 env BW_IDLE_LOCK
 env BW_LOCK_ON
 env BW_CLIPBOARD_SECONDS
@@ -73,6 +78,7 @@ writes $RUN/bitwarden/
 writes $RUN/bitwarden/session
 writes $RUN/bitwarden/ssh/<id>.pub
 writes $RUN/bitwarden/sealed
+writes $RUN/bitwarden/fill
 writes $STATE/quickshell/bitwarden/
 writes $STATE/quickshell/bitwarden/session
 writes $STATE/quickshell/bitwarden/pin

@@ -277,11 +277,13 @@ impl Message {
     }
 }
 
-pub(crate) fn pad(out: &mut Vec<u8>, to: usize) {
+/// Room left so that what comes next begins on a `to`th byte.
+pub fn pad(out: &mut Vec<u8>, to: usize) {
     out.resize(out.len().next_multiple_of(to), 0);
 }
 
-pub(crate) fn put_text(out: &mut Vec<u8>, text: &str) {
+/// A text as D-Bus has one: its length, itself and a nought.
+pub fn put_text(out: &mut Vec<u8>, text: &str) {
     pad(out, 4);
     out.extend_from_slice(&(text.len() as u32).to_le_bytes());
     out.extend_from_slice(text.as_bytes());
@@ -326,14 +328,15 @@ fn call_message(
 }
 
 /// Values read out of a message's bytes, by a signature.
-pub(crate) struct Reading<'a> {
-    pub(crate) bytes: &'a [u8],
-    pub(crate) at: usize,
-    pub(crate) big: bool,
+pub struct Reading<'a> {
+    pub bytes: &'a [u8],
+    pub at: usize,
+    pub big: bool,
 }
 
 impl Reading<'_> {
-    pub(crate) fn all(&mut self, signature: &str) -> Option<Vec<Value>> {
+    /// Every value of `signature`, and nothing of what is after them.
+    pub fn all(&mut self, signature: &str) -> Option<Vec<Value>> {
         let mut found = Vec::new();
         let mut rest = signature;
         while !rest.is_empty() {
@@ -374,11 +377,7 @@ impl Reading<'_> {
     }
 
     /// One value of the type `signature` begins with, and the rest of it.
-    pub(crate) fn value<'s>(
-        &mut self,
-        signature: &'s str,
-        deep: usize,
-    ) -> Option<(Value, &'s str)> {
+    pub fn value<'s>(&mut self, signature: &'s str, deep: usize) -> Option<(Value, &'s str)> {
         if deep > DEEPEST {
             return None;
         }

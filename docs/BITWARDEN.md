@@ -45,8 +45,11 @@ run against a stand-in for a server only where a claim says so: timed (below,
 | `pin-clear`, `face-on`, `face-off` | | `{installed, state}`, or with `message` |
 | `list` | | an array of `{id, name, username, uri, totp, type, favorite, archived, folderId, publicKey, fingerprint, loaded, allowed, organizationId, collectionIds, attachments, pending, uris, reprompt}`, `pending` from 1.5.0, `uris`, every address with how it is matched, from 1.6.0, and `reprompt`, whether it asks for the master password again, from 1.7.0 |
 | `suggest` | the window in front, the items' addresses and what was copied where as JSON on stdin | from 1.6.0, `{for, name, source, sure, insecure, titleNames, items, learn}` (below, *Suggestions*) |
+| `fill-helper [<command>]` | `contract/fill-ask-keys.txt`'s keys as JSON on stdin, a line at a time, until it ends | from 1.7.0, `contract/fill-keys.txt`'s, a line at a time (below, *Filling a sign-in*) |
+| `fill-greeting` | | from 1.7.0, the address a browser is given for that helper, where it answers |
+| `fill-login <id> [--pin\|--face]` | the PIN on stdin, for `--pin` | from 1.7.0, `{uris, username}`, a newline, and the login's password with nothing after it |
 | `trash` | | an array of `contract/trash-keys.txt`'s objects: `list`'s for the items in the trash, each with `deletedDate` |
-| `item`, `copy`, `reveal`, `totp`, `totp-now`, `share`, `collections-set`, `attachment-save` and `ssh-add`, each with `--master` last | the master password on stdin | from 1.7.0, what the verb prints without it, for an item that asks for it again (below, *An item that asks for the master password again*) |
+| `item`, `copy`, `reveal`, `totp`, `totp-now`, `share`, `collections-set`, `attachment-save`, `ssh-add` and `fill-login`, each with `--master` last | the master password on stdin | from 1.7.0, what the verb prints without it, for an item that asks for it again (below, *An item that asks for the master password again*) |
 | `item <id>` | | the item without its secrets, `contract/item-detail-keys.txt`'s keys |
 | `copy <id> <field>` | | `<field> copied` |
 | `reveal <id> <field>` | | the one secret, then a newline |
@@ -105,24 +108,28 @@ for `totp`, which exits with bw's own status, and `extension-server`, whose
 one line on stdout is its answer either way. `suggest` exits 0 with its
 answer, and 2 where what it was handed is no such object. A verb that hands
 out something of an item exits 3 where the item asks for the master password
-again and none was given, and 4 where a wrong one was. An unknown verb is the
+again and none was given, and 4 where a wrong one was, as `fill-login` does for a
+wrong PIN or face. `fill-helper` exits 0 once its stdin has ended, and
+`fill-greeting` 0 with the address, or 1 saying nothing. An unknown verb is the
 usage on stderr, and 1. **Run**: every verb, each answer and status named here.
 `contract/verbs.txt`, `status-keys.txt`, `item-keys.txt`, `agent-keys.txt`,
 `item-detail-keys.txt`, `folder-keys.txt`, `organization-keys.txt`,
 `collection-keys.txt`, `send-keys.txt`, `trash-keys.txt`,
 `send-made-keys.txt`, `send-received-keys.txt`, `totp-keys.txt`,
 `suggest-ask-keys.txt`, `suggest-keys.txt`, `suggest-words.txt`,
-`sm-status-keys.txt` and `sm-item-keys.txt` list the verbs and keys, made
-from the code by
+`fill-ask-keys.txt`, `fill-keys.txt`, `fill-words.txt`, `sm-status-keys.txt`
+and `sm-item-keys.txt` list the verbs and keys, made from the code by
 `tools/contract.sh`, and the suite holds what the command printed in every
-case to the same lists.
+case to the same lists, but for the three of the helper that fills, which its own
+tests hold.
 
 **No secret goes in an argument**, this command's or any program's it runs:
 `/proc` shows every process's argv to every account on the machine. A secret
 comes in on stdin, goes to `bw`, `secret-tool`, `jayos-bitwarden-sm` and
 `jayos-bitwarden-unlock` on their stdin and to `bw`, `bws` and
-`jayos-bitwarden-sm` in their own environment, and reaches `jq` through a
-pipe or a file of the runtime directory's. **Run**: every secret the cases
+`jayos-bitwarden-sm` in their own environment, reaches `jq` through a
+pipe or a file of the runtime directory's, and comes to `jayos-bitwarden-fill`
+down the pipe that `fill-login` answers it on. **Run**: every secret the cases
 use -- a master password, a session key, a new password, a hidden field's
 value, a TOTP key, a private key, a generated password, an access token, a
 Secrets Manager value, a PIN, a Send's text and its password -- looked for in
@@ -136,8 +143,9 @@ With no `bw` installed, `status`, `login`, `apikey`, `server`, `logout` and
 `{"installed":false,"state":"missing","message":"The Bitwarden CLI (bw) is not installed."}`,
 `lock` still answers locked, `list` answers `[]`, and `item`, `copy`,
 `reveal`, `totp`, `totp-now`, `sync`, `archive`, `unarchive`, `delete`,
-`edit`, `create`, `ssh-add`, `ssh-create`, `ssh-import`, `generate` and every
-verb 1.4.0 added from `trash` to `send-receive` exit 1 and say nothing.
+`edit`, `create`, `ssh-add`, `ssh-create`, `ssh-import`, `generate`,
+`fill-login` and every verb 1.4.0 added from `trash` to `send-receive` exit 1
+and say nothing. `fill-helper` and `fill-greeting` need no `bw`.
 `pin-set` and `face-on` answer that `bw` is missing, and `pin-clear` and
 `face-off`, which need no `bw`, do what they say. The `sm-` verbs need `bws`
 instead (below, *Secrets Manager*). **Run**.
@@ -204,7 +212,8 @@ run: an inherited `QS_RUNTIME` is not believed. **Run**: each step, a link and
 someone else's directory refused at the second, the stand-in made 0700 and
 made so again when opened up, a session in logind's directory found there and
 not where the variable names another, a stand-in that cannot be made with the
-command still answering, and `version` and `suggest`, which make nothing.
+command still answering, and `version`, `suggest` and `fill-greeting`, which make
+nothing.
 
 ## The session key
 
@@ -763,8 +772,8 @@ any other's, and until 1.7.0 so did every verb here.
 launcher and whatever comes next are held to it by one text. The verbs that
 hand out something of an item are in `REPROMPT_VERBS`, and in
 `contract/reprompt.txt`: `item`, `copy`, `reveal`, `totp`, `totp-now`, `share`,
-`collections-set`, `attachment-save` and `ssh-add`. Each refuses an item so
-marked with "This item asks for your master password again." and the status 3,
+`collections-set`, `attachment-save`, `ssh-add` and `fill-login`. Each refuses an
+item so marked with "This item asks for your master password again." and the status 3,
 and nothing on stdout. Run again with `--master` as its last word and the
 master password on stdin, it answers as it does for any other item. A wrong one
 is "That is not the master password for this account." and 4. `list`, `trash`
@@ -814,6 +823,313 @@ one, each told as such, with the vault's session and its own file as they were
 after both. **Read**: the mark, what Bitwarden's apps ask before, and that
 `bw`'s own commands never name it, in bitwarden/clients at `cli-v2026.2.0`
 (`cipher-reprompt-type.ts`, `copy-cipher-field.service.ts`, `apps/cli/src`).
+
+## Filling a sign-in
+
+**A login of the vault written into the one sign-in a person pressed for**, in
+Firefox or Zen, from 1.7.0. The shell draws the offer beside the field and
+takes the press. Everything else is the package's fourth helper's,
+`jayos-bitwarden-fill` (`sm/fill/`, Rust): it asks the browser what is on show
+and Hyprland which window is in front, says whose login the page is for, gets
+that login for the press and writes it. The shell starts it with `fill-helper`
+where the person has turned filling on, and it goes when the shell's pipe to
+it does. With filling off nothing of this runs.
+
+**Nothing types, and nothing is armed.** Keys that a program makes go to
+whatever has the focus when they land. This writes into one object of one
+document of one process, and looks at all three again in the breath before.
+Until a press nothing has been asked of the vault, and after it nothing is
+kept, so there is never a login lying ready for another program to set off.
+
+**No page loading fills anything, and no verb does.** A fill is a `press` on
+the pipe the shell opened as it started the helper. There is no verb, file,
+argument, signal or bus call that is one. A site that has been broken into
+asks for its own password, and gets it from whoever presses, as it would by a
+paste. That is what the press is for.
+
+### In the accessibility bus's place
+
+**The browser talks to the helper and to nobody else.** A browser finds the
+accessibility bus by `AT_SPI_BUS_ADDRESS`. A chosen one is started with the
+helper's own socket there, `$RUN/bitwarden/fill`, 0600, and
+`GNOME_ACCESSIBILITY=1`, so the desktop's accessibility stays off, no other
+program is on that connection to read the page or watch what is written, and
+nothing else on the desktop changes. `fill-greeting` prints the address, and
+only where the helper answers.
+
+**Who is let in, the kernel says**: the same user, and a process that runs
+Firefox's or Zen's own file, one the person chose. The file has to be root's,
+in `/usr` or `/opt`, with every directory on the way there root's and nobody
+else's to write. That it is root's would not do alone: a file system of a
+person's own making can say that of any file, one in user space as well as an
+image that a file manager mounts for them. The process is held by a handle of
+the kernel's from the moment it came, not by its number, which could be another
+process's by then. Whatever else comes is let go at once, and goes on as if
+there were no accessibility bus: a program that the browser starts itself
+inherits the address, and is one of those.
+
+**It listens for nothing. It asks.** To listen for the focus alone makes
+Firefox and Zen send every key that is pressed in them, and a listener that
+dies takes them with it at the next key, by a fault in at-spi2-core. So a
+browser that asks who listens is told that nobody does. The helper asks what it
+needs: which window shows which document, and for a sign-in in that one, when the
+window in front or its title changes and every two seconds after; and of a
+sign-in it found, those few objects alone, four times a second. It never goes
+through a page sooner than a hundred times as long as it last took, so on no
+page has it more than a hundredth of the browser's time for that. It asks
+nothing while another program is in front, while the vault holds nothing for the
+page's domain, or while the shell has said that nothing is to be offered: with
+the screen locked, shared or recorded.
+
+**A browser opens no window until its accessibility bus has answered it**, so a
+helper that hung would be a browser that does not start. The thread that answers
+does nothing else and waits for nothing. `fill-greeting` signs in at the socket
+as a browser does, and has a fifth of a second for it; and the shell asks the
+same thread for a sign of life, and kills a helper that has given none for three
+seconds. A browser that is running notices neither a helper that stops nor one
+that dies, and has no offers until it is started again.
+
+### When there is an offer
+
+All of these, and each is asked of the browser's own process, of the kernel or
+of Hyprland, never of the page:
+
+- The session is not locked, and the window in front is a Wayland window of a
+  process at the other end of one of the helper's connections.
+- It is an ordinary window, not a private one (below).
+- The document it shows, and every document around the field, are at `https`, on
+  hosts with no `xn--` label, at addresses with no name in them, and all of one
+  site. So another site's frame in a page gets none, and nor does a page in
+  another site's frame.
+- One password field is on show in the tab, and no more: two are a new account
+  or a new password. It is empty, enabled, editable, at least 40 by 12, and
+  whole within the window.
+- The focus is in it, or in the text field before it in the same document, which
+  has to be beside it or over it to be taken for the name's.
+- A login is for that page, by the rule below.
+- And all of it has stood so for half a second.
+
+A field made invisible by the page's own style can still say that it is on show.
+That is the site's own page asking for the site's own password.
+
+**While the vault is locked** its addresses are sealed too, so nobody can say
+whose page it is, and an offer to unlock comes for any field that passes the
+rest, unless the shell was told to leave that out. It is never a fill in
+waiting: the fill is a second press, once there is an offer with a login in it.
+
+**An offer says as much as is drawn**: a number, the browser, the page's host,
+which logins and whether each has saved that very host, and where the field and
+its window are.
+
+### Whose page it is
+
+**Stricter than a suggestion**, which only orders a list, and a rule with tests
+of its own (`sm/fill/src/site.rs`). Two things have to hold.
+
+**The domain.** The page's registrable domain, by the public suffix list with
+its private part, or its whole host where it has none, has to be that of one of
+the login's own saved addresses, or one Bitwarden holds equal to it.
+
+**The address.** One saved address has to let the page in by its own way of
+being matched, and that way can only say no to a page the domain let through.
+Host, exact, "starts with" and never are honoured. But "starts with" compares
+letters, so `https://bank.example` also starts
+`https://bank.example.evil.example`, and a regular expression says whatever it
+says: so the first is held to its own address's domain, and the second, which has
+none of its own, to that of another address of the same login. A login whose
+only address is a regular expression is never offered.
+
+**Both sides are read by the same code**, so that a name before an `@`, a dot at
+the end, a capital or a port cannot mean one thing in a page's address and
+another in a saved one. No page on `script.google.com` is Google's, as Bitwarden
+has it. And the login that comes for a press is matched again by the addresses
+the vault gave with it, not by those the shell gave before.
+
+### A press
+
+A press names an offer and one of its logins. One on the pill is refused in the
+half second after the pill came up or moved, so that a page cannot slide a field
+under a click that was on its way. One in the popup comes while the popup still
+has the keyboard: Firefox and Zen leave their focus where it is meanwhile, and a
+browser that did not has two seconds to have it back. Then:
+
+1. Everything above is asked again, and is the same as it was.
+2. The command's `fill-login` asks `bw` for that one login, and hands it down a
+   pipe of the helper's own. This takes as long as a copy does. What the offer
+   was made for is looked at four times a second meanwhile, and the first thing
+   that is not as it was calls the press off, and kills the command.
+3. In one message, the browser is asked everything once more: that the field is
+   the only one of its kind on show, whose child each object is, up to the
+   window, the window's title, every document's address, and the two fields'
+   kind, state, place and length. Then Hyprland, whether that window is in front
+   and the session is unlocked. Then the helper takes in whatever the shell has
+   said by then, a share that has begun among it.
+4. The name goes into its field, where that is empty. One that is there already
+   is left, whosever it is.
+5. All of step 3 again, since a page may build its form anew as the name lands.
+6. The password goes into its field, and the helper reads how many characters it
+   holds. It fills and does no more: the page's own button is for the person.
+
+**What the last look cannot close.** Between the browser's answer and the write
+a page may still change. The write names an object, and an object belongs to one
+document for as long as it lives, so one to a page that has gone reaches nobody,
+though the browser says that it did. What is left is the same page of the same
+site making its field something else in those few milliseconds, and that page's
+own script can read the field as it is.
+
+**An item marked *Master password re-prompt*** answers a press with `asks`, and
+is filled only by one that has the master password with it, checked as for every
+verb (above). *Ask before each fill*, the shell's setting, has every press answered
+so until a PIN, a face or the master password comes with it. The two are for
+somebody at the keyboard, not for a program, which could turn the second off.
+
+### Private windows
+
+**None gets an offer, and nothing turns that on.** Firefox and Zen tell a
+private window by the end of its title alone, in the browser's own language, so
+the rule is the other way round: an ordinary window's title is the brand's name,
+or ends in a dash and that, and every other window is let be. A page writes the
+rest of its title and not its end.
+
+**The limit is in that word.** The words are the translators'. In the 103
+languages Firefox had them in, 76 had their own for a private window and none of
+those ends as an ordinary window's does; the other 27 say it in English. One that
+came to end so would be taken for an ordinary window. And a browser that was told
+never to remember history has titles like any other's, and is not known here for
+what it is.
+
+### What is held, and where
+
+- **A password, a PIN and a master password** are held by the helper in pages of
+  their own, locked so that they are never written to swap, left out of a core
+  file and of any child, and wiped before they are given back. What a person types
+  for a press comes down the shell's pipe on the line after it, as what they type
+  to unlock goes down a pipe to `unlock`, and from there to the command's stdin.
+- **The addresses of the logins**, and their ids, are in the helper's memory from
+  the shell's list until the vault locks. That memory is not locked, so it may
+  reach swap. They are the list of somebody's accounts, and this is one more place
+  that has it while the vault is open. No name, username or secret is with them.
+- **No other program of the person's can read either**: the helper cannot be
+  attached to, nor its memory opened, and it leaves no core file.
+- **Nothing is written down**: no site, login or fill in a file, a log, the
+  journal or on stderr, not even where the program ends in a fault.
+
+`fill-login` prints a login, its password last, for whoever runs it, as `reveal`
+prints a password. It fills nothing.
+
+### What a program running as you can do
+
+With the vault open, such a program can already read the session key in the
+runtime directory and have the whole vault from `bw`; run `reveal`; read the
+clipboard after a copy; type into any window and press with a pointer of its own;
+and start a browser with a debugging port, with a library of its own loaded into
+it, or with accessibility turned on. **None of that changes, in either
+direction. This is no guard against such a program**, and nothing here that runs
+as you could be.
+
+What it can do with this:
+
+- **Press the pill**, with a made-up pointer, or open the popup and type its key.
+  Nothing can tell that from a finger. The right login goes into the right site's
+  field, and the program can then press the page's button. It is signed in as you,
+  in your browser.
+- **Start a helper of its own.** `fill-helper` is a verb like any other, and
+  whoever runs it holds that one's pipe, so can press on it. A browser started
+  after that finds the new helper at the socket.
+- **Be the browser.** A process that runs Firefox's own file can be one that the
+  program started, with its own library or extension in it; or one that connected
+  first, and became the browser's file while another process of the program's kept
+  the connection. It answers every question itself, so it can say that it is any
+  site. With its window in front it is handed the login for that site at a press,
+  and the program can make the press. It gets one login at a time of a vault that
+  it can have whole from `bw`.
+- **Take the socket's place.** A browser that is started then is the program's to
+  ask: every page it shows, and every key, if the program says that it listens.
+  Accessibility turned on gives it the same of every program at once.
+- **Stop the helper.** Then nothing is offered.
+
+With the vault locked the helper has no login to give, and no address.
+
+**What this adds that was not there**: one process that can read the pages of a
+chosen browser while that browser runs. It asks what is listed above and nothing
+else, keeps none of it, and is the package's own.
+
+### When it goes wrong
+
+| | What happens |
+|---|---|
+| The helper stops, or dies, while a browser runs | The browser does not notice, and has no offers until it is started again |
+| The shell starts again, as after an update | The same, since the helper goes with it |
+| Nothing answers at the socket | `fill-greeting` says nothing within a fifth of a second, and the browser starts as if this were not here |
+| The helper hangs between the greeting and the browser's start | The browser opens no window until the shell has killed the helper, three seconds after its last sign of life |
+| A chosen browser is started another way, from a terminal among them | It is not at the socket, so has no offers |
+| A screen reader is on | It could not read a browser that talks to the helper, so the shell hands no browser the address then |
+
+### What is not here yet
+
+Programs that are no browser, though GTK's and Qt's can be written into in the
+same way; the code after a password; a name on a page of its own, whose field
+does not say what it wants; and a login for a new account. Chromium, and every
+browser built on it, cannot be written into like this at all. Passkeys are the
+extension's: they are signed for the page inside the browser.
+
+### What of this has run
+
+**Run**, the helper against stand-ins that the tests own, a program at its
+socket for a browser, one at Hyprland's and one for the vault's command
+(`sm/fill/tests/`): each thing asked before there is an offer, wrong on its own;
+each thing asked after a press, made wrong while the vault is asked, at the last
+look before the write, and as the name lands, with nothing written after it;
+each way the vault can fail to answer; who is let in at the socket and who is
+not, as root and as somebody else; a helper that is stopped as a browser greets
+it; that its memory cannot be read, that no core file comes of it, and that what
+it started goes with it; and that no site, name, password or number of a login is
+on stderr or in a file it made.
+
+**Run**, the helper as it is released with Firefox 161.0.1 and Zen 1.28, each in
+an Arch container with no network, under sway, with a program answering in
+Hyprland's place, and `bw` 2026.2.0 signed in with a made-up account to a
+stand-in for a server. The same in both, but where one is named:
+
+- The bank's page is offered its login and filled in 1.2 to 2.1 seconds, nearly
+  all of it `bw`'s. The page hears `beforeinput` and `input` for both fields,
+  trusted, as for a paste, and a React form has what was written in its state.
+- No offer for another site with the bank's title, for the bank's page at
+  `http`, for another site's frame in the bank's page, for the bank's frame in
+  another site's page though both sites have a login, or in a private window.
+  The bank's own frame in its own page is offered and filled.
+- A page that, after the press, made the field a text field, put another
+  password field in its place or a second one beside it, changed its own
+  address, took the focus away, had something typed in it, made it read-only,
+  hid it, or went to another site: nothing was written, and no page heard an
+  input. One that only changed its title was filled.
+- With the vault locked the offer has no login and a press of it does nothing.
+  Opened, the page is offered its login.
+- An item that asks for the master password again: with none and with a wrong one
+  nothing is written, with the right one it is filled, in about three and a half
+  seconds.
+- A share that began half a second after a press: nothing was written, and
+  nothing was offered until it was over.
+- Two windows with one title, of two sites: the offer is for the one in front,
+  and goes as the other comes to the front.
+- A layer that took the whole keyboard six times over an offer: the field stayed
+  focused for the browser, and the offer stood. Another window in front after a
+  press in such a popup: nothing was written.
+- The helper stopped, and then killed, while the browser ran: keys, a new tab and
+  closing were as quick as before. `fill-greeting` said nothing after a fifth of a
+  second, and a browser started without the address had its window in 1.2 and 1.4
+  seconds. One given the address of the stopped helper all the same had no window
+  in eight seconds, and one within an eighth of a second of the helper's being
+  killed.
+- After two fills: neither password, nor the master password, nor a name in the
+  argv or the environment of any process in some nine hundred thousand looks, and
+  no password in any file written since.
+
+**Read**, and not run: Hyprland itself, in its source at 0.57.2, which its
+stand-ins answer as, and which goes on naming the browser as the window in front
+while a layer has the keyboard. The words for a private window in all but English,
+in Mozilla's translations. And that a file system of a person's own making can
+say of a file that it is root's.
 
 ## A new SSH key
 
@@ -1487,7 +1803,8 @@ OpenSSH 10.6p2 and ShellCheck 0.12.0:
   raised, the program's statuses, the face's order and its service's checks
   against a stand-in PAM, and the kernel's keyring itself, under a key name
   of the tests' own; and from 1.6.0 `jayos-bitwarden-suggest`'s, over a
-  `/proc`, a profile's files and a bus made for them;
+  `/proc`, a profile's files and a bus made for them; and from 1.7.0
+  `jayos-bitwarden-fill`'s (*Filling a sign-in*);
 - `tests/shell/test-packaging.sh`, the package installed into a scratch
   directory and held to `contract/files.txt`, the steps and the recipe's
   functions, and every verb run with nothing on PATH but the commands of the
@@ -1496,7 +1813,8 @@ OpenSSH 10.6p2 and ShellCheck 0.12.0:
   with keys made and thrown away;
 - `tests/shell/test-check.sh`, the files `tools/check.sh` reads as scripts
   and what its ShellCheck step answers, against stand-ins and the real one;
-- `tools/contract.sh`, and ShellCheck 0.11.0 over every script.
+- `tools/contract.sh`, and ShellCheck 0.11.0, 0.12.0 for 1.7.0, over every
+  script.
 
 For 1.4.0, on Ubuntu 24.04 again, with Rust 1.100.1, and the helpers built
 and their PAM's FFI run against Arch's libpam in the Arch container (below).
@@ -1517,15 +1835,16 @@ compositor, on pages made up for it (*Suggestions*).
 For 1.7.0, the same `bw` in the same kind of container: signed in and unlocked
 with the master password down a pipe, and refused with a wrong one (*Signing
 in*), and a master password checked over a copy of its data file (*An item that
-asks for the master password again*).
+asks for the master password again*). And the helper that fills, over Firefox and
+Zen with that `bw` behind it (*Filling a sign-in*).
 
-Read, not run: a real `bw` offline and Bitwarden's servers, the probe against
-a real server or proxy, `bw`'s folders,
-organisations, collections, trash, attachments and Send among them; PAM
-asked for a face, howdy and a camera, and JayOS's face-only service; a real `bws`, Bitwarden's
-Secrets Manager and its server; `secret-tool` and a Secret Service holding the
-token; a Wayland clipboard, `cliphist`, JayOS's clipboard history and
-wl-clip-persist; systemd's user manager and gcr's agent; the browser extension
-and Firefox reading the managed-storage file; makepkg over either recipe, and
-pacman installing what it makes; and the release workflow on GitHub's
-runners.
+Read, not run: Hyprland, whose place a program of the tests' own took; a real
+`bw` offline and Bitwarden's servers, the probe against a real server or proxy,
+`bw`'s folders, organisations, collections, trash, attachments and Send among
+them; PAM asked for a face, howdy and a camera, and JayOS's face-only service;
+a real `bws`, Bitwarden's Secrets Manager and its server; `secret-tool` and a
+Secret Service holding the token; a Wayland clipboard, `cliphist`, JayOS's
+clipboard history and wl-clip-persist; systemd's user manager and gcr's agent;
+the browser extension and Firefox reading the managed-storage file; makepkg
+over either recipe, and pacman installing what it makes; and the release
+workflow on GitHub's runners.

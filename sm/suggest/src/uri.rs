@@ -274,10 +274,10 @@ impl<'a> Matcher<'a> {
 /// A person's regular expression, tried over an address as JavaScript tries
 /// it, its case aside. One this cannot read is none, and one that goes on for
 /// too long is given up.
-struct Pattern(fancy_regex::Regex);
+pub struct Pattern(fancy_regex::Regex);
 
 impl Pattern {
-    fn of(text: &str) -> Option<Self> {
+    pub fn of(text: &str) -> Option<Self> {
         if text.len() > LONGEST_PATTERN {
             return None;
         }
@@ -290,7 +290,7 @@ impl Pattern {
             .map(Self)
     }
 
-    fn finds(&self, text: &str) -> bool {
+    pub fn finds(&self, text: &str) -> bool {
         self.0.is_match(text).unwrap_or(false)
     }
 }

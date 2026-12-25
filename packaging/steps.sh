@@ -5,7 +5,7 @@
 #   steps.sh fetch               the helpers' crates, as their Cargo.lock
 #                                pins them
 #   steps.sh build               the command, read through bash -n, and the
-#                                three helpers, built from those crates alone
+#                                four helpers, built from those crates alone
 #   steps.sh check               tests/shell's suite of the command, and the
 #                                helpers' own tests, over the tree
 #   steps.sh package <pkgdir>    install everything under <pkgdir>
@@ -31,13 +31,13 @@
 # fetches, build() builds, check() checks and package() packages. The command
 # is a bash script, which build asks bash to parse, so that a release that
 # does not is refused before it is packaged rather than found by the shell's
-# first call. The three helpers, sm/'s workspace -- the Secrets Manager's,
+# first call. The four helpers, sm/'s workspace -- the Secrets Manager's,
 # jayos-bitwarden-sm; the PIN's and the face's, jayos-bitwarden-unlock, in
-# sm/unlock/; and suggest's, jayos-bitwarden-suggest, in sm/suggest/ -- are
-# Rust, built as Arch builds a Rust package: every crate fetched in prepare()
-# against Cargo.lock, and built, tested and packaged from what was fetched
-# alone (--frozen), so that the build reads no network and no crate the
-# lockfile does not pin.
+# sm/unlock/; suggest's, jayos-bitwarden-suggest, in sm/suggest/; and the one
+# that fills, jayos-bitwarden-fill, in sm/fill/ -- are Rust, built as Arch
+# builds a Rust package: every crate fetched in prepare() against Cargo.lock,
+# and built, tested and packaged from what was fetched alone (--frozen), so
+# that the build reads no network and no crate the lockfile does not pin.
 # contract/steps.txt lists the verbs; renaming one breaks JayOS's build. What
 # `package` installs is contract/files.txt, which JayOS reads to know where
 # the command is, and tests/shell/test-packaging.sh holds this verb to that
@@ -58,11 +58,12 @@ PKG=jayos-bitwarden
 SM_MANIFEST="$ROOT/sm/Cargo.toml"
 SM_TARGET="$ROOT/sm/target"
 SM_BIN="$SM_TARGET/release/jayos-bitwarden-sm"
-# The PIN's and the face's helper and suggest's, members of the same
-# workspace, which every cargo command over SM_MANIFEST builds and tests with
-# the first.
+# The PIN's and the face's helper, suggest's and the one that fills, members
+# of the same workspace, which every cargo command over SM_MANIFEST builds and
+# tests with the first.
 UNLOCK_BIN="$SM_TARGET/release/jayos-bitwarden-unlock"
 SUGGEST_BIN="$SM_TARGET/release/jayos-bitwarden-suggest"
+FILL_BIN="$SM_TARGET/release/jayos-bitwarden-fill"
 # The suites check runs over the command, under tests/shell (step_check says
 # why these and not the others).
 CHECK_SUITES=(test-cli.sh)
@@ -110,6 +111,7 @@ step_build() {
     [[ -f "$SM_BIN" && -x "$SM_BIN" ]] || die "cargo built no sm/target/release/jayos-bitwarden-sm"
     [[ -f "$UNLOCK_BIN" && -x "$UNLOCK_BIN" ]] || die "cargo built no sm/target/release/jayos-bitwarden-unlock"
     [[ -f "$SUGGEST_BIN" && -x "$SUGGEST_BIN" ]] || die "cargo built no sm/target/release/jayos-bitwarden-suggest"
+    [[ -f "$FILL_BIN" && -x "$FILL_BIN" ]] || die "cargo built no sm/target/release/jayos-bitwarden-fill"
 }
 
 step_check() {
@@ -173,6 +175,11 @@ step_package() {
     [[ -f "$SUGGEST_BIN" ]] || die "no sm/target/release/jayos-bitwarden-suggest to install; run steps.sh build first"
     install -Dm755 "$SUGGEST_BIN" "$pkgdir/usr/lib/$PKG/jayos-bitwarden-suggest" \
         || die "could not install the suggestion helper"
+    # And the one that fills, which a login goes through, so root's and
+    # nobody else's to write, as the browsers it lets in have to be.
+    [[ -f "$FILL_BIN" ]] || die "no sm/target/release/jayos-bitwarden-fill to install; run steps.sh build first"
+    install -Dm755 "$FILL_BIN" "$pkgdir/usr/lib/$PKG/jayos-bitwarden-fill" \
+        || die "could not install the helper that fills"
 
     # The contract, for a machine that wants to compare what it runs against
     # what a desktop built on this vendored.

@@ -86,7 +86,7 @@ KNOBS=(BW_STATUS BW_ERR BW_KEY BW_RC BW_ITEM BW_NOTES BW_VALUE BW_LIST BW_LIST_F
        http_proxy https_proxy HTTPS_PROXY ALL_PROXY no_proxy BW_VAULT BW_VAULT_UNREAD
        NODE_OPTIONS BW_NODE BW_LEFT XDG_CONFIG_HOME BITWARDENCLI_APPDATA_DIR SUGGEST_HELPER SUGGEST_RC
        DBUS_SESSION_BUS_ADDRESS BW_MASTER_IS BW_SESSION AGAIN AGAIN_DIR CODE PERIOD DIGITS MASTER_GIVEN
-       NODE_REQUIRE BW_ITEM_REFUSED)
+       NODE_REQUIRE BW_ITEM_REFUSED FILL_HELPER FILL_SOCKET FILL_GREETS)
 unset "${KNOBS[@]}" SSH_AGENT_PID
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/jayos-bitwarden-cli.XXXXXX")" || exit 2
@@ -178,7 +178,7 @@ export BWS_LOG="$WORK/bws.log" KEYRING="$WORK/keyring" KEYGEN_LOG="$WORK/ssh-key
 # What the unlock helper was handed, and the stand-in keyring a face's key is
 # kept in; and every probe of a server, with its argv and the proxy its
 # environment held.
-export SUGGEST_LOG="$WORK/suggest.log" UNLOCK_LOG="$WORK/unlock.log" FACE_RING="$WORK/face-ring" CURL_LOG="$WORK/curl.log"
+export SUGGEST_LOG="$WORK/suggest.log" FILL_LOG="$WORK/fill.log" UNLOCK_LOG="$WORK/unlock.log" FACE_RING="$WORK/face-ring" CURL_LOG="$WORK/curl.log"
 : > "$ARGV_LOG"
 : > "$STDIN_LOG"
 
@@ -683,6 +683,18 @@ printf 'jayos-bitwarden-suggest %s\n' "$*" >> "$ARGV_LOG"
 echo '{"for":"site","name":"bank.example","source":"title","sure":false,"insecure":false,"titleNames":"","items":[{"id":"a-1","why":"address"}],"learn":""}'
 STUB
 chmod 755 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-suggest"
+# The helper that fills, a stand-in that writes down each word it was given,
+# who started it and, where it is to stay, what comes on its stdin.
+cat > "$LAID/lib/jayos-bitwarden/jayos-bitwarden-fill" <<'STUB'
+#!/usr/bin/env bash
+printf 'jayos-bitwarden-fill %s\n' "$*" >> "$ARGV_LOG"
+{ printf 'words:'; printf ' <%s>' "$@"; printf '\n'; printf 'session: %s\n' "${BW_SESSION-none}"; printf 'started by: %s\n' "$PPID"; } > "$FILL_LOG"
+case "$1" in
+    run) { printf 'stdin: '; cat; printf '\n'; } >> "$FILL_LOG"; echo '{"listening":true}'; exit 7 ;;
+    greet) [[ -n "${FILL_GREETS:-}" ]] || exit 1; echo "$FILL_GREETS" ;;
+esac
+STUB
+chmod 755 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-fill"
 # And what node loads into a bw that is a script for node, which the stand-in
 # above is not: BW ENDS's cases below run one that is.
 install -Dm644 "$ROOT/src/bw-ends.cjs" "$LAID/lib/jayos-bitwarden/bw-ends.cjs"
@@ -799,7 +811,7 @@ run() {
                    SSHADD_LOG="$SSHADD_LOG" SLEEP_LOG="$SLEEP_LOG" CLIP="$CLIP" HIST="$HIST"
                    STDIN_LOG="$STDIN_LOG" MADE="$MADE" EDITED="$EDITED" BWS_LOG="$BWS_LOG" KEYRING="$KEYRING"
                    KEYGEN_LOG="$KEYGEN_LOG" SMH_LOG="$SMH_LOG" UNLOCK_LOG="$UNLOCK_LOG" FACE_RING="$FACE_RING"
-                   CURL_LOG="$CURL_LOG" SUGGEST_LOG="$SUGGEST_LOG")
+                   CURL_LOG="$CURL_LOG" SUGGEST_LOG="$SUGGEST_LOG" FILL_LOG="$FILL_LOG")
     [[ -n "${NO_RUNTIME:-}" ]] || envs+=(XDG_RUNTIME_DIR="${RUNTIME_DIR:-$RT}")
     for k in "${KNOBS[@]}"; do
         [[ -n "${!k+set}" ]] && envs+=("$k=${!k}")
@@ -2356,6 +2368,7 @@ HANDS_OUT=(
     "share i-1 org-1 col-1|LOGIN_ASKS|shared|move"
     "collections-set i-1 col-3|LOGIN_ASKS|{\"id\":\"i-1\"|edit"
     "attachment-save i-1 att-1 $SAVED|LOGIN_ASKS|saved|get attachment"
+    "fill-login i-1|LOGIN_ASKS|{\"uris\":[{\"uri\":\"https://mail.example.org\"|-"
 )
 check "every verb contract/reprompt.txt names has a row here, or its cases with the agent, and no other verb has" \
     "$(contract_list reprompt.txt | LC_ALL=C sort | paste -sd' ' -)" \
@@ -2479,7 +2492,7 @@ for mark in 1 2 true; do
     BW_ITEM=$(jq -c --argjson m "$mark" '. + {reprompt: $m}' <<< "$LOGIN") run "" reveal i-1 password
     check "reprompt $mark: does, a kind this command does not know among them" "3|" "$ST|$OUT"
 done
-for words in "share i-1 org-1 col-1" "collections-set i-1 col-3" "attachment-save i-1 att-1 $SAVED" "totp i-1" "totp-now i-1" "reveal i-1 password" "copy i-1 password"; do
+for words in "share i-1 org-1 col-1" "collections-set i-1 col-3" "attachment-save i-1 att-1 $SAVED" "totp i-1" "totp-now i-1" "reveal i-1 password" "copy i-1 password" "fill-login i-1"; do
     read -ra words <<< "$words"
     rm -f "${SAVED:?}"
     BW_ERR="Not found." BW_VALUE="" run "" "${words[@]}"
@@ -4074,6 +4087,202 @@ else
     CLI=$LAID_CLI
 fi
 
+# ── filling ──────────────────────────────────────────────────────────────────
+#
+# FILLING: the verb that gives way to the package's helper, the one that asks
+# whether it answers, and the one the helper runs at a press. What the helper
+# does with a browser, a page and a press is held by its own cases, in
+# sm/fill, over a browser made for them; one of those runs this command.
+step "fill-helper: the helper, in the command's own place"
+filled_of() { sed -n "s/^$1: //p" "$FILL_LOG"; }
+RAN="$RT/quickshell/bitwarden/fill"
+THIS=$(realpath "$CLI")
+session_for 3600
+: > "$ARGV_LOG"
+run '{"locked":true}' fill-helper
+check "it is run with where to listen, this command and bw's data file" \
+    "<run> <$RAN> <$THIS> <$H/.config/Bitwarden CLI/data.json>" "$(filled_of words)"
+check "  in the command's place, with its stdin, its stdout and its status, and no session" \
+    "$$|{\"locked\":true}|{\"listening\":true}|7|none" \
+    "$(filled_of 'started by')|$(filled_of stdin)|$OUT|$ST|$(filled_of session)"
+check "  with no bw run, and nothing said of the key in an argument" "|0" "$(argv_all)|$(grep -cw KEY "$ARGV_LOG")"
+rm -f "$SESSION"
+FRESH="$WORK/fresh-fill"
+mkdir -m 700 "$FRESH"
+RUNTIME_DIR="$FRESH" run "" fill-helper
+check "the directory it is to listen in is made for it, and nobody else's to look into" "700 700" \
+    "$(mode_of "$FRESH/quickshell/bitwarden") $(mode_of "$FRESH")"
+FILL_SOCKET=/tmp/elsewhere FILL_HELPER=/bin/true run "" fill-helper
+check "  whatever the environment says of either" "$RAN" "$(filled_of words | sed -E 's/^<run> <([^>]*)>.*/\1/')"
+printf '#!/bin/sh\n' > "$WORK/a command"
+chmod 755 "$WORK/a command"
+run "" fill-helper "$WORK/a command"
+check "a command named is the one it is given, for a caller that sets this one's environment" "<$WORK/a command>" \
+    "$(filled_of words | grep -oF "<$WORK/a command>")"
+printf 'no program\n' > "$WORK/nothing"
+# One that is there and would run, named from where this is run.
+NEAR=$(realpath --relative-to="$PWD" "$WORK/a command")
+for words in "bitwarden.sh" "$NEAR" "$WORK/nothing" "$WORK/none" "$WORK"; do
+    : > "$FILL_LOG"
+    run "" fill-helper "$words"
+    check "  but not ${words##*/}, which is no whole path of a command" "1|usage: |" "$ST|${ERRS:0:7}|$(cat "$FILL_LOG")"
+done
+printf '#!/bin/sh\necho somebody else\n' > "$FAKE/jayos-bitwarden-fill"
+chmod 755 "$FAKE/jayos-bitwarden-fill"
+run "" fill-helper
+check "one of its name on PATH is never run" '{"listening":true}' "$OUT"
+
+step "fill-greeting: where a browser finds it"
+FILL_GREETS="unix:path=/x" RUNTIME_DIR="$FRESH" run "" fill-greeting
+check "what the helper says is the answer" "0|unix:path=/x||<greet> <$FRESH/quickshell/bitwarden/fill>" "$ST|$OUT|$ERRS|$(filled_of words)"
+run "" fill-greeting
+check "  and so is nothing, and 1, where none answers" "1||" "$ST|$OUT|$ERRS"
+rm -f "$FAKE/jayos-bitwarden-fill"
+EMPTY="$WORK/empty-run"
+mkdir -m 700 "$EMPTY"
+FILL_GREETS="unix:path=/x" RUNTIME_DIR="$EMPTY" run "" fill-greeting
+check "it makes nothing, and asks nobody anything" "|" "$(find "$EMPTY" -mindepth 1 | head -n1)|$(argv_all)"
+session_for -10
+FILL_GREETS="unix:path=/x" BW_LOCK_ON=never run "" fill-greeting
+check "  and neither reads, wipes nor moves a session" "present|absent" "$(is_there "$SESSION")|$(is_there "$KEPT_DIR/session")"
+rm -f "$SESSION"
+FILL_GONE="1||This package's helper that fills, jayos-bitwarden-fill, is missing, so install jayos-bitwarden again."
+mv "$LAID/lib/jayos-bitwarden/jayos-bitwarden-fill" "$WORK/fill.away"
+for verb in fill-helper fill-greeting; do
+    run "" "$verb"
+    check "$verb with no helper there: a sentence on stderr, and 1" "$FILL_GONE" "$ST|$OUT|$ERRS"
+done
+mv "$WORK/fill.away" "$LAID/lib/jayos-bitwarden/jayos-bitwarden-fill"
+chmod 644 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-fill"
+run "" fill-greeting
+check "  and with one that is no program" "$FILL_GONE" "$ST|$OUT|$ERRS"
+chmod 755 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-fill"
+
+step "fill-login: one login, for the helper"
+session_for 3600
+# A password with what a shell, a line and a JSON reader each trip over.
+ODD=$'  p"a\\s\'s $HOME %s\tw\xc3\xb6rd\n'
+FOR_FILL=$(jq -nc --arg p "$ODD" '{id: "i-1", type: 1, name: "Bank", login: {username: "me \"x\"", password: $p, uris: [
+    {uri: "https://me:pw@bank.example/login", match: null}, {uri: "", match: 1}, {uri: "https://b.example", match: 3},
+    {uri: "^https://.*@x$", match: 4}]}}')
+: > "$ARGV_LOG"
+BW_ITEM="$FOR_FILL" run "" fill-login i-1
+printf '%s\n%s' '{"uris":[{"uri":"https://bank.example/login","match":null},{"uri":"https://b.example","match":3},{"uri":"^https://.*@x$","match":4}],"username":"me \"x\""}' "$ODD" > "$WORK/wanted"
+check "a line of its addresses and its name, and then its password to the byte, with nothing after it" "0||same" \
+    "$ST|$ERRS|$(cmp -s "$WORK/out" "$WORK/wanted" && echo same || od -c "$WORK/out" | tail -5)"
+check "  the item asked for once, with the session, and nothing of it in an argument" "get item i-1|KEY|0" \
+    "$(argv_of)|$(session_of)|$(grep -cF $'w\xc3\xb6rd' "$ARGV_LOG")"
+BW_LIST="[$FOR_FILL]" run "" list
+check "  the addresses are the list's, so that an offer made of the one is not turned down by the other" \
+    "$(head -n1 "$WORK/wanted" | jq -c .uris)" "$(jq -c '.[0].uris' <<< "$OUT")"
+BW_ITEM=$(jq -c 'del(.login.username, .login.uris)' <<< "$FOR_FILL") run "" fill-login i-1
+check "a login with no name and no address is a login" '0|{"uris":[],"username":""}' "$ST|$(head -n1 "$WORK/out")"
+for none in 'del(.login.password)' '.login.password = ""' '{id, type: 2, notes: "x"}'; do
+    BW_ITEM=$(jq -c "$none" <<< "$FOR_FILL") run "" fill-login i-1
+    check "with no password there is nothing to give, not even a name: $none" "1||That login has no password saved." "$ST|$OUT|$ERRS"
+done
+BW_ITEM="" BW_ERR="Not found." run "" fill-login i-9
+check "an item bw does not have: bw's reason, and 1" "1||Not found." "$ST|$OUT|$ERRS"
+for words in "" "../i-1" "i-1 --sideways" "i-1 --pin --face" "i-1 --pin --master" "i-1 pin"; do
+    read -ra words <<< "$words"
+    BW_ITEM="$FOR_FILL" run "" fill-login "${words[@]}"
+    check "fill-login ${words[*]}: the usage, and bw not run" "1||usage: $(basename "$CLI") fill-login <id> [--pin|--face|--master]|" \
+        "$ST|$OUT|$ERRS|$(argv_of)"
+done
+session_for 60
+BW_ITEM="$FOR_FILL" run "" fill-login i-1
+check "it is a use of the vault, which stays open for as long again" "yes" \
+    "$( (( $(head -n1 "$SESSION") > $(date +%s) + 800 )) && echo yes || echo no)"
+rm -f "$SESSION"
+BW_ITEM="$FOR_FILL" run "" fill-login i-1
+check "a locked vault gives nothing, and says so" "1||$LOCKED_SAYS|" "$ST|$OUT|$ERRS|$(argv_of)"
+
+step "fill-login --pin and --face, where every fill asks"
+clean_unlocks
+session_for 3600
+run $'2468\n' pin-set
+: > "$ARGV_LOG"; : > "$UNLOCK_LOG"
+BW_ITEM="$FOR_FILL" run $'2468\n' fill-login i-1 --pin
+check "the right PIN: the login, and nothing of the session the PIN opened" "0||same|open $PIN_REC $SEALED_T $PIN_COUNT 5: 2468" \
+    "$ST|$ERRS|$(cmp -s "$WORK/out" "$WORK/wanted" && echo same || echo other)|$(grep '^open ' "$UNLOCK_LOG")"
+check "  the PIN in no argument, the session as it was and no unlock made" "0|KEY|get item i-1" \
+    "$(grep -c 2468 "$ARGV_LOG")|$(sed -n 2p "$SESSION")|$(argv_of)"
+for left in 4 3 2 1; do
+    BW_ITEM="$FOR_FILL" run $'1111\n' fill-login i-1 --pin
+    check "a wrong one: 4, in words, the login not asked for, and $left left of the five" "4||That is not the PIN.||$((5 - left))" \
+        "$ST|$OUT|$ERRS|$(argv_of)|$(cat "$PIN_COUNT")"
+done
+BW_ITEM="$FOR_FILL" run $'1111\n' fill-login i-1 --pin
+check "  the fifth wipes what a PIN opens, as at an unlock, and leaves the vault open" \
+    "4||That was the last wrong PIN allowed, so the master password is needed once.|absent|present|0" \
+    "$ST|$OUT|$ERRS|$(is_there "$SEALED_T")|$(is_there "$SESSION")|$(bw_locks)"
+: > "$UNLOCK_LOG"
+BW_ITEM="$FOR_FILL" run $'2468\n' fill-login i-1 --pin
+check "  after which not even the right one is one, and nobody is asked" "1||The PIN cannot unlock until the master password has been typed once.||" \
+    "$ST|$OUT|$ERRS|$(argv_of)|$(grep '^open ' "$UNLOCK_LOG")"
+mkdir -p "$WORK/bwdata"
+printf '{"user_u_token_accessToken":"t"}' > "$WORK/bwdata/data.json"
+export BITWARDENCLI_APPDATA_DIR="$WORK/bwdata"
+BW_ITEM="$FOR_FILL" BW_MASTER_IS=hunter2 run $'wrong\n' fill-login i-1 --master
+check "  nor a wrong master password: 4, and the PIN still opens nothing" "4||$WRONG_SAYS|absent" "$ST|$OUT|$ERRS|$(is_there "$SEALED_T")"
+BW_ITEM="$FOR_FILL" BW_MASTER_IS=hunter2 run $'hunter2\n' fill-login i-1 --master
+check "the master password is asked for of a login with no mark, where the caller asks" "0||same|$UNLOCKS" \
+    "$ST|$ERRS|$(cmp -s "$WORK/out" "$WORK/wanted" && echo same || echo other)|$(argv_of | cut -d'|' -f1)"
+BW_ITEM="$FOR_FILL" run $'2468\n' fill-login i-1 --pin
+check "  and is what the wiped PIN waited for: it opens the same session again, with its five tries" "0||KEY|absent" \
+    "$ST|$ERRS|$(sed -n 's/^sealed://p' "$SEALED_T")|$(is_there "$PIN_COUNT")"
+FILL_ASKS=$(jq -c '. + {reprompt: 1}' <<< "$FOR_FILL")
+BW_ITEM="$FILL_ASKS" run $'2468\n' fill-login i-1 --pin
+check "an item's own mark asks for the master password, and a PIN is no answer to it" "3||$ASKS_SAYS" "$ST|$OUT|$ERRS"
+BW_ITEM="$FILL_ASKS" BW_MASTER_IS=hunter2 run $'hunter2\n' fill-login i-1 --master
+check "  which the master password is" "0||same" "$ST|$ERRS|$(cmp -s "$WORK/out" "$WORK/wanted" && echo same || echo other)"
+unset BITWARDENCLI_APPDATA_DIR
+rm -f "$PIN_REC"
+BW_ITEM="$FOR_FILL" run $'2468\n' fill-login i-1 --pin
+check "with no PIN set: said, and nothing asked" "1||There is no PIN set, so type the master password.|" "$ST|$OUT|$ERRS|$(argv_of)"
+
+printf 'KEY\n900\n' > "$FACE_RING"
+: > "$ARGV_LOG"
+BW_FACE=1 BW_FACE_SERVICE=my-face BW_ITEM="$FOR_FILL" run "" fill-login i-1 --face
+check "a face: the login, once the service has known it, and nothing of the key held for it" "0||same|face-get my-face" \
+    "$ST|$ERRS|$(cmp -s "$WORK/out" "$WORK/wanted" && echo same || echo other)|$(sed -n 's/^jayos-bitwarden-unlock //p' "$ARGV_LOG" | grep '^face-get')"
+BW_FACE=1 FACE_SAYS=no BW_ITEM="$FOR_FILL" run "" fill-login i-1 --face
+check "  one that is not known: 4, in the helper's words, and the login not asked for" "4||The face was not recognised.|" "$ST|$OUT|$ERRS|$(argv_of)"
+BW_FACE=1 FACE_SAYS=noservice BW_ITEM="$FOR_FILL" run "" fill-login i-1 --face
+check "  no service to ask is no wrong face: 1, in its words" "1||/etc/pam.d/quickshell-lock-howdy is not there" "$ST|$OUT|${ERRS%%,*}"
+BW_FACE=1 BW_ITEM="$FILL_ASKS" run "" fill-login i-1 --face
+check "  and an item's own mark is not answered by one" "3||$ASKS_SAYS" "$ST|$OUT|$ERRS"
+BW_ITEM="$FOR_FILL" run "" fill-login i-1 --face
+check "  with a face off, nothing" "1||Face unlock is off, so turn it on in the vault's settings first.|" "$ST|$OUT|$ERRS|$(argv_of)"
+mv "$LAID/lib/jayos-bitwarden/jayos-bitwarden-unlock" "$WORK/unlock.away"
+BW_ITEM="$FOR_FILL" run $'2468\n' fill-login i-1 --pin
+check "with the helper that knows a PIN missing: said, and nothing given" \
+    "1||This package's unlock helper, jayos-bitwarden-unlock, is missing, so install jayos-bitwarden again.|" "$ST|$OUT|$ERRS|$(argv_of)"
+mv "$WORK/unlock.away" "$LAID/lib/jayos-bitwarden/jayos-bitwarden-unlock"
+clean_unlocks
+
+step "fill-greeting, with the real jayos-bitwarden-fill"
+REAL_FILL=""
+for b in "$ROOT/sm/target/release/jayos-bitwarden-fill" "$ROOT/sm/target/debug/jayos-bitwarden-fill"; do
+    [[ -x "$b" ]] && { REAL_FILL=$b; break; }
+done
+if [[ -z "$REAL_FILL" ]]; then
+    skip "the real helper that fills not exercised: none is built under sm/target (cargo build --manifest-path sm/Cargo.toml)"
+else
+    FILLS="$WORK/fills/usr"
+    install -Dm755 "$CLI" "$FILLS/bin/jayos-bitwarden"
+    install -Dm755 "$REAL_FILL" "$FILLS/lib/jayos-bitwarden/jayos-bitwarden-fill"
+    LAID_CLI=$CLI
+    CLI="$FILLS/bin/jayos-bitwarden"
+    run "" fill-greeting
+    check "with nobody listening: nothing, and 1" "1||" "$ST|$OUT|$ERRS"
+    run "" fill-helper
+    check "with no Hyprland to say which window is in front, it does not begin, and says why" "1||yes" \
+        "$ST|$OUT|$([[ "$ERRS" == "Hyprland is not running here, and says which window is in front." \
+            || "$ERRS" == "The public suffix list is not installed, and nothing is filled without it." ]] && echo yes || echo "$ERRS")"
+    CLI=$LAID_CLI
+fi
+
 # ── with no bw ───────────────────────────────────────────────────────────────
 step "with no bw"
 MISSING='{"installed":false,"state":"missing","message":"The Bitwarden CLI (bw) is not installed."}'
@@ -4091,7 +4300,7 @@ check "list answers an empty list" "[]|0" "$OUT|$ST"
 for verb in item copy reveal totp totp-now sync archive unarchive delete edit create ssh-add ssh-create ssh-import generate \
             trash restore move folders folder-create folder-rename folder-delete organizations collections share \
             collections-set attachment-add attachment-save attachment-delete sends send-create send-edit send-text \
-            send-delete send-remove-password send-receive; do
+            send-delete send-remove-password send-receive fill-login; do
     RUN_PATH="$SYS" run "" "$verb" id-1 password
     check "$verb exits 1 and says nothing" "1||" "$ST|$OUT|$ERRS"
 done
@@ -4111,6 +4320,10 @@ RUN_PATH="$SYS" run "" version
 check "nor version" "0|$(sed -n 's/^VERSION_TEXT=//p' "$CLI")" "$ST|$OUT"
 RUN_PATH="$SYS" run "$ASKED" suggest
 check "nor suggest" "0|bank.example" "$ST|$(jq -r .name <<< "$OUT")"
+RUN_PATH="$SYS" run "" fill-helper
+check "nor fill-helper" '{"listening":true}' "$OUT"
+FILL_GREETS="unix:path=/x" RUN_PATH="$SYS" run "" fill-greeting
+check "nor fill-greeting" "0|unix:path=/x" "$ST|$OUT"
 rm -f "$SESSION"
 
 # ── version and the usage ────────────────────────────────────────────────────

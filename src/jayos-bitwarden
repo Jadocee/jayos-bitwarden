@@ -55,6 +55,17 @@
 #                                       and addresses, as JSON on stdin. JSON:
 #                                       which of them belong to it, and how
 #                                       that is known. Below, SUGGESTIONS
+#   jayos-bitwarden fill-helper [<command>]
+#                                       the helper that writes a login into the
+#                                       sign-in a person pressed for, for as
+#                                       long as its stdin is open. A line of
+#                                       JSON at a time, each way. Below, FILLING
+#   jayos-bitwarden fill-greeting       where a browser finds that helper, if it
+#                                       answers at once; nothing, and 1, if not
+#   jayos-bitwarden fill-login <id> [--pin|--face]
+#                                       that login, for the helper: its addresses
+#                                       and its name on a line of JSON, and then
+#                                       its password
 #   jayos-bitwarden item <id>           one item as JSON, for viewing and
 #                                       editing -- no secrets. Below, ONE ITEM,
 #                                       ITS SECRETS AND ITS EDITS
@@ -157,31 +168,33 @@
 #   jayos-bitwarden version             this package's version
 #
 # With --master last, and the master password on stdin, item, copy, reveal,
-# totp, totp-now, share, collections-set, attachment-save and ssh-add answer
-# for an item that asks for it again, which each of them otherwise refuses:
-# below, THE MASTER PASSWORD, ASKED FOR AGAIN.
+# totp, totp-now, share, collections-set, attachment-save, ssh-add and
+# fill-login answer for an item that asks for it again, which each of them
+# otherwise refuses: below, THE MASTER PASSWORD, ASKED FOR AGAIN.
 #
 # With no verb it answers status. The verbs that answer in JSON exit 0 whatever
 # they say, since what happened is in the answer, which the shell parses
 # whatever the status -- all but item, totp-now, edit, create, ssh-create,
 # ssh-import, generate --copy, the sm- verbs but sm-status, and 1.4.0's
-# folders to send-receive, 1.5.0's offline-upload and 1.6.0's suggest, which
-# answer as the others do. OFFLINE, below, says which verbs need the server, and what they
-# answer when it cannot be reached.
+# folders to send-receive, 1.5.0's offline-upload, 1.6.0's suggest and 1.7.0's
+# fill-login, which answer as the others do. OFFLINE, below, says which verbs
+# need the server, and what they answer when it cannot be reached.
 # The others exit 0 having done what they say, and otherwise non-zero with a
 # line saying why: on stderr, or on stdout for extension-server, whose one
 # line is its answer either way. Non-zero is 1, but for an item that asks for
-# the master password again, 3, and a wrong one given for it, 4. An unknown
-# verb is the usage on stderr, and 1.
+# the master password again, 3, and a wrong one given for it, or for
+# fill-login a wrong PIN or face, 4. An unknown verb is the usage on stderr,
+# and 1.
 #
 # NO SECRET IN AN ARGUMENT, this command's or any program's it runs: /proc
 # shows every process's argv to every account on the machine. A secret comes
 # in on stdin, goes to bw, secret-tool and the two helpers that are given one
-# on their stdin and
-# to bw and bws in their own environment, and reaches jq and ssh-keygen
-# through a pipe or a file of the runtime directory's, never --arg. The one
-# argument that carries a key is send-receive's address, a link made to be
-# passed on, which bw takes no other way (below, SEND).
+# on their stdin and to bw and bws in their own environment, and reaches jq and
+# ssh-keygen through a pipe or a file of the runtime directory's, never --arg.
+# It leaves on stdout, for whoever ran the verb: reveal's person, or
+# fill-login's helper. The one argument that carries a key is send-receive's
+# address, a link made to be passed on, which bw takes no other way (below,
+# SEND).
 #
 # The master password is in no environment either. It went to bw in a variable
 # of bw's own, where every program running as the person could read it from
@@ -272,7 +285,7 @@
 #     again, and a snapshot or a backup of the home directory copies the file
 #     with the rest. JayOS's Vault locks row says what never costs.
 #
-# Every run but version and suggest settles where the key is before anything
+# Every run but version, suggest and fill-greeting settles where the key is before anything
 # reads it (settle_session): under never, a key the runtime directory holds is moved
 # to the disk, so a vault unlocked before the change stays open; under the
 # other three, a key the disk holds is wiped, so a change away from never
@@ -410,13 +423,13 @@ FACE_SERVICE="${BW_FACE_SERVICE:-quickshell-lock-howdy}"
 FACE_SECONDS=0
 [[ "$LOCK_ON" == idle ]] && FACE_SECONDS="$IDLE_LOCK_SECONDS"
 
-# version and suggest answer without making anything, and without a session or
-# a bw. Every other verb keeps its state under the runtime directory, made
-# here as JayOS's paths.sh and bitwarden.sh made it: the third step's
-# directory with the caller's umask above it, and everything this command
-# makes from then on private to its user.
+# version, suggest and fill-greeting answer without making anything, and
+# without a session or a bw. Every other verb keeps its state under the runtime
+# directory, made here as JayOS's paths.sh and bitwarden.sh made it: the third
+# step's directory with the caller's umask above it, and everything this
+# command makes from then on private to its user.
 NEEDS_STATE=1
-case "${1:-}" in version|suggest) NEEDS_STATE=0 ;; esac
+case "${1:-}" in version|suggest|fill-greeting) NEEDS_STATE=0 ;; esac
 if (( NEEDS_STATE )); then
     if (( RUNTIME_ON_DISK )); then
         # The mode is for the last directory alone: ~/.local/state above it
@@ -434,9 +447,9 @@ installed() { command -v bw >/dev/null 2>&1; }
 
 # LIB_DIR: ../lib/jayos-bitwarden/ from where this command really is, where
 # the package keeps the programs that are its own and no command of a
-# person's: the three helpers, bw-ends.cjs and bw-alone.cjs. Never looked for on PATH, where
-# a program of one of those names could be anybody's. Worked out once a run,
-# the first time the run needs one of them.
+# person's: the four helpers, bw-ends.cjs and bw-alone.cjs. Never looked for on
+# PATH, where a program of one of those names could be anybody's. Worked out
+# once a run, the first time the run needs one of them.
 unset LIB_DIR
 LIB_DIR=""
 lib_dir() {
@@ -813,6 +826,20 @@ settle_unlocks() {
     lock_if_nothing_held
 }
 
+# unopened_why <pin|face> <status> <why>: in words, why the helper opened
+# nothing. Its statuses (its src/main.rs): 4 and 7 a sealed session gone or
+# wiped, 5 the last wrong PIN, which wiped it, 6 a wrong PIN; the face's, 8 no
+# key held, 9 not recognised and 10 no service, are said in its own sentence,
+# as is anything else.
+unopened_why() {
+    case "$1:$2" in
+        pin:4|pin:7) printf '%s' "$PIN_AGAIN_WHY" ;;
+        pin:5) printf '%s' "That was the last wrong PIN allowed, so the master password is needed once." ;;
+        pin:6) printf '%s' "That is not the PIN." ;;
+        *) printf '%s' "${3:-jayos-bitwarden-unlock did not say why.}" ;;
+    esac
+}
+
 # unlock_by <pin|face>: unlock --pin and unlock --face. The session key is
 # jayos-bitwarden-unlock's answer on its stdout, the PIN reaching it on stdin
 # straight from this command's, so never through a variable here; it is then
@@ -840,22 +867,9 @@ unlock_by() {
     why=$(reason_in "$errf")
     if (( status != 0 )) || [[ -z "$key" ]]; then
         unset key
-        # The helper's statuses (its src/main.rs): 4 and 7 a sealed session
-        # gone or wiped, 5 the last wrong PIN, which wiped it, 6 a wrong PIN;
-        # the face's, 8 no key held, 9 not recognised and 10 no service, are
-        # said in its own sentence, as is anything else.
-        case "$how:$status" in
-            pin:4|pin:7)
-                lock_if_nothing_held
-                die_json "locked" true "$PIN_AGAIN_WHY" ;;
-            pin:5)
-                lock_if_nothing_held
-                die_json "locked" true "That was the last wrong PIN allowed, so the master password is needed once." ;;
-            pin:6)
-                die_json "locked" true "That is not the PIN." ;;
-            *)
-                die_json "locked" true "${why:-jayos-bitwarden-unlock did not say why.}" ;;
-        esac
+        # Where the sealed session is gone, or has just been wiped.
+        case "$how:$status" in pin:4|pin:5|pin:7) lock_if_nothing_held ;; esac
+        die_json "locked" true "$(unopened_why "$how" "$status" "$why")"
     fi
     if ! BW_SESSION="$key" BW_NOINTERACTION=true bw unlock --check >/dev/null 2>&1 </dev/null; then
         unset key
@@ -1508,6 +1522,7 @@ ITEM_ROW='
 def bare($match):
     if $match == 4 or (contains("@") | not) then .
     else sub("^(?<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@"; .scheme) end;
+def addresses: [(.login.uris // [])[] | select((.uri // "") != "") | .match as $match | {uri: (.uri | bare($match)), match: $match}];
 def row($agent; $allowed): {
     id: .id,
     name: (.name // ""),
@@ -1530,7 +1545,7 @@ def row($agent; $allowed): {
     collectionIds: [(.collectionIds // [])[] | strings],
     attachments: ((.attachments // []) | length),
     pending: false,
-    uris: [(.login.uris // [])[] | select((.uri // "") != "") | .match as $match | {uri: (.uri | bare($match)), match: $match}],
+    uris: addresses,
     reprompt: ((.reprompt // 0) != 0)
 };'
 
@@ -1554,6 +1569,65 @@ suggest_helper() {
 # bw's data file, where bw looks for it on Linux (service-container.ts in
 # bitwarden/clients' apps/cli, read).
 bw_data() { printf '%s/data.json' "${BITWARDENCLI_APPDATA_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/Bitwarden CLI}"; }
+
+# ── filling ──────────────────────────────────────────────────────────────────
+#
+# FILLING: a login's name and password written into the one sign-in a person
+# pressed for, in Firefox or Zen. jayos-bitwarden-fill, the package's own,
+# does it, and its source says how (sm/fill/src/lib.rs; docs/BITWARDEN.md,
+# *Filling a sign-in*). The shell runs fill-helper where the person turned
+# that on, and holds the one pipe a press can come down. The verb gives way to
+# the helper altogether, so that what the shell stops or starts is the helper.
+#
+# NO VERB HERE STARTS A FILL, and nothing else does that a program could run.
+# fill-login hands a login out as reveal hands a password out, to whoever ran
+# it, and fills nothing.
+#
+# FILL_SOCKET is where a browser finds the helper in the place of the
+# accessibility bus, in the state directory, which is this user's alone. It is
+# made by the helper once a browser is chosen, and goes with it.
+unset FILL_HELPER
+FILL_HELPER=""
+FILL_SOCKET="$STATE_DIR/fill"
+FILL_NOHELPER_WHY="This package's helper that fills, jayos-bitwarden-fill, is missing, so install jayos-bitwarden again."
+fill_helper() {
+    lib_dir && FILL_HELPER="$LIB_DIR/jayos-bitwarden-fill"
+    [[ -f "$FILL_HELPER" && -x "$FILL_HELPER" ]]
+}
+
+# What fill-login prints, in jq: a line of JSON with what of a login is no
+# secret, its addresses as list gives them and its name, and then its password
+# as it is and nothing after it. A login with none ends the program before
+# anything is printed, with the status 43, which jq gives for nothing of its
+# own.
+FILL_LOGIN='(.login.password // "") as $password
+    | if $password == "" then ("" | halt_error(43)) else . end
+    | ({uris: addresses, username: (.login.username // "")} | tojson), "\n", $password'
+
+# show_it_is_them <pin|face>: the PIN on stdin, or a face before the camera,
+# asked for before a fill. Either is right where it opens what it opens at an
+# unlock, the session sealed to the PIN or held for the face, and that is
+# thrown away, the vault being open. So a wrong PIN counts here as it does
+# there, and asking here is no way round its five.
+show_it_is_them() {
+    local how="$1" errf why status=0
+    unlock_helper || refuse "$UNLOCK_NOHELPER_WHY"
+    errf=$(reason_file)
+    if [[ "$how" == pin ]]; then
+        pin_is_set || refuse "There is no PIN set, so type the master password."
+        [[ -f "$SEALED" ]] || refuse "$PIN_AGAIN_WHY"
+        "$UNLOCK_HELPER" open "$PIN_RECORD" "$SEALED" "$PIN_TRIES" "$PIN_LIMIT" >/dev/null 2>"$errf" || status=$?
+    else
+        (( FACE_ON )) || refuse "$FACE_OFF_WHY"
+        "$UNLOCK_HELPER" face-get "$FACE_SERVICE" >/dev/null 2>"$errf" </dev/null || status=$?
+    fi
+    why=$(reason_in "$errf")
+    (( status != 0 )) || return 0
+    unopened_why "$how" "$status" "$why" >&2
+    echo >&2
+    case "$how:$status" in pin:5|pin:6|face:9) exit 4 ;; esac
+    exit 1
+}
 
 # ── generating ───────────────────────────────────────────────────────────────
 #
@@ -2248,12 +2322,14 @@ upload_held() {
 # item and hand nothing of it out: edit, delete, archive, unarchive, restore,
 # move, attachment-add and attachment-delete. `item` is refused whole, since a
 # note's text is in what it prints, and Bitwarden's apps open no such item
-# before they are answered either.
+# before they are answered either. And a PIN or a face, which fill-login takes
+# where the person has every fill ask, is no answer to an item's own mark: the
+# mark asks for the master password.
 #
 # It guards an open vault from somebody at the keyboard, as a PIN and a face
 # do, and not from a program running as the person, which can ask bw itself.
 # tools/contract.sh reads the line for contract/reprompt.txt.
-REPROMPT_VERBS=(item copy reveal totp totp-now share collections-set attachment-save ssh-add)
+REPROMPT_VERBS=(item copy reveal totp totp-now share collections-set attachment-save ssh-add fill-login)
 ASKS_WHY="This item asks for your master password again."
 
 # ASKS_FIRST, ahead of a jq program that reads one item: the program ends
@@ -2338,6 +2414,11 @@ master_first() {
     fi
     [[ -f "$errf" ]] && rm -f "$errf"
     AGAIN=1
+    # The last wrong PIN wipes what a PIN opens until the master password has
+    # been typed. It has been now, so the PIN opens the session there is.
+    if pin_is_set && [[ ! -f "$SEALED" ]]; then
+        arm_unlocks "$(read_session)"
+    fi
 }
 
 # mark_heeded <id>: for a verb whose own bw command reads the item, the item
@@ -2388,7 +2469,7 @@ if (( $# > 1 )) && [[ "${!#}" == --master && " ${REPROMPT_VERBS[*]} " == *" $1 "
     set -- "${@:1:$#-1}"
 fi
 
-# Every verb but version and suggest, which make nothing, finds the key where
+# Every verb but version, suggest and fill-greeting, which make nothing, finds the key where
 # its setting keeps it, and the sealed session and the face's key where theirs
 # do.
 (( ! NEEDS_STATE )) || { settle_session; settle_unlocks; }
@@ -2876,6 +2957,51 @@ case "${1:-status}" in
         # SUGGESTIONS, above.
         suggest_helper || refuse "This package's suggestion helper, jayos-bitwarden-suggest, is missing, so install jayos-bitwarden again."
         exec "$SUGGEST_HELPER" "$(bw_data)"
+        ;;
+
+    fill-helper)
+        # FILLING, above. The command is what the helper runs fill-login of at
+        # a press, this one where none is named. A caller that sets this one's
+        # environment from settings of its own names itself, so that each
+        # press goes by the settings as they are then.
+        fill_helper || refuse "$FILL_NOHELPER_WHY"
+        command="${2:-$(realpath -- "${BASH_SOURCE[0]}")}"
+        [[ "$command" == /* && -f "$command" && -x "$command" ]] \
+            || { echo "usage: $(basename "$0") fill-helper [<the whole path of a command that answers as this one does>]" >&2; exit 1; }
+        exec "$FILL_HELPER" run "$FILL_SOCKET" "$command" "$(bw_data)"
+        ;;
+
+    fill-greeting)
+        # FILLING, above. Whoever starts a browser waits for this one's
+        # answer, so nothing is asked, made or settled first.
+        fill_helper || refuse "$FILL_NOHELPER_WHY"
+        exec "$FILL_HELPER" greet "$FILL_SOCKET"
+        ;;
+
+    fill-login)
+        # FILLING, above: on the pipe from bw to whoever ran this, and in no
+        # variable here. The helper asks for one login a press, and goes by
+        # what it says of its own addresses, not by what the shell was told.
+        installed || exit 1
+        id="${2:-}"; how="${3:-}"
+        if ! id_ok "$id" || (( $# > 3 )) || [[ -n "$how" && ( "$MASTER_GIVEN" == 1 || "$how" != --@(pin|face) ) ]]; then
+            echo "usage: $(basename "$0") fill-login <id> [--pin|--face|--master]" >&2
+            exit 1
+        fi
+        read_session >/dev/null || refuse "$LOCKED_WHY"
+        master_first
+        [[ -z "$how" ]] || show_it_is_them "${how#--}"
+        errf=$(reason_file)
+        rc=0
+        with_session bw get item "$id" 2>"$errf" </dev/null \
+            | jq -j -e --argjson again "$AGAIN" "$ITEM_ROW$ASKS_FIRST$FILL_LOGIN" 2>/dev/null || rc=$?
+        case "$rc" in 0|42|43) [[ -f "$errf" ]] && rm -f "$errf" ;; esac
+        case "$rc" in
+            0) ;;
+            42) ask_again ;;
+            43) refuse "That login has no password saved." ;;
+            *) bw_refused "$errf" ;;
+        esac
         ;;
 
     trash)
@@ -4182,7 +4308,7 @@ case "${1:-status}" in
         ;;
 
     *)
-        echo "usage: $(basename "$0") status|login|apikey|server|logout|unlock|lock|pin-set|pin-clear|face-on|face-off|list|suggest|trash|item|copy|reveal|totp|totp-now|sync|archive|unarchive|delete|restore|edit|create|move|folders|folder-create|folder-rename|folder-delete|organizations|collections|share|collections-set|attachment-add|attachment-save|attachment-delete|ssh-add|ssh-remove|ssh-create|ssh-import|ssh-discard|offline-upload|offline-key-forget|offline-key-rotate|generate|sends|send-create|send-edit|send-text|send-delete|send-remove-password|send-receive|sm-status|sm-token|sm-forget|sm-projects|sm-list|sm-copy|sm-reveal|sm-create|sm-edit|sm-delete|agent|extension-server|version" >&2
+        echo "usage: $(basename "$0") status|login|apikey|server|logout|unlock|lock|pin-set|pin-clear|face-on|face-off|list|suggest|fill-helper|fill-greeting|fill-login|trash|item|copy|reveal|totp|totp-now|sync|archive|unarchive|delete|restore|edit|create|move|folders|folder-create|folder-rename|folder-delete|organizations|collections|share|collections-set|attachment-add|attachment-save|attachment-delete|ssh-add|ssh-remove|ssh-create|ssh-import|ssh-discard|offline-upload|offline-key-forget|offline-key-rotate|generate|sends|send-create|send-edit|send-text|send-delete|send-remove-password|send-receive|sm-status|sm-token|sm-forget|sm-projects|sm-list|sm-copy|sm-reveal|sm-create|sm-edit|sm-delete|agent|extension-server|version" >&2
         exit 1
         ;;
 esac

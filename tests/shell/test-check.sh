@@ -190,11 +190,12 @@ fi
 echo
 echo "the helpers' step"
 # A cargo whose every subcommand passes but metadata, which prints the JSON
-# in $SMC/metadata, and build, which leaves the three programs for readelf; and
+# in $SMC/metadata, and build, which leaves the four programs for readelf; and
 # a readelf that prints the NEEDED lines in $SMC/needed for the Secrets
-# Manager's helper, $SMC/needed-unlock for the unlock helper and
-# $SMC/needed-suggest for suggest's, and none for a program the build did not
-# leave. Each writes down what it was asked.
+# Manager's helper, $SMC/needed-unlock for the unlock helper,
+# $SMC/needed-suggest for suggest's and $SMC/needed-fill for the one that
+# fills, and none for a program the build did not leave. Each writes down what
+# it was asked.
 eval "$(extract sm_helper)"
 SMC="$WORK/sm-stand-ins"
 mkdir -p "$SMC/with" "$SMC/repo/sm"
@@ -206,7 +207,8 @@ case "\$1" in
     metadata) cat "$SMC/metadata" ;;
     build) mkdir -p sm/target/release && : > sm/target/release/jayos-bitwarden-sm \
                && : > sm/target/release/jayos-bitwarden-unlock \
-               && : > sm/target/release/jayos-bitwarden-suggest ;;
+               && : > sm/target/release/jayos-bitwarden-suggest \
+               && : > sm/target/release/jayos-bitwarden-fill ;;
     *) exit "\$(cat "$SMC/fail-\$1" 2>/dev/null || echo 0)" ;;
 esac
 STUB
@@ -215,6 +217,7 @@ cat > "$SMC/with/readelf" <<STUB
 needed="$SMC/needed"
 [[ "\${2:-}" == *-unlock ]] && needed="$SMC/needed-unlock"
 [[ "\${2:-}" == *-suggest ]] && needed="$SMC/needed-suggest"
+[[ "\${2:-}" == *-fill ]] && needed="$SMC/needed-fill"
 [[ -e "\${2:-}" ]] || exit 1
 while IFS= read -r lib; do printf ' 0x0000000000000001 (NEEDED)             Shared library: [%s]\\n' "\$lib"; done < "\$needed"
 STUB
@@ -234,14 +237,15 @@ crates "$GPL" > "$SMC/metadata"
 printf 'libc.so.6\nlibgcc_s.so.1\nlibm.so.6\nld-linux-x86-64.so.2\n' > "$SMC/needed"
 printf 'libpam.so.0\nlibc.so.6\nlibgcc_s.so.1\n' > "$SMC/needed-unlock"
 printf 'libc.so.6\nlibgcc_s.so.1\n' > "$SMC/needed-suggest"
+printf 'libc.so.6\nlibgcc_s.so.1\nld-linux-x86-64.so.2\n' > "$SMC/needed-fill"
 : > "$SMC/calls"
 said=$(sm_says)
 check "every crate under the GPL, glibc's and gcc-libs' libraries, and libpam for the unlock helper alone: 0" "0" \
     "$(head -n1 <<< "$said")"
 check "  format, Clippy, both profiles' tests, metadata and the release build, each asked" "fmt clippy test test metadata build" \
     "$(paste -sd' ' "$SMC/calls")"
-check "  saying how many Bitwarden crates, and which libraries each program links" "1|1|1|1" \
-    "$(grep -c '^  2 Bitwarden crates, each GPL-3.0-only OR LicenseRef-Bitwarden-SDK$' <<< "$said")|$(grep -c '^  jayos-bitwarden-sm links ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libm.so.6: ' <<< "$said")|$(grep -c '^  jayos-bitwarden-unlock links libc.so.6 libgcc_s.so.1 libpam.so.0: ' <<< "$said")|$(grep -c '^  jayos-bitwarden-suggest links libc.so.6 libgcc_s.so.1: ' <<< "$said")"
+check "  saying how many Bitwarden crates, and which libraries each program links" "1|1|1|1|1" \
+    "$(grep -c '^  2 Bitwarden crates, each GPL-3.0-only OR LicenseRef-Bitwarden-SDK$' <<< "$said")|$(grep -c '^  jayos-bitwarden-sm links ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1 libm.so.6: ' <<< "$said")|$(grep -c '^  jayos-bitwarden-unlock links libc.so.6 libgcc_s.so.1 libpam.so.0: ' <<< "$said")|$(grep -c '^  jayos-bitwarden-suggest links libc.so.6 libgcc_s.so.1: ' <<< "$said")|$(grep -c '^  jayos-bitwarden-fill links ld-linux-x86-64.so.2 libc.so.6 libgcc_s.so.1: ' <<< "$said")"
 crates "LicenseRef-Bitwarden-SDK" > "$SMC/metadata"
 said=$(sm_says)
 check "a Bitwarden crate under the SDK licence alone: 1, naming it" "1|1" \
@@ -269,6 +273,11 @@ said=$(sm_says)
 check "  and suggest's helper linking libpam, which asks no password: 1" "1|1" \
     "$(head -n1 <<< "$said")|$(grep -c 'jayos-bitwarden-suggest links a library the recipe.s depends do not provide: libpam.so.0' <<< "$said")"
 printf 'libc.so.6\n' > "$SMC/needed-suggest"
+printf 'libpam.so.0\nlibc.so.6\n' > "$SMC/needed-fill"
+said=$(sm_says)
+check "  nor does the one that fills: 1" "1|1" \
+    "$(head -n1 <<< "$said")|$(grep -c 'jayos-bitwarden-fill links a library the recipe.s depends do not provide: libpam.so.0' <<< "$said")"
+printf 'libc.so.6\n' > "$SMC/needed-fill"
 : > "$SMC/needed"
 said=$(sm_says)
 check "  and none at all read: 2" "2" "$(head -n1 <<< "$said")"
