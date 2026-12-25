@@ -364,7 +364,8 @@ beside the session. **Read**: `bw`'s words, from `unlock.command.ts`.
 **Only what the popup needs to search, label and suggest by**: an item's id,
 name, username, first address, whether it has a TOTP, its kind, star, folder
 and whether it is archived, and from 1.6.0 each of its addresses with how it
-is to be matched. Passwords, TOTP seeds and notes are not there: they
+is to be matched, less a name and password written into one before its host.
+Passwords, TOTP seeds and notes are not there: they
 would live in the shell's memory for as long as the popup is open. An SSH
 key's public half and fingerprint are, being meant to be handed out, with
 `loaded`, whether the session's agent holds it, and `allowed`, whether

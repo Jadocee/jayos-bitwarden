@@ -1835,6 +1835,12 @@ check "a login: its name, username, first address, a TOTP's presence, kind, star
     "$(jq -c '.[0]' <<< "$OUT" 2>&1)"
 check "  and none of its secrets: no password, no TOTP seed, no notes" "0|0|0" \
     "$(grep -c pa55 <<< "$OUT")|$(grep -c 'secret=ABC' <<< "$OUT")|$(grep -c 'the notes' <<< "$OUT")"
+# A name and password some write into an address, before its host: no part of
+# whose site it is, and nothing the caller is to be handed with a list.
+BW_LIST='[{"id":"f-2","type":1,"name":"Router","login":{"uris":[{"uri":"https://home.example/a@b","match":null},{"uri":"http://admin:pa55@router.example:8080/x?u=a@b","match":1},{"uri":"https://me@mail.example","match":0},{"uri":"ftp://a:pa55@pa55@files.example/","match":2},{"uri":"https://[a-z]+@x\\.example/","match":4},{"uri":"me@example.org","match":3}]}}]' run "" list
+check "a name and password written into an address left out of its addresses, an @ anywhere else kept" \
+    '["https://home.example/a@b","http://router.example:8080/x?u=a@b","https://mail.example","ftp://files.example/","https://[a-z]+@x\\.example/","me@example.org"]|0' \
+    "$(jq -c '[.[0].uris[].uri]' <<< "$OUT" 2>&1)|$(grep -c pa55 <<< "$OUT")"
 
 run "" archive a-1
 check "archive is bw archive item, under BW_NOINTERACTION, and says archived" \

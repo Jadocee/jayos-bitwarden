@@ -1447,6 +1447,13 @@ place_file() { # place_file <file> <path>: moved there, or status 1 where it is 
 # the default: what suggest is asked with, below, SUGGESTIONS.
 # tools/contract.sh reads its keys for contract/item-keys.txt.
 ITEM_ROW='
+# An address with what is written before its host, `https://name:password@`,
+# left out: a password some save there would go wherever the list does, and it
+# is no part of whose site it is. Not of a regular expression, 4, which is not
+# an address and may hold an @ of its own.
+def bare($match):
+    if $match == 4 or (contains("@") | not) then .
+    else sub("^(?<scheme>[A-Za-z][A-Za-z0-9+.-]*://)[^/?#]*@"; .scheme) end;
 def row($agent; $allowed): {
     id: .id,
     name: (.name // ""),
@@ -1469,7 +1476,7 @@ def row($agent; $allowed): {
     collectionIds: [(.collectionIds // [])[] | strings],
     attachments: ((.attachments // []) | length),
     pending: false,
-    uris: [(.login.uris // [])[] | select((.uri // "") != "") | {uri: .uri, match: .match}]
+    uris: [(.login.uris // [])[] | select((.uri // "") != "") | .match as $match | {uri: (.uri | bare($match)), match: $match}]
 };'
 
 # ── suggestions ──────────────────────────────────────────────────────────────
