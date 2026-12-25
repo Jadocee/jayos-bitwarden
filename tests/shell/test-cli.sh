@@ -182,18 +182,30 @@ export SUGGEST_LOG="$WORK/suggest.log" UNLOCK_LOG="$WORK/unlock.log" FACE_RING="
 : > "$STDIN_LOG"
 
 # bw: writes down its argv, and whether its environment held BW_NOINTERACTION,
-# the master password, the API key and a session, then answers what the case
+# a master password, the API key and a session, then answers what the case
 # says, as bw answers under BW_NOINTERACTION (login.command.ts and
-# unlock.command.ts in bitwarden/clients, read).
+# unlock.command.ts in bitwarden/clients, read). The file --passwordfile names
+# is read for its first line, as NodeUtils.readFirstLine reads it, and written
+# down with whether it was a pipe.
 #
 # The entry is written in one write: list and totp-now run two bw at once,
 # and an entry written a piece at a time was interleaved with the other's,
 # so that neither line read as an argv.
 cat > "$FAKE/bw" <<'STUB'
 #!/usr/bin/env bash
+typed="" before=""
+for word in "$@"; do
+    if [[ "$before" == --passwordfile ]]; then
+        kind=file; [[ -p "$word" ]] && kind=pipe
+        IFS= read -r typed < "$word"
+        typed="$kind $typed"
+    fi
+    before="$word"
+done
 entry=$(printf 'argv:'; printf ' %s' "$@"; printf '\n'
         printf 'env: nointeraction=%s master=%s id=%s secret=%s\n' \
             "${BW_NOINTERACTION:-}" "${BW_MASTER:-}" "${BW_CLIENTID:-}" "${BW_CLIENTSECRET:-}"
+        [[ -z "$typed" ]] || printf 'typed: %s\n' "$typed"
         printf 'session: %s' "${BW_SESSION:-}")
 printf '%s\n' "$entry" >> "$BW_LOG"
 printf 'bw %s\n' "$*" >> "$ARGV_LOG"
@@ -790,6 +802,8 @@ argv_of() { sed -n 's/^argv: //p' "$BW_LOG" | grep -vx 'config server' | paste -
 argv_sorted() { sed -n 's/^argv: //p' "$BW_LOG" | grep -vx 'config server' | LC_ALL=C sort | paste -sd '|' -; }
 # The session of the first bw that is not the probe's.
 session_of() { awk '/^argv: / { probe = ($0 == "argv: config server") } /^session: / && !probe { sub(/^session: ?/, ""); print; exit }' "$BW_LOG"; }
+# What the file --passwordfile named held, after what kind of file it was.
+typed_of() { sed -n 's/^typed: //p' "$BW_LOG" | head -n 1; }
 # The environment of the first bw that is not the probe's.
 env_of()  { awk '/^argv: / { probe = ($0 == "argv: config server") } /^env: / && !probe { sub(/^env: /, ""); print; exit }' "$BW_LOG"; }
 # A session the command takes as live, an expiry the seconds given from now.
@@ -1232,8 +1246,9 @@ check "the session 0600 and its directories 0700, which JayOS's doctor checks" "
     "$(mode_of "$VRT/quickshell/bitwarden/session") $(mode_of "$VRT/quickshell/bitwarden") $(mode_of "$VRT/quickshell")"
 check "and its first line the expiry, a time in seconds, the idle lock's from the unlock" "yes" \
     "$(expiry_is 900 "$VRT/quickshell/bitwarden/session" "$BEFORE" "$AFTER")"
-check "with the master password in bw's environment and in no argv" "unlock --passwordenv BW_MASTER --raw|hunter2" \
-    "$(argv_of)|$(env_of | sed -n 's/.* master=\(.*\) id=.*/\1/p')"
+check "with the master password down a pipe, and in no argv and no environment" \
+    "unlock --passwordfile /dev/stdin --raw|pipe hunter2|0|0" \
+    "$(argv_of)|$(typed_of)|$(grep -c '^argv: .*hunter2' "$BW_LOG")|$(grep -c '^env: .*hunter2' "$BW_LOG")"
 
 # ── status ───────────────────────────────────────────────────────────────────
 #
@@ -1358,22 +1373,22 @@ check "and with no jq" "$(unknown "jq is not installed")" "$OUT"
 step "what the sign-in hands bw"
 rm -f "$SESSION"
 BW_ERR="Login failed. No provider selected." BW_RC=1 run $'a@b.c\nm4ster pass\n\n\n' login
-check "no method named: bw login with the password in its environment and none in argv" \
-    "login a@b.c --passwordenv BW_MASTER --raw" "$(argv_of)"
-check "and BW_NOINTERACTION set, so a prompt nobody can see is never waited on" \
-    "nointeraction=true master=m4ster pass id= secret=" "$(env_of)"
+check "no method named: bw login with the password down a pipe and none in argv" \
+    "login a@b.c --passwordfile /dev/stdin --raw|pipe m4ster pass" "$(argv_of)|$(typed_of)"
+check "and BW_NOINTERACTION set, so a prompt nobody can see is never waited on, and no password in its environment" \
+    "nointeraction=true master= id= secret=" "$(env_of)"
 check "several methods and none named: the reason is a choice of them" \
     "choose|Choose a two-step method." "$(jq -r .reason <<< "$OUT")|$(jq -r .message <<< "$OUT")"
 
 BW_ERR="Code is required." BW_RC=1 run $'a@b.c\npw\n1\n\n' login
 check "email named with no code: --method 1 and no --code, which has bw send it" \
-    "login a@b.c --passwordenv BW_MASTER --raw --method 1" "$(argv_of)"
+    "login a@b.c --passwordfile /dev/stdin --raw --method 1" "$(argv_of)"
 check "and the reason is a code to ask for" "twofactor|A two-step login code is needed." \
     "$(jq -r .reason <<< "$OUT")|$(jq -r .message <<< "$OUT")"
 
 BW_ERR="Two-step token is invalid. Try again." BW_RC=1 run $'a@b.c\npw\n0\n123456\n' login
 check "a code refused is two-step still, not a failure of the account" \
-    "login a@b.c --passwordenv BW_MASTER --raw --method 0 --code 123456|twofactor" \
+    "login a@b.c --passwordfile /dev/stdin --raw --method 0 --code 123456|twofactor" \
     "$(argv_of)|$(jq -r .reason <<< "$OUT")"
 
 BW_KEY="SESSIONKEY" run $'a@b.c\npw\n3\ncccjgjgkhcbbirdrfdnlnghhfgrtnnlgedjlftrbdeut\n' login
@@ -1407,7 +1422,7 @@ check "and none at all is Login failed." "unauthenticated|Login failed." \
 
 BW_STATUS='{"status":"locked"}' BW_KEY="APIKEYSESSION" run $'user.1234\ns3cret\npw\n' apikey
 check "an API key: bw login --apikey, the key in bw's own variables and in no argv" \
-    "login --apikey|status|unlock --passwordenv BW_MASTER --raw" "$(argv_of)"
+    "login --apikey|status|unlock --passwordfile /dev/stdin --raw|pipe pw" "$(argv_of)|$(typed_of)"
 check "and the key in its environment" "nointeraction=true master= id=user.1234 secret=s3cret" "$(env_of)"
 check "signed in past two-step, and unlocked with the master password" \
     "unlocked|APIKEYSESSION" "$(jq -r .state <<< "$OUT")|$(sed -n 2p "$SESSION" 2>/dev/null)"
@@ -1427,13 +1442,20 @@ check "a client id with no secret: refused before bw" "The client ID and secret 
 
 # UNLOCK'S REASONS. bw's own line, read apart from the key, where every
 # failure said "wrong password, or the vault is not logged in" -- a guess
-# between two causes. The words are bw's, from unlock.command.ts in
-# bitwarden/clients, read.
+# between two causes. The words are bw's: the first from before bw 2026.2.0,
+# from unlock.command.ts in bitwarden/clients, read, and the two lines after it
+# what 2026.2.0 says of a wrong password, run.
 step "what unlock says when bw will not unlock"
 unlock_says() { BW_ERR="$1" BW_RC=1 run $'pw\n' unlock; }
 unlock_says "Invalid master password."
 check "a wrong password is said to be one, the vault still locked" \
     "locked|That is not the master password for this account." "$(jq -r .state <<< "$OUT")|$(jq -r .message <<< "$OUT")"
+unlock_says $'ERROR bitwarden_crypto::keys::master_key: error=The decryption operation failed\n\nThe provided key is not the expected type'
+check "  and so in the words bw 2026.2.0 has for one" \
+    "locked|That is not the master password for this account." "$(jq -r .state <<< "$OUT")|$(jq -r .message <<< "$OUT")"
+unlock_says "The provided key is not the expected type"
+check "  its second line alone, as a bw that logs nothing would say it" \
+    "That is not the master password for this account." "$(jq -r .message <<< "$OUT")"
 unlock_says "You are not logged in."
 check "a vault signed out is said to be, and the popup moves to its sign-in" \
     "unauthenticated|This computer is signed out of the vault, so sign in again." \

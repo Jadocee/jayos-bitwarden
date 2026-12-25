@@ -23,8 +23,9 @@ server, Wayland clipboard or `cliphist` has run any of it: the suites run the
 command against stand-ins for those, and against a real `ssh-agent`. The
 unlock helper's PIN steps have run for real, its cryptography among them;
 PAM, howdy and a camera have not (below, *A PIN or a face*). A real `bw` has
-been timed, against a stand-in for a server (below, *A bw that ends once it
-has answered*).
+run against a stand-in for a server only where a claim says so: timed (below,
+*A bw that ends once it has answered*), and signed in and unlocked (below,
+*Signing in*).
 
 ## The verbs
 
@@ -307,11 +308,25 @@ here.
 **Nothing secret goes in an argv**, where `/proc` makes it readable by every
 process on the machine. `login` reads the email, the master password, the
 two-step method and its code on stdin, a line each, and hands `bw login` the
-password as `BW_MASTER` with `--passwordenv BW_MASTER` (`--passwordfile` would
-write it to disk, however briefly). The two-step code alone goes as
+password on a pipe, with `--passwordfile /dev/stdin`, as `unlock` and `apikey`
+hand it to `bw unlock`. It went as `BW_MASTER` with `--passwordenv` until
+1.7.0, and a program's environment can be read from `/proc` by every other
+program running as the person, for the three seconds an unlock takes. Of all
+this command handles it is the one secret that a new session or a new key does
+not replace, so it is in no environment now, and on no disk, since a pipe is
+the file `bw` reads. The two-step code alone goes as
 `--code`, which `bw` takes no other way, and which is good for thirty seconds
-and once. **Run**: the argv and the environment a recording `bw` was handed.
+and once. **Run**: the argv, the environment and the pipe a recording `bw` was
+handed, and a sign-in and an unlock through the real `bw` 2026.2.0 against a
+stand-in server in a box with no network, its environment and argv looked at
+all the while and the password in neither.
 **Read**: that `bw` takes a code only as `--code`, from bitwarden/clients.
+
+**A wrong master password is said to be one.** `bw` 2026.2.0 no longer says
+"Invalid master password.": it says what its cryptography said of the key it
+could not open, "The decryption operation failed", and `unlock` showed the
+person that line. `wrong_master` knows both. **Run**: the real `bw`'s words for
+one, and each of them through `unlock`.
 
 **Under `BW_NOINTERACTION`**, so that `bw` never waits on a prompt nobody can
 see: a choice of method, a code or a new device's check each answer at once
@@ -1429,6 +1444,10 @@ each left on the disk (*A bw that ends once it has answered*), and which items
 it lists for an address, against `suggest`'s rule. And `suggest`'s helper over
 Firefox 161, Zen 1.28 and Chromium 158 in such a container, under a headless
 compositor, on pages made up for it (*Suggestions*).
+
+For 1.7.0, the same `bw` in the same kind of container: signed in and unlocked
+with the master password down a pipe, and refused with a wrong one (*Signing
+in*).
 
 Read, not run: a real `bw` offline and Bitwarden's servers, the probe against
 a real server or proxy, `bw`'s folders,

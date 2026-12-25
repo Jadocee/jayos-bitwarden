@@ -176,6 +176,13 @@
 # argument that carries a key is send-receive's address, a link made to be
 # passed on, which bw takes no other way (below, SEND).
 #
+# The master password is in no environment either. It went to bw in a variable
+# of bw's own, where every program running as the person could read it from
+# /proc for as long as bw took, three seconds an unlock, and of all this
+# command handles it is the one secret a new session or a new key does not
+# replace. It goes down a pipe now, the file --passwordfile names being bw's
+# own stdin, so that it is on no disk and in no environment.
+#
 # MOVED FROM JayOS, with everything of the vault's but its popup, its pages and
 # the browser's own passwords. These verbs were JayOS's
 # config/common/scripts/hypr/bitwarden.sh, which keeps browser-passwords -- a
@@ -487,6 +494,22 @@ die_json() {
         printf '{"installed":%s,"state":"%s","message":"%s"%s}\n' "${2:-true}" "$1" "$(json_text "${3:-}")" "$held"
     fi
     exit 0
+}
+
+# wrong_master <reason>: whether what bw said of a refused unlock is that the
+# password was not the account's. "Invalid master password." until bw 2026.2.0,
+# whose unlock says what its cryptography said of the key it could not open,
+# in two lines: "ERROR bitwarden_crypto::keys::master_key: error=The decryption
+# operation failed" and "The provided key is not the expected type" (run, and
+# read in default-master-password-unlock.service.ts in bitwarden/clients, which
+# calls that a wrong password). The popup showed the first of them, of an
+# ordinary mistyped password.
+WRONG_MASTER_WHY="That is not the master password for this account."
+wrong_master() {
+    case "$1" in
+        *"nvalid master password"* | *"ecryption operation failed"* | *"key is not the expected type"*) return 0 ;;
+    esac
+    return 1
 }
 
 # answer <state>: the object every status-shaped verb answers with when it has
@@ -2278,7 +2301,7 @@ case "${1:-status}" in
         # YubiKey OTP -- the three the CLI takes a code for without a browser.
         [[ -z "$method" || "$method" =~ ^[013]$ ]] || die_json "unauthenticated" true "There is no such two-step method."
 
-        args=(login "$email" --passwordenv BW_MASTER --raw)
+        args=(login "$email" --passwordfile /dev/stdin --raw)
         [[ -n "$method" ]] && args+=(--method "$method")
         [[ -n "$code" ]] && args+=(--code "$code")
 
@@ -2288,7 +2311,7 @@ case "${1:-status}" in
         # where without it bw could sit on its prompt with the popup's spinner
         # turning. An email method named without a code has its code sent.
         err_file=$(mktemp)
-        key=$(BW_NOINTERACTION=true BW_MASTER="$master" bw "${args[@]}" 2>"$err_file")
+        key=$(BW_NOINTERACTION=true bw "${args[@]}" 2>"$err_file" < <(printf '%s\n' "$master"))
         unset master
         # Its last two lines as one, without the space the join leaves after
         # them, which the popup drew and a test of its words had to strip.
@@ -2345,7 +2368,7 @@ case "${1:-status}" in
             die_json "unauthenticated" true "${err:-The API key was not accepted.}"
         fi
 
-        key=$(BW_NOINTERACTION=true BW_MASTER="$master" bw unlock --passwordenv BW_MASTER --raw 2>/dev/null)
+        key=$(BW_NOINTERACTION=true bw unlock --passwordfile /dev/stdin --raw 2>/dev/null < <(printf '%s\n' "$master"))
         unset master
         [[ -n "$key" ]] || die_json "locked" true "Signed in, but the master password did not unlock the vault."
         touch_session "$key" || { unset key; die_json "locked" true "$UNKEPT_WHY"; }
@@ -2433,19 +2456,19 @@ case "${1:-status}" in
         IFS= read -r -s master
         [[ -n "$master" ]] || die_json "locked" true "No password was given."
 
-        # --passwordenv rather than --passwordfile: the latter would write the
-        # master password to disk, however briefly.
+        # Down a pipe, which bw opens as the file --passwordfile names: in no
+        # environment and on no disk (NO SECRET IN AN ARGUMENT, above).
         #
         # bw's own reason, kept apart from the key, which is stdout: in the
         # session's 0700 runtime directory, a line long, and gone at once. It
         # was thrown away, and every failure said "wrong password, or the vault
         # is not logged in" -- a guess between two causes the popup could not
         # tell apart, where `status` had already said the vault was signed in.
-        # bw writes "Invalid master password." for the first and "You are not
-        # logged in." for the second (unlock.command.ts in bitwarden/clients,
+        # wrong_master says which of bw's words are the first; "You are not
+        # logged in." is the second (base-program.ts in bitwarden/clients,
         # read).
         errf=$(mktemp "$STATE_DIR/unlock.XXXXXX" 2>/dev/null) || errf=""
-        key=$(BW_MASTER="$master" bw unlock --passwordenv BW_MASTER --raw 2>"${errf:-/dev/null}")
+        key=$(bw unlock --passwordfile /dev/stdin --raw 2>"${errf:-/dev/null}" < <(printf '%s\n' "$master"))
         unset master
         why=""
         if [[ -n "$errf" ]]; then
@@ -2454,9 +2477,8 @@ case "${1:-status}" in
         fi
 
         if [[ -z "$key" ]]; then
+            wrong_master "$why" && die_json "locked" true "$WRONG_MASTER_WHY"
             case "$why" in
-                *"nvalid master password"*)
-                    die_json "locked" true "That is not the master password for this account." ;;
                 *"not logged in"*)
                     die_json "unauthenticated" true "This computer is signed out of the vault, so sign in again." ;;
                 "")
