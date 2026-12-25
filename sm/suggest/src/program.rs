@@ -10,6 +10,7 @@
 
 use std::fs;
 use std::io::Read;
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -124,7 +125,9 @@ pub fn of(proc: &Path, pid: u32) -> Option<Program> {
 /// one, where a browser that was just upgraded would have been. `of` lets that
 /// be, whose answer is a row of a list; this one's is who may be given a
 /// password. A Flatpak's browser has files of its own as well, and is not one.
-/// And only where the package manager put it (`is_packaged`).
+/// Nor may it have started its file from such a place and be back outside it
+/// (`came_through_here`). And only where the package manager put it
+/// (`is_packaged`).
 pub fn systems_browser(proc: &Path, pid: u32) -> Option<String> {
     let dir = proc.join(pid.to_string());
     let mounts = |dir: &Path| {
@@ -139,7 +142,36 @@ pub fn systems_browser(proc: &Path, pid: u32) -> Option<String> {
     if at(path.to_str()?, replaced, &runs, &here)? != Program::Browser || !is_packaged(path) {
         return None;
     }
+    if replaced && !came_through_here(&dir.join("exe"), path) {
+        return None;
+    }
     path.file_name()?.to_str().map(str::to_string)
+}
+
+/// Whether the file a process runs, at `link`, was opened through the very
+/// mount that `path` is on here.
+///
+/// ALL ELSE THAT CAN BE ASKED OF A FILE THAT IS GONE CAN BE MADE TO LOOK RIGHT.
+/// Its path is only where it was in the mount it was opened through, and any
+/// program can have mounts of its own: it lays a file system over the
+/// browser's directory, or binds an interpreter of root's over the browser's
+/// file and waits for that to be upgraded, opens what it finds there, and hands
+/// it to a process outside to run. That one then runs a file of root's, was at
+/// the browser's path by the kernel's word, and sees the files this one does;
+/// bound, it is on the same device as well. But through the mount that is here
+/// nobody but root has had a file at that path.
+fn came_through_here(link: &Path, path: &Path) -> bool {
+    // Both are held until both are asked of, so that neither mount can go and
+    // leave its number to the other.
+    let (Ok(runs), Ok(here)) = (fs::File::open(link), fs::File::open(path)) else { return false };
+    mount_of(&runs).is_some_and(|mount| Some(mount) == mount_of(&here))
+}
+
+/// The number of the mount a file was opened through, which no two mounts have
+/// at one time, whoever made them.
+fn mount_of(file: &fs::File) -> Option<u64> {
+    let about = fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd())).ok()?;
+    about.lines().find_map(|line| line.strip_prefix("mnt_id:")?.trim().parse().ok())
 }
 
 /// Whether nobody but root can have put the file at `path` there: it is in one
@@ -403,11 +435,42 @@ mod tests {
 
         // Replaced by an upgrade since it started, which is told by the end of
         // its path alone: so nobody else's word for it is taken.
+        let gone = file("firefox (deleted)");
+        assert_eq!(told().as_deref(), Some("firefox"));
+        // One of root's that came through another mount, whatever its path.
+        fs::remove_file(&gone).unwrap();
+        symlink(ELSEWHERE, &gone).unwrap();
+        assert!(File::of(&gone).unwrap().systems);
+        assert_eq!(told(), None);
+        fs::remove_file(&gone).unwrap();
         file("firefox (deleted)");
         assert_eq!(told().as_deref(), Some("firefox"));
         ns("42", "its");
         assert_eq!(told(), None);
         fs::remove_dir_all(&place).unwrap();
+    }
+
+    /// A file of root's that is on another mount than any browser's.
+    const ELSEWHERE: &str = "/proc/version";
+
+    #[test]
+    fn a_file_came_through_the_mount_it_was_opened_through() {
+        let made = Made::new();
+        let (one, other) = (made.proc().join("one"), made.proc().join("other"));
+        fs::write(&one, "").unwrap();
+        fs::write(&other, "").unwrap();
+        // Two files, and one: through one mount either way.
+        assert!(came_through_here(&one, &other));
+        assert!(came_through_here(&one, &one));
+        let elsewhere = Path::new(ELSEWHERE);
+        assert!(came_through_here(elsewhere, elsewhere));
+        assert!(!came_through_here(elsewhere, &one));
+        assert!(!came_through_here(&one, elsewhere));
+        // What cannot be opened came through none.
+        let none = made.proc().join("none");
+        assert!(!came_through_here(&none, &one));
+        assert!(!came_through_here(&one, &none));
+        assert!(!came_through_here(&none, &none));
     }
 
     #[test]

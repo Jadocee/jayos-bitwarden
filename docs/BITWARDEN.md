@@ -897,15 +897,21 @@ nothing else on the desktop changes. `fill-greeting` prints the address, and
 only where the helper answers.
 
 **Who is let in, the kernel says**: the same user, and a process that runs
-Firefox's or Zen's own file, one the person chose. The file has to be root's,
-in `/usr` or `/opt`, with every directory on the way there root's and nobody
-else's to write. That it is root's would not do alone: a file system of a
-person's own making can say that of any file, one in user space as well as an
-image that a file manager mounts for them. The process is held by a handle of
-the kernel's from the moment it came, not by its number, which could be another
-process's by then. Whatever else comes is let go at once, and goes on as if
-there were no accessibility bus: a program that the browser starts itself
-inherits the address, and is one of those.
+Firefox's or Zen's own file, one the person chose. The file has to be root's, in
+`/usr` or `/opt`, with every directory on the way there root's and nobody else's
+to write. That it is root's would not do alone: a file system of a person's own
+making can say that of any file, one in user space as well as an image that a
+file manager mounts for them. The process is held by a handle of the kernel's
+from the moment it came, not by its number, which could be another process's by
+then. And a browser that was upgraded while it ran still has its old file, which
+is at no path any more, so the kernel is asked which mount that file was opened
+through, and it has to be the one that the browser is on now. A program can have
+mounts of its own, put a file of root's, an interpreter for one, at the
+browser's path there, and hand it out to a process that has none. Its path, its
+owner and its mode are then a browser's, and its device can be. Whatever else
+comes is let go at once, and goes on as if there were no accessibility bus: a
+program that the browser starts itself inherits the address, and is one of
+those.
 
 **It listens for nothing. It asks.** To listen for the focus alone makes
 Firefox and Zen send every key that is pressed in them, and a listener that
