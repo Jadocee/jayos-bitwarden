@@ -341,6 +341,23 @@ could not open, "The decryption operation failed", and `unlock` showed the
 person that line. `wrong_master` knows both. **Run**: the real `bw`'s words for
 one, and each of them through `unlock`.
 
+**A sign-in brings the vault with it.** `bw login` syncs as it signs in, but
+now and then `bw` 2026.2.0 does not: its sync first asks whether the account is
+signed in, does not find the token it kept a moment before, and leaves the vault
+unfetched, with no word and no status for it. `login` and `apikey` answered
+`unlocked` all the same, over a vault that listed nothing until somebody
+synced. From 1.7.0 each looks in `bw`'s data file for when the account last
+synced, which takes 8 ms over 600 items, and syncs where it never has, before
+the offline key's note is looked for (below). That sign-in takes about three
+seconds longer. A sync that fails leaves it as it is. **Run**, in a box with no
+network, against a stand-in server: the real `bw` 2026.2.0 by itself, where one
+sign-in of fourteen was left without the vault; and `login` from 1.7.0 over it,
+two at a time on four cores, where `bw` left nine of forty-two so, and every one
+of the forty-two listed the vault's items straight after. And over a recording
+`bw`, `apikey` among them, each way the data file can say it, and say nothing.
+**Read**: `fullSync` in `default-sync.service.ts`, in the program
+`bitwarden-cli` 2026.2.0 installs.
+
 **Under `BW_NOINTERACTION`**, so that `bw` never waits on a prompt nobody can
 see: a choice of method, a code or a new device's check each answer at once
 with what was missing, where without it `bw` could sit on its prompt with the

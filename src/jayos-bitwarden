@@ -966,6 +966,29 @@ with_session() {
     BW_SESSION="$key" "$@"
 }
 
+# A SIGN-IN THAT FETCHED NOTHING. bw syncs as it signs in, but its sync first
+# asks whether the account is signed in, and now and then bw 2026.2.0 does not
+# find the token it kept a moment before, takes the account for signed out and
+# leaves the vault unfetched, with no word and no status for it (fullSync in
+# default-sync.service.ts, bitwarden/clients, read; ten sign-ins of fifty-six
+# against a server written for the test, run, most of them on a busy machine).
+# What it answered was good all the same, so the vault was said to be open and
+# listed nothing until somebody thought to sync, and arm_offline, which goes by
+# what the vault holds, could have let go of a key file whose note it had not
+# been given.
+#
+# When the account last synced is in bw's data file, which takes a few
+# milliseconds to read where asking bw for it takes a second. Synced here where
+# it never has been. A data file laid out in some other way says nothing of it,
+# and is left at that; and a sync that fails takes nothing from the sign-in,
+# since the next one asked for says why.
+NEVER_SYNCED='.global_account_activeAccountId as $id | ($id | type) == "string"
+    and (.["user_\($id)_sync_lastSync"] // "") == ""'
+first_sync() {
+    [[ "$(jq -r "$NEVER_SYNCED" "$(bw_data)" 2>/dev/null)" == true ]] || return 0
+    with_session bw sync >/dev/null 2>&1 </dev/null || true
+}
+
 # ── clipboard ────────────────────────────────────────────────────────────────
 
 scrub_cliphist() {
@@ -2620,6 +2643,7 @@ case "${1:-status}" in
         touch_session "$key" || { unset key; die_json "locked" true "$UNKEPT_WHY"; }
         arm_unlocks "$key"
         unset key
+        first_sync
         arm_offline
         answer unlocked
         ;;
@@ -2658,6 +2682,7 @@ case "${1:-status}" in
         touch_session "$key" || { unset key; die_json "locked" true "$UNKEPT_WHY"; }
         arm_unlocks "$key"
         unset key
+        first_sync
         arm_offline
         answer unlocked
         ;;

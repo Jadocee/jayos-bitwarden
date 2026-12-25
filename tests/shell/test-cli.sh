@@ -86,7 +86,7 @@ KNOBS=(BW_STATUS BW_ERR BW_KEY BW_RC BW_ITEM BW_NOTES BW_VALUE BW_LIST BW_LIST_F
        http_proxy https_proxy HTTPS_PROXY ALL_PROXY no_proxy BW_VAULT BW_VAULT_UNREAD
        NODE_OPTIONS BW_NODE BW_LEFT XDG_CONFIG_HOME BITWARDENCLI_APPDATA_DIR SUGGEST_HELPER SUGGEST_RC
        DBUS_SESSION_BUS_ADDRESS BW_MASTER_IS BW_SESSION AGAIN AGAIN_DIR CODE PERIOD DIGITS MASTER_GIVEN
-       NODE_REQUIRE BW_ITEM_REFUSED FILL_HELPER FILL_SOCKET FILL_GREETS)
+       NODE_REQUIRE BW_ITEM_REFUSED FILL_HELPER FILL_SOCKET FILL_GREETS BW_SYNC_FAILS)
 unset "${KNOBS[@]}" SSH_AGENT_PID
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/jayos-bitwarden-cli.XXXXXX")" || exit 2
@@ -276,7 +276,9 @@ case "$1 ${2:-}" in
                       fi
                       exit 0 ;;
     "logout "*)       exit 0 ;;
-    "sync "*)         [[ -n "${BW_ERR:-}" ]] && printf '%s\n' "$BW_ERR" >&2; exit "${BW_RC:-0}" ;;
+    "sync "*)         # BW_SYNC_FAILS, for a sync after a sign-in that did not fail.
+                      [[ -z "${BW_SYNC_FAILS:-}" ]] || { echo "Syncing failed: no answer."; echo "no answer" >&2; exit 1; }
+                      [[ -n "${BW_ERR:-}" ]] && printf '%s\n' "$BW_ERR" >&2; exit "${BW_RC:-0}" ;;
     "config server")  # With no address, the server bw is set to, as getOrSetServer
                       # says it: bitwarden.com where none is set.
                       [[ -z "${3:-}" ]] && { printf '%s\n' "${BW_SERVER:-https://bitwarden.com}"; exit 0; }
@@ -1478,6 +1480,55 @@ check "signed in, but a password that does not unlock: locked, said so" \
 run $'user.1234\n\npw\n' apikey
 check "a client id with no secret: refused before bw" "The client ID and secret are both needed.|" \
     "$(jq -r .message <<< "$OUT")|$(argv_of)"
+
+# A SIGN-IN THAT FETCHED NOTHING, which bw 2026.2.0 leaves now and then: when
+# the account last synced is not in its data file, and it is synced before the
+# answer. The files are laid out as that bw lays its own out.
+step "a sign-in that bw left without the vault is synced"
+SIGNED="$WORK/bwdata-signed"
+mkdir -p "$SIGNED"
+signed_in() { # signed_in <what the data file says beside the account>
+    printf '{"global_account_activeAccountId":"u-1","user_u-1_token_accessToken":"t"%s}' "$1" > "$SIGNED/data.json"
+    rm -f "$SESSION" "$MARK"
+}
+# The session the sync was run with.
+synced_with() { awk '/^argv: / { on = ($0 == "argv: sync") } /^session: / && on { print $2 }' "$BW_LOG"; }
+SIGNS="login a@b.c --passwordfile /dev/stdin --raw"
+export BITWARDENCLI_APPDATA_DIR="$SIGNED"
+signed_in ""
+BW_KEY="SESSIONKEY" run $'a@b.c\npw\n\n\n' login
+check "never synced: a sync after it, with the new key, and the answer as it was" \
+    "$SIGNS|sync|SESSIONKEY|unlocked" "$(argv_of)|$(synced_with)|$(jq -r .state <<< "$OUT")"
+signed_in ',"user_u-1_sync_lastSync":null'
+BW_KEY="SESSIONKEY" run $'a@b.c\npw\n\n\n' login
+check "  and so where it says null" "$SIGNS|sync" "$(argv_of)"
+signed_in ',"user_u-2_sync_lastSync":"2026-12-25T18:33:49.560Z"'
+BW_KEY="SESSIONKEY" run $'a@b.c\npw\n\n\n' login
+check "  and where another account's is the one that is there" "$SIGNS|sync" "$(argv_of)"
+signed_in ',"user_u-1_sync_lastSync":"2026-12-25T18:33:49.560Z"'
+BW_KEY="SESSIONKEY" run $'a@b.c\npw\n\n\n' login
+check "synced as it signed in: no second one" "$SIGNS" "$(argv_of)"
+for DATA_SAYS in '' '{' '[]' '{"activeUserId":"u-1"}' '{"global_account_activeAccountId":null}'; do
+    signed_in ""
+    printf '%s' "$DATA_SAYS" > "$SIGNED/data.json"
+    BW_KEY="SESSIONKEY" run $'a@b.c\npw\n\n\n' login
+    check "a data file that says nothing of it, '$DATA_SAYS': left at that" "$SIGNS|unlocked" "$(argv_of)|$(jq -r .state <<< "$OUT")"
+done
+signed_in ""
+BW_ERR="Login failed." BW_RC=1 run $'a@b.c\npw\n\n\n' login
+check "a sign-in refused: no sync" "$SIGNS|unauthenticated" "$(argv_of)|$(jq -r .state <<< "$OUT")"
+signed_in ""
+BW_STATUS='{"status":"locked"}' BW_KEY="APIKEYSESSION" run $'user.1234\ns3cret\npw\n' apikey
+check "an API key's sign-in: synced once it is unlocked, with the new key" \
+    "login --apikey|status|unlock --passwordfile /dev/stdin --raw|sync|APIKEYSESSION|unlocked" \
+    "$(argv_of)|$(synced_with)|$(jq -r .state <<< "$OUT")"
+signed_in ""
+BW_SYNC_FAILS=1 BW_KEY="SESSIONKEY" run $'a@b.c\npw\n\n\n' login
+check "a sync that fails takes nothing from the sign-in: open, and none of its words in the answer" \
+    "$SIGNS|sync|unlocked|null||SESSIONKEY" \
+    "$(argv_of)|$(jq -r '"\(.state)|\(.message)"' <<< "$OUT")|$ERRS|$(sed -n 2p "$SESSION" 2>/dev/null)"
+unset BITWARDENCLI_APPDATA_DIR
+rm -f "$SESSION" "$MARK"
 
 # UNLOCK'S REASONS. bw's own line, read apart from the key, where every
 # failure said "wrong password, or the vault is not logged in" -- a guess
@@ -3422,6 +3473,13 @@ else
         "$(grep -cF "$OFF_PRIV" "$ARGV_LOG")|$(jq -c .login "$NOTE")"
     BW_OFFLINE_KEYS=1 BW_KEY=KEY run $'hunter2\n' unlock
     check "  a second unlock makes no second" "1" "$(vault_count)"
+    # The note is looked for only once the vault has been fetched: over one
+    # that lists nothing yet, the key file would be let go of and a second made.
+    mkdir -p "$WORK/bwdata-signed"
+    printf '{"global_account_activeAccountId":"u-1"}' > "$WORK/bwdata-signed/data.json"
+    BITWARDENCLI_APPDATA_DIR="$WORK/bwdata-signed" BW_OFFLINE_KEYS=1 BW_KEY=KEY run $'a@b.c\nhunter2\n\n\n' login
+    check "  a sign-in bw left without the vault: synced before the note is read" "sync|get item made-1|1" \
+        "$(sed -n 's/^argv: //p' "$BW_LOG" | grep -x 'sync\|get item made-1' | head -n 2 | paste -sd '|' -)|$(vault_count)"
     BW_STATUS='{"status":"locked"}' run "" status
     check "status: ready" "false 0 ready" "$(reach_of)"
 
