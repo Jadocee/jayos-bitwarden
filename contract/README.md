@@ -30,7 +30,7 @@ vendors the same one (`docs/RELEASES.md`).
 |---|---|---|
 | `VERSION` | The schema of the files below: 1. A reader refuses a newer one. | hand |
 | `verbs.txt` | The verbs of `jayos-bitwarden`, in its dispatch's order. JayOS may run these and no others. | generated |
-| `status-keys.txt` | The keys of the objects `status`, `login`, `apikey`, `server`, `logout`, `unlock`, `lock`, and from 1.4.0 `pin-set`, `pin-clear`, `face-on` and `face-off`, print: `pinSet`, `pin`, `pinTries` and `face` last, from 1.4.0, and `offline`, `pendingKeys` and `offlineKey` after status's `server`, from 1.5.0. JayOS may read these and no others. | generated |
+| `status-keys.txt` | The keys of the objects `status`, `login`, `apikey`, `server`, `logout`, `unlock`, `lock`, and from 1.4.0 `pin-set`, `pin-clear`, `face-on` and `face-off`, print: `pinSet`, `pin`, `pinTries` and `face` last, from 1.4.0, `offline`, `pendingKeys` and `offlineKey` after status's `server`, from 1.5.0, and `early` and `open`, on the first line of `status --early` alone, from 1.6.0. JayOS may read these and no others. | generated |
 | `item-keys.txt` | The keys of each item in the array `list` prints, `organizationId`, `collectionIds` and `attachments`, from 1.4.0, and `pending` last, from 1.5.0. JayOS may read these and no others. | generated |
 | `trash-keys.txt` | From 1.4.0: the keys of each item in the array `trash` prints, `list`'s, `pending` among them from 1.5.0, and then `deletedDate`. JayOS may read these and no others. | generated |
 | `agent-keys.txt` | The keys of the object `agent` prints. JayOS may read these and no others. | generated |
@@ -57,6 +57,12 @@ runs each of them:
 - `state` is `unlocked`, `locked`, `unauthenticated`, `missing` or `unknown`,
   or, from `status` alone, another word `bw status` says, passed through as
   bw said it. `installed` is `false` with `missing` alone.
+- From 1.6.0 `status --early` prints two lines: `{"installed":true,
+  "early":true,"open":...}` with the PIN's and the face's four keys, before
+  `bw` is started, `open` being whether a session is held; then `status`'s
+  own object. A release before it reads no such word and prints that object
+  alone, as does a `status --early` with no `bw` or no `jq`, so a caller
+  tells the two apart by `early` and needs to ask no version.
 - With no `bw`, `status`, `login`, `apikey`, `server`, `logout` and `unlock`
   answer
   `{"installed":false,"state":"missing","message":"The Bitwarden CLI (bw) is not installed."}`;

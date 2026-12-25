@@ -7,7 +7,10 @@
 #                                       message saying why, when bw's own
 #                                       answer cannot be read; and from 1.5.0
 #                                       offline, pendingKeys and offlineKey:
-#                                       below, OFFLINE
+#                                       below, OFFLINE. With --early, from
+#                                       1.6.0, a line before it, printed
+#                                       before bw is asked anything: whether
+#                                       a session is held, as open
 #   jayos-bitwarden login               email, master password, two-step method
 #                                       and code on stdin, a line each. JSON:
 #                                       state "unlocked", or a message, and a
@@ -655,6 +658,20 @@ held_json() {
     face_held && can_face=true
     printf ',"pinSet":%s,"pin":%s,"pinTries":%s,"face":%s' \
         "$has_record" "$can_pin" "$(( PIN_LIMIT - $(pin_spent) ))" "$can_face"
+}
+
+# status --early's first line, printed before bw has been asked anything:
+# whether a session is held, so the vault is open, and which ways in there
+# are. bw takes a second or two to say whose vault it is, and a popup that
+# knows already can draw the field to unlock it with, or its search, now
+# rather than then. Only this command knows that the idle time has passed.
+# The answer proper follows on a line of its own, and is the one to go by: a
+# session can be held of a vault signed out by bw itself, whose word for that
+# comes with it. No secret is in it.
+early_line() {
+    local held=false
+    read_session >/dev/null && held=true
+    printf '{"installed":true,"early":true,"open":%s%s}\n' "$held" "$(held_json)"
 }
 
 # The session just unlocked, whichever way, kept where a PIN and a face can
@@ -2141,6 +2158,7 @@ case "${1:-status}" in
         # goes through as bw said it -- the page and the doctor quote it.
         command -v jq >/dev/null 2>&1 \
             || die_json "unknown" true "Could not read the vault state: jq is not installed."
+        [[ "${2:-}" == --early ]] && early_line
         raw=$(bw status 2>/dev/null)
         [[ -n "${raw//[[:space:]]/}" ]] \
             || die_json "unknown" true "Could not read the vault state: bw status printed nothing."

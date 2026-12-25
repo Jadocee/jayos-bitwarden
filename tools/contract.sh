@@ -317,7 +317,7 @@ generate() { # generate <dir>
     { header "The verbs of jayos-bitwarden, in /usr/bin, in its dispatch's order; with none it runs status." \
           "src/jayos-bitwarden's dispatch"
       printf '%s\n' "$verbs"; } > "$dir/verbs.txt"
-    { header "The keys of the objects jayos-bitwarden's JSON verbs print -- status, login, apikey, server, logout, unlock, lock, pin-set, pin-clear, face-on and face-off -- status's first, in the order they are named, the PIN's and the face's last. From 1.5.0 status's own include offline, pendingKeys and offlineKey." \
+    { header "The keys of the objects jayos-bitwarden's JSON verbs print -- status, login, apikey, server, logout, unlock, lock, pin-set, pin-clear, face-on and face-off -- status's first, in the order they are named, the PIN's and the face's last. From 1.5.0 status's own include offline, pendingKeys and offlineKey, and from 1.6.0 the first line of status --early includes early and open." \
           "the printf of status's arm, die_json, every other object starting with installed and held_json, in src/jayos-bitwarden"
       printf '%s\n' "$status"; } > "$dir/status-keys.txt"
     { header "The keys of each item in the array \`jayos-bitwarden list\` prints, in the order it prints them." \

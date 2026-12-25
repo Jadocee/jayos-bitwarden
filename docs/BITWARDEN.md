@@ -31,6 +31,7 @@ has answered*).
 | Verb | Reads | Prints |
 |---|---|---|
 | `status` | `bw status` | `{installed, state, email, lastSync, server}`, or `{installed, state, message}` where bw's answer cannot be read; from 1.5.0 `offline`, `pendingKeys` and `offlineKey` after `server` (below, *Offline*); from 1.4.0 each with `pinSet`, `pin`, `pinTries` and `face` after |
+| `status --early` | the session, then `bw status` | from 1.6.0, `{installed, early, open}` and the same four, before `bw` is asked anything, then `status`'s own answer on a line after it (below, *Whether the vault is open, before bw*) |
 | `login` | email, master password, two-step method and code on stdin, a line each | `{installed, state}`, or with `message`, and `reason` where the next step is a method or a code |
 | `apikey` | client id, client secret and master password on stdin | `{installed, state}`, or with `message` |
 | `server <url>` | the address | `{installed, state, server}` |
@@ -418,7 +419,7 @@ still unanswered then goes with the process. Its header says what each of
 those stands on. Nothing is loaded into a `bw` that is not a script for node,
 nor where the file is not there.
 
-The same calls end 0.9 to 2.3 s sooner each, whatever the machine, since the
+The same calls end 1.5 to 2.3 s sooner each, whatever the machine, since the
 time saved is a wait and not work. Measured with `bw` 2026.2.0 on Node 22
 against a stand-in for a server, with a made-up account, in a container with
 no network on four busy cores, in milliseconds to the end of each call:
@@ -452,6 +453,28 @@ longer or open a way to one:
 - **Node's compile cache** would save 0.2 to 0.3 s of processor time a call. It
   loads compiled code from a directory anything running as the person can
   write to, into the process that opens the vault.
+
+## Whether the vault is open, before bw
+
+`status` waits for `bw` to say whose vault it is, a second or two, and a popup
+opened over a locked vault drew nothing to unlock it with until then, though
+the account had not changed since it last asked. What it could not know is
+whether the vault was still open: the idle time passes with nothing said to
+anyone, and this command, which counts it, is the only one that knows.
+
+`status --early`, from 1.6.0, says so first. Its first line is printed before
+`bw` is started:
+
+    {"installed":true,"early":true,"open":false,"pinSet":true,"pin":true,"pinTries":5,"face":false}
+
+`open` is whether a session is held, read as every verb reads it, so one past
+its idle time is wiped then and is not open. The answer proper follows on a
+line of its own, the same as `status`'s, and is the one to go by: a vault
+signed out by `bw` in a terminal can leave a session here that opens nothing,
+and only `bw` says that. Neither line holds a secret. With no `bw`, or no
+`jq`, there is no early line, and the one that comes says why. **Run**: with
+no session, a live one and one past its time, each read while `bw` still
+waited; and without the word, or with another, the one line `status` prints.
 
 ## Copying, the clipboard and its history
 

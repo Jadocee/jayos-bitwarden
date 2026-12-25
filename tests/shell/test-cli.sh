@@ -1294,6 +1294,50 @@ BW_STATUS='{"status":"locked","userEmail":"a@b.c"}' run ""
 check "and status is what no verb at all runs" "locked|a@b.c|status" \
     "$(jq -r .state <<< "$OUT")|$(jq -r .email <<< "$OUT")|$(argv_of)"
 
+# --early: whether the vault is open, said before bw has been asked. The bw
+# here waits until the first line has been read, so a line that waited for bw
+# would never come.
+step "status --early says whether the vault is open before bw has answered"
+mkdir -p "$WORK/waits"
+printf '#!/usr/bin/env bash\nfor _ in $(seq 500); do [[ -e %q ]] && break; sleep 0.02; done\nexec %q "$@"\n' \
+    "$WORK/go" "$FAKE/bw" > "$WORK/waits/bw"
+chmod +x "$WORK/waits/bw"
+FIRST=""
+early() { # early: status --early's first line in $FIRST, read with bw still waiting, and all it said in $OUT
+    rm -f "$WORK/go"
+    : > "$WORK/out"
+    RUN_PATH="$WORK/waits:$FAKE:$SYS" run "" status --early &
+    for _ in $(seq 250); do
+        [[ -s "$WORK/out" ]] && break
+        sleep 0.02
+    done
+    FIRST=$(cat "$WORK/out")
+    : > "$WORK/go"
+    wait "$!"
+    OUT=$(cat "$WORK/out")
+}
+LOCKED_SAID='{"installed":true,"state":"locked","email":"a@b.c","lastSync":"","server":""'"$REACHED$HELD"'}'
+BW_STATUS='{"status":"locked","userEmail":"a@b.c"}' early
+check "no session: not open, with the ways in, while bw has said nothing" \
+    '{"installed":true,"early":true,"open":false'"$HELD"'}' "$FIRST"
+check "then the answer proper, on a line of its own, as status gives it" "$FIRST"$'\n'"$LOCKED_SAID" "$OUT"
+session_for 3600
+BW_STATUS='{"status":"locked","userEmail":"a@b.c"}' early
+check "a live session: open" '{"installed":true,"early":true,"open":true'"$HELD"'}' "$FIRST"
+check "and the key in neither line" "0" "$(grep -c KEY <<< "$OUT")"
+session_for -5
+BW_STATUS='{"status":"locked","userEmail":"a@b.c"}' early
+check "one past its idle time: not open, and the session gone" "false|absent" "$(jq -r .open <<< "$FIRST")|$(is_there "$SESSION")"
+rm -f "$SESSION"
+BW_STATUS='{"status":"locked","userEmail":"a@b.c"}' run "" status
+check "without it, the answer alone" "$LOCKED_SAID" "$OUT"
+BW_STATUS='{"status":"locked","userEmail":"a@b.c"}' run "" status --sooner
+check "and so with any other word" "$LOCKED_SAID" "$OUT"
+RUN_PATH="$(fake_without bw):$SYS" run "" status --early
+check "with no bw: missing, and nothing before it" "1|missing" "$(wc -l <<< "$OUT")|$(jq -r .state <<< "$OUT")"
+RUN_PATH="$(fake_without jq):$SYS_NOJQ" BW_STATUS='{"status":"locked"}' run "" status --early
+check "and with no jq" "$(unknown "jq is not installed")" "$OUT"
+
 # ── the sign-in ──────────────────────────────────────────────────────────────
 #
 # login and apikey, over a bw that writes down what it was given -- its argv,
@@ -3699,9 +3743,9 @@ check "every item list printed has item-keys.txt's keys, in its order" \
     "$(grep -E $'^list\t' "$WORK/corpus" | cut -f2- | jq -c '.[] | keys_unsorted' 2>/dev/null | sort -u | jq -r 'join(" ")')"
 check "agent's object has agent-keys.txt's" "$(contract_list agent-keys.txt | paste -sd' ' -)" \
     "$(grep -E $'^agent\t' "$WORK/corpus" | cut -f2- | jq -r 'keys_unsorted[]' 2>/dev/null | sort -u | paste -sd' ' -)"
-check "state is one of contract/README.md's words, or bw's own passed through" \
+check "state is one of contract/README.md's words, or bw's own passed through, in every answer but status --early's first line" \
     "locked migrating missing oddstate unauthenticated unknown unlocked" \
-    "$(grep -vE $'^(list|agent)\t' "$WORK/corpus" | cut -f2- | jq -r '.state' 2>/dev/null | sort -u | paste -sd' ' -)"
+    "$(grep -vE $'^(list|agent)\t' "$WORK/corpus" | cut -f2- | jq -r 'select(.early != true) | .state' 2>/dev/null | sort -u | paste -sd' ' -)"
 check "and reason is choose or twofactor, from login, or held, from logout" "login choose|login twofactor|logout held" \
     "$(while IFS=$'\t' read -r verb line; do
            r=$(jq -r '.reason // empty' <<< "$line" 2>/dev/null)
