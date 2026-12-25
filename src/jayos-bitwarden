@@ -156,6 +156,11 @@
 #                                       THE BROWSER EXTENSION'S FIRST SERVER
 #   jayos-bitwarden version             this package's version
 #
+# With --master last, and the master password on stdin, item, copy, reveal,
+# totp, totp-now, share, collections-set, attachment-save and ssh-add answer
+# for an item that asks for it again, which each of them otherwise refuses:
+# below, THE MASTER PASSWORD, ASKED FOR AGAIN.
+#
 # With no verb it answers status. The verbs that answer in JSON exit 0 whatever
 # they say, since what happened is in the answer, which the shell parses
 # whatever the status -- all but item, totp-now, edit, create, ssh-create,
@@ -165,7 +170,9 @@
 # answer when it cannot be reached.
 # The others exit 0 having done what they say, and otherwise non-zero with a
 # line saying why: on stderr, or on stdout for extension-server, whose one
-# line is its answer either way. An unknown verb is the usage on stderr, and 1.
+# line is its answer either way. Non-zero is 1, but for an item that asks for
+# the master password again, 3, and a wrong one given for it, 4. An unknown
+# verb is the usage on stderr, and 1.
 #
 # NO SECRET IN AN ARGUMENT, this command's or any program's it runs: /proc
 # shows every process's argv to every account on the machine. A secret comes
@@ -427,7 +434,7 @@ installed() { command -v bw >/dev/null 2>&1; }
 
 # LIB_DIR: ../lib/jayos-bitwarden/ from where this command really is, where
 # the package keeps the programs that are its own and no command of a
-# person's: the three helpers, and bw-ends.cjs. Never looked for on PATH, where
+# person's: the three helpers, bw-ends.cjs and bw-alone.cjs. Never looked for on PATH, where
 # a program of one of those names could be anybody's. Worked out once a run,
 # the first time the run needs one of them.
 unset LIB_DIR
@@ -455,16 +462,24 @@ lib_dir() {
 # And only where the file is there, since node ends at once over a --require
 # it cannot find.
 bw_ends() {
+    node_require bw-ends.cjs || return 0
+    export NODE_OPTIONS="$NODE_REQUIRE ${NODE_OPTIONS:-}"
+}
+# node_require <file>: in NODE_REQUIRE, the option that has bw's node load that
+# file of the package's, or status 1 where bw is no script for node or the
+# file is not there.
+unset NODE_REQUIRE
+NODE_REQUIRE=""
+node_require() {
     local first="" file
-    hash bw 2>/dev/null || return 0
+    hash bw 2>/dev/null || return 1
     IFS= read -r -n 64 first < "${BASH_CMDS[bw]}" 2>/dev/null
-    [[ "$first" == '#!'*node* ]] || return 0
-    lib_dir && [[ -r "$LIB_DIR/bw-ends.cjs" ]] || return 0
+    [[ "$first" == '#!'*node* ]] || return 1
+    lib_dir && [[ -r "$LIB_DIR/$1" ]] || return 1
     # In quotes, as NODE_OPTIONS takes a path with a space in it, with the two
     # characters that mean something inside them escaped.
     file="${LIB_DIR//\\/\\\\}"
-    file="${file//\"/\\\"}/bw-ends.cjs"
-    export NODE_OPTIONS="--require=\"$file\" ${NODE_OPTIONS:-}"
+    NODE_REQUIRE="--require=\"${file//\"/\\\"}/$1\""
 }
 (( ! NEEDS_STATE )) || bw_ends
 
@@ -620,7 +635,20 @@ settle_session() {
 # one of them (read_session).
 forget_session() {
     wipe_session
+    forget_checks 0
     forget_ssh_keys
+}
+
+# forget_checks <seconds>: the copies of bw's data file that a check of the
+# master password was killed over, made longer ago than that (THE MASTER
+# PASSWORD, ASKED FOR AGAIN, below): a minute, so that a check still running
+# keeps its own, or none at a lock and a sign-out, which leave nothing.
+forget_checks() {
+    local old made
+    for old in "$STATE_DIR"/again.*; do
+        [[ -d "$old" ]] && made=$(stat -c %Y -- "$old" 2>/dev/null) || continue
+        (( EPOCHSECONDS - made < $1 )) || rm -rf -- "${old:?}"
+    done
 }
 
 # ── a PIN or a face ──────────────────────────────────────────────────────────
@@ -1141,7 +1169,8 @@ ITEM_VIEW='
         fileName: (.fileName // ""),
         size: ((.size // 0) | tostring | tonumber? // 0),
         sizeName: (.sizeName // "")
-    }]
+    }],
+    reprompt: ((.reprompt // 0) != 0)
 }
 + (if .type == 1 then {login: {
     username: (.login.username // ""),
@@ -1467,7 +1496,9 @@ place_file() { # place_file <file> <path>: moved there, or status 1 where it is 
 # from 1.4.0 where it is kept -- the organisation it is in, "" for a personal
 # item, its collections -- and how many files are attached; and from 1.6.0
 # every address it has, each with the way it is matched, a number, or null for
-# the default: what suggest is asked with, below, SUGGESTIONS.
+# the default: what suggest is asked with, below, SUGGESTIONS; and from 1.7.0
+# whether it asks for the master password again, below, THE MASTER PASSWORD,
+# ASKED FOR AGAIN.
 # tools/contract.sh reads its keys for contract/item-keys.txt.
 ITEM_ROW='
 # An address with what is written before its host, `https://name:password@`,
@@ -1499,7 +1530,8 @@ def row($agent; $allowed): {
     collectionIds: [(.collectionIds // [])[] | strings],
     attachments: ((.attachments // []) | length),
     pending: false,
-    uris: [(.login.uris // [])[] | select((.uri // "") != "") | .match as $match | {uri: (.uri | bare($match)), match: $match}]
+    uris: [(.login.uris // [])[] | select((.uri // "") != "") | .match as $match | {uri: (.uri | bare($match)), match: $match}],
+    reprompt: ((.reprompt // 0) != 0)
 };'
 
 # ── suggestions ──────────────────────────────────────────────────────────────
@@ -2190,7 +2222,171 @@ upload_held() {
     (( LEFT == 0 ))
 }
 
+# ── the master password, asked for again ─────────────────────────────────────
+#
+# THE MASTER PASSWORD, ASKED FOR AGAIN. A person can mark an item, in any of
+# Bitwarden's apps, so that it asks for the master password again though the
+# vault is open: the item's `reprompt`, 1 for yes. bw keeps the mark and heeds
+# it nowhere (nothing under apps/cli in bitwarden/clients names it, read), so
+# `bw get password` gives such an item's password as it gives any other's,
+# and every verb here did the same. It is heeded here now, by the command that
+# hands the secret out and not by whatever drew the button, so that the
+# popup, the launcher and anything else that asks are held to it by one text.
+#
+# REPROMPT_VERBS are the verbs that hand out something of an item. Each
+# refuses an item so marked, saying so, with the status 3, unless its last
+# argument is --master. Then the first line of its stdin is the master
+# password, and a wrong one is refused with the status 4 before the item is
+# read at all. It is asked for every time: nothing here remembers that it was
+# right a moment ago, since the mark is for whoever comes to a keyboard its
+# owner has left, and what remembered it would be one more thing to find.
+#
+# What is not asked for: list and trash, which say of an item what
+# Bitwarden's own lists show; `copy` of a user name, as Bitwarden's apps have
+# it (copy-cipher-field.service.ts, read), and of an SSH key's public half and
+# fingerprint, which are made to be given away; and the verbs that change an
+# item and hand nothing of it out: edit, delete, archive, unarchive, restore,
+# move, attachment-add and attachment-delete. `item` is refused whole, since a
+# note's text is in what it prints, and Bitwarden's apps open no such item
+# before they are answered either.
+#
+# It guards an open vault from somebody at the keyboard, as a PIN and a face
+# do, and not from a program running as the person, which can ask bw itself.
+# tools/contract.sh reads the line for contract/reprompt.txt.
+REPROMPT_VERBS=(item copy reveal totp totp-now share collections-set attachment-save ssh-add)
+ASKS_WHY="This item asks for your master password again."
+
+# ASKS_FIRST, ahead of a jq program that reads one item: the program ends
+# there, with nothing printed and the status 42, which jq gives for nothing of
+# its own, where the item asks and $again says nobody has answered it. In jq,
+# so that nothing of the item has left the pipe by the time it is refused.
+ASKS_FIRST='if ((.reprompt // 0) != 0) and $again == 0 then ("" | halt_error(42)) else . end | '
+
+# AGAIN is 1 once the master password was given to this run and was right.
+unset AGAIN AGAIN_DIR CODE PERIOD DIGITS
+AGAIN=0
+ask_again() { echo "$ASKS_WHY" >&2; exit 3; }
+
+# HOW IT IS CHECKED: by bw, which unlocks a copy of its own data file with it.
+# The file itself is not unlocked again, since that would make a new session
+# key and leave every other run with one that opens nothing, and a popup that
+# closed meanwhile would leave the vault unlocked with a key nobody kept. It
+# is bw's to say, and not worked out here from what bw's file holds, since how
+# an account's key is made and kept is Bitwarden's to change.
+#
+# The copy is in a directory of this run's own beside the session, 0600 in
+# 0700, without what an unlock does not read (run, over bw 2026.2.0): the
+# vault's items, folders, collections and Sends, the vault's key as the
+# session seals it, and the account's refresh token. It goes before the run
+# answers, whatever stops it but a kill, whose copy the next check, lock or
+# sign-out takes away. The unlock's session key goes nowhere. It reaches no
+# server: an unlock may move an account to a stronger way of making its key,
+# on the server, and a copy that did that would leave the account's own data
+# file behind it. bw-alone.cjs has this bw's node connect to nothing, and
+# where bw is no script for node, the proxy it is given is a port nobody can
+# listen on.
+#
+# The item is asked for only once the password is known to be right. Asking
+# for both at once would save the second or so that takes, and would hold the
+# secret here for all the time the password was being checked.
+UNLOCK_DATA='if type == "object" then with_entries(select(.key
+        | test("_(ciphers|folder|collection|encryptedSend)_|^__PROTECTED__|_token_refreshToken$") | not)) else empty end'
+UNCHECKED_WHY="Your master password could not be checked"
+AGAIN_DIR=""
+forget_again() {
+    [[ -n "$AGAIN_DIR" && -d "$AGAIN_DIR" ]] && rm -rf -- "${AGAIN_DIR:?}"
+    AGAIN_DIR=""
+}
+# bw_alone <directory> <arg>...: bw over the data file in that directory, with
+# no session and reaching no server.
+bw_alone() {
+    local dir="$1" options="${NODE_OPTIONS:-}"
+    shift
+    node_require bw-alone.cjs && options="$NODE_REQUIRE $options"
+    env -u BW_SESSION BITWARDENCLI_APPDATA_DIR="$dir" BW_NOINTERACTION=true NODE_OPTIONS="$options" \
+        http_proxy=http://127.0.0.1:0 https_proxy=http://127.0.0.1:0 bw "$@"
+}
+# master_first: where --master was given, the password on stdin checked, and
+# the run ended with why where it is not right. Every verb of REPROMPT_VERBS
+# calls it once it knows the vault is open, and before it asks for the item.
+master_first() {
+    (( MASTER_GIVEN )) || return 0
+    local master="" data errf why rc=0 _
+    IFS= read -r -s master || true
+    [[ -n "$master" ]] || ask_again
+    forget_checks 60
+    trap forget_again EXIT
+    trap 'exit 1' HUP INT TERM
+    AGAIN_DIR=$(mktemp -d "$STATE_DIR/again.XXXXXX" 2>/dev/null) || { AGAIN_DIR=""; refuse "$UNCHECKED_WHY."; }
+    # bw writes the file in place, so it can be found half written. A copy
+    # that is not whole is no JSON, which jq says, and is made again.
+    data=$(bw_data)
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        jq -c "$UNLOCK_DATA" "$data" > "$AGAIN_DIR/data.json" 2>/dev/null && [[ -s "$AGAIN_DIR/data.json" ]] && break
+        sleep 0.1
+    done
+    [[ -s "$AGAIN_DIR/data.json" ]] || refuse "$UNCHECKED_WHY, since bw's data file could not be read."
+    errf=$(reason_file)
+    bw_alone "$AGAIN_DIR" unlock --passwordfile /dev/stdin --raw >/dev/null 2>"$errf" < <(printf '%s\n' "$master") || rc=$?
+    unset master
+    forget_again
+    trap - EXIT HUP INT TERM
+    if (( rc != 0 )); then
+        why=$(reason_in "$errf")
+        wrong_master "$why" && { echo "$WRONG_MASTER_WHY" >&2; exit 4; }
+        refuse "$UNCHECKED_WHY${why:+: $why}"
+    fi
+    [[ -f "$errf" ]] && rm -f "$errf"
+    AGAIN=1
+}
+
+# mark_heeded <id>: for a verb whose own bw command reads the item, the item
+# asked for first, for its mark alone, and the run ended where it asks or
+# where bw does not say. Nothing is asked where the password was given and
+# right, since the answer would change nothing.
+mark_heeded() {
+    (( ! AGAIN )) || return 0
+    local errf rc=0
+    errf=$(reason_file)
+    with_session bw get item "$1" 2>"$errf" </dev/null \
+        | jq -e --argjson again 0 "$ASKS_FIRST"'type == "object"' >/dev/null 2>&1 || rc=$?
+    (( rc != 42 )) || { [[ -f "$errf" ]] && rm -f "$errf"; ask_again; }
+    (( rc == 0 )) || bw_refused "$errf"
+    [[ -f "$errf" ]] && rm -f "$errf"
+    return 0
+}
+
+# code_of <id>: the item's code in CODE, and its period and digits in PERIOD
+# and DIGITS, through TOTP_PARAMS, which lets only the two numbers out of jq;
+# or bw's own status where it gives no code. The item and the code are asked
+# at once, each a bw that takes half a second to start, and the code is kept
+# only once the item is read and does not ask, or was answered.
+CODE="" PERIOD="" DIGITS=""
+code_of() {
+    local said fd rc=0
+    exec {fd}< <(with_session bw get item "$1" 2>/dev/null </dev/null \
+        | jq -r --argjson again "$AGAIN" 'if ((.reprompt // 0) != 0) and $again == 0 then "asks" else ('"$TOTP_PARAMS"') end' 2>/dev/null)
+    CODE=$(exec {fd}<&-; with_session bw get totp "$1" 2>/dev/null </dev/null) || rc=$?
+    said=$(cat <&"$fd") || said=""
+    exec {fd}<&-
+    [[ "$said" != asks ]] || { CODE=""; ask_again; }
+    read -r PERIOD DIGITS <<<"$said" || true
+    [[ "$PERIOD" =~ ^[0-9]+$ && "$DIGITS" =~ ^[0-9]+$ && -n "$CODE" ]] && (( rc == 0 )) && return 0
+    CODE=""
+    (( rc != 0 )) || rc=1
+    return "$rc"
+}
+
 # ── commands ─────────────────────────────────────────────────────────────────
+
+# --master, taken off the end of the words of a verb that heeds the mark, so
+# that each arm below reads its own as it always has.
+unset MASTER_GIVEN
+MASTER_GIVEN=0
+if (( $# > 1 )) && [[ "${!#}" == --master && " ${REPROMPT_VERBS[*]} " == *" $1 "* ]]; then
+    MASTER_GIVEN=1
+    set -- "${@:1:$#-1}"
+fi
 
 # Every verb but version and suggest, which make nothing, finds the key where
 # its setting keeps it, and the sealed session and the face's key where theirs
@@ -2710,8 +2906,16 @@ case "${1:-status}" in
         id="${2:-}"
         id_ok "$id" || { echo "usage: $(basename "$0") item <id>" >&2; exit 1; }
         read_session >/dev/null || refuse "$LOCKED_WHY"
+        master_first
         errf=$(reason_file)
-        view=$(with_session bw get item "$id" 2>"$errf" </dev/null | jq -c "$ITEM_VIEW" 2>/dev/null) || view=""
+        rc=0
+        view=$(with_session bw get item "$id" 2>"$errf" </dev/null \
+                | jq -c --argjson again "$AGAIN" "$ASKS_FIRST$ITEM_VIEW" 2>/dev/null) || rc=$?
+        if (( rc == 42 )); then
+            [[ -f "$errf" ]] && rm -f "$errf"
+            ask_again
+        fi
+        (( rc == 0 )) || view=""
         if [[ -z "$view" ]]; then
             why=$(reason_in "$errf")
             refuse "${why:-bw did not say why}"
@@ -2726,37 +2930,49 @@ case "${1:-status}" in
         [[ -n "$id" ]] || { echo "usage: $(basename "$0") copy <id> <field>" >&2; exit 1; }
         read_session >/dev/null || { echo "$LOCKED_WHY" >&2; exit 1; }
 
-        # A login's three through bw get's own names, and a note's text; a
-        # card's number and code and an identity's email have no name of
-        # bw get's, so they are read out of the item, in the pipe alone, and
-        # so is a custom field, text or hidden, by its name: the first of
-        # that name, as the item lists them.
+        # A user name through bw get's own word for it, and a code through
+        # code_of. The rest are read out of the item, in the pipe alone,
+        # where its mark is read with them (THE MASTER PASSWORD, ASKED FOR
+        # AGAIN, above), and so is a custom field, text or hidden, by its
+        # name: the first of that name, as the item lists them.
         name=""
+        asks="$ASKS_FIRST"
         case "$field" in
-            password|username|totp|notes)
-                path="" ;;
+            username|totp) path="" ;;
+            password) path=".login.password" ;;
+            notes) path=".notes" ;;
             number|code) path=".card.$field" ;;
             email) path=".identity.email" ;;
-            publickey) path=".sshKey.publicKey" ;;
-            fingerprint) path=".sshKey.keyFingerprint" ;;
+            publickey) path=".sshKey.publicKey"; asks="" ;;
+            fingerprint) path=".sshKey.keyFingerprint"; asks="" ;;
             field:?*)
                 name="${field#field:}"
                 path='first((.fields // [])[] | select(.name == $name and (.type == 0 or .type == 1)) | .value | strings)' ;;
             *) echo "The field must be password, username, totp, notes, number, code, email, publickey, fingerprint or field:<name>." >&2; exit 1 ;;
         esac
 
+        # The master password, where it was given, for what asks for it.
+        [[ "$field" == username || -z "$asks" ]] || master_first
+
         # Captured into a variable rather than piped through a file, and never
         # echoed. The subshell keeps it out of the parent's environment.
+        rc=0
         if [[ "$id" == held-* ]]; then
             # A held key's public half and fingerprint, the two a held key
             # can give before it is uploaded (HELD KEYS, above).
             [[ "$field" == publickey || "$field" == fingerprint ]] \
                 || refuse "A held SSH key gives its publickey or fingerprint until it is uploaded."
             value=$(item_of "$id" | jq -r "$path // empty" 2>/dev/null)
+        elif [[ "$field" == totp ]]; then
+            code_of "$id"
+            value="$CODE"
+            CODE=""
         elif [[ -z "$path" ]]; then
             value=$(with_session bw get "$field" "$id" 2>/dev/null)
         else
-            value=$(with_session bw get item "$id" 2>/dev/null | jq -r --arg name "$name" "$path // empty" 2>/dev/null)
+            value=$(with_session bw get item "$id" 2>/dev/null \
+                    | jq -r --arg name "$name" --argjson again "$AGAIN" "$asks$path // empty" 2>/dev/null) || rc=$?
+            (( rc != 42 )) || ask_again
         fi
         if [[ -z "$value" ]]; then
             if [[ -n "$name" ]]; then
@@ -2816,8 +3032,13 @@ case "${1:-status}" in
                 path='first((.fields // [])[] | select(.name == $name and (.type == 0 or .type == 1 or .type == 2)) | .value | strings)' ;;
             *) refuse "The field must be password, totp, number, code, privatekey or field:<name>." ;;
         esac
-        if ! with_session bw get item "$id" 2>/dev/null </dev/null \
-                | jq -je --arg name "$name" "($path) | strings | select(. != \"\") | . + \"\\n\"" 2>/dev/null; then
+        master_first
+        rc=0
+        with_session bw get item "$id" 2>/dev/null </dev/null \
+            | jq -je --arg name "$name" --argjson again "$AGAIN" \
+                "$ASKS_FIRST($path) | strings | select(. != \"\") | . + \"\\n\"" 2>/dev/null || rc=$?
+        (( rc != 42 )) || ask_again
+        if (( rc != 0 )); then
             [[ -n "$name" ]] && refuse "That item has no field named $name."
             refuse "That item has no $field saved."
         fi
@@ -2826,33 +3047,29 @@ case "${1:-status}" in
     totp)
         installed || exit 1
         read_session >/dev/null || { echo "$LOCKED_WHY" >&2; exit 1; }
-        with_session bw get totp "${2:-}" 2>/dev/null
+        master_first
+        code_of "${2:-}" || exit $?
+        printf '%s\n' "$CODE"
+        CODE=""
         ;;
 
     totp-now)
-        # The code with what a countdown needs: its period and digits from
-        # the item's key, through TOTP_PARAMS, which lets only the two
-        # numbers out of jq, and the seconds left in this period. The item
-        # and the code are asked at once, each a bw that takes half a second
-        # to start. The code goes out through printf, never jq's arguments,
-        # and is a code's letters and digits alone, so it needs no escaping.
+        # The code with what a countdown needs: its period and digits, as
+        # code_of has them, and the seconds left in this period. The code goes
+        # out through printf, never jq's arguments, and is a code's letters
+        # and digits alone, so it needs no escaping.
         installed || exit 1
         id="${2:-}"
         id_ok "$id" || { echo "usage: $(basename "$0") totp-now <id>" >&2; exit 1; }
         read_session >/dev/null || refuse "$LOCKED_WHY"
-        exec {params_fd}< <(with_session bw get item "$id" 2>/dev/null </dev/null | jq -r "$TOTP_PARAMS" 2>/dev/null)
-        code=$(exec {params_fd}<&-; with_session bw get totp "$id" 2>/dev/null </dev/null) || code=""
-        params=$(cat <&"$params_fd") || params=""
-        exec {params_fd}<&-
-        period="" digits=""
-        read -r period digits <<<"$params" || true
-        if [[ ! "$period" =~ ^[0-9]+$ || ! "$digits" =~ ^[0-9]+$ || ! "$code" =~ ^[0-9A-Z]+$ ]]; then
-            unset code
+        master_first
+        if ! code_of "$id" || [[ ! "$CODE" =~ ^[0-9A-Z]+$ ]]; then
+            CODE=""
             refuse "That item has no TOTP saved."
         fi
         now=$(date +%s)
-        printf '{"code":"%s","period":%s,"remaining":%s,"digits":%s}\n' "$code" "$period" "$(( period - now % period ))" "$digits"
-        unset code
+        printf '{"code":"%s","period":%s,"remaining":%s,"digits":%s}\n' "$CODE" "$PERIOD" "$(( PERIOD - now % PERIOD ))" "$DIGITS"
+        CODE=""
         ;;
 
     sync)
@@ -3137,6 +3354,8 @@ case "${1:-status}" in
         done
         read_session >/dev/null || refuse "$LOCKED_WHY"
         need_server
+        master_first
+        mark_heeded "$id"
         if [[ "$verb_name" == share ]]; then
             verb=(move "$id" "$org")
         else
@@ -3197,6 +3416,8 @@ case "${1:-status}" in
         path=$(realpath -m -- "$4")
         [[ ! -e "$path" && ! -L "$path" ]] || refuse "There is a file at $path already, so nothing was saved."
         [[ -d "${path%/*}/" ]] || refuse "There is no directory ${path%/*} to save into."
+        master_first
+        mark_heeded "$id"
         save_dir_in "${path%/*}/" || refuse "Nothing can be written in ${path%/*}."
         errf=$(reason_file)
         if ! with_session env BW_NOINTERACTION=true bw get attachment "$attachment" --itemid "$id" \
@@ -3230,8 +3451,13 @@ case "${1:-status}" in
         [[ -n "$sock" ]] || { echo "No SSH agent is running in this session, so start one with: systemctl --user enable --now gcr-ssh-agent.socket." >&2; exit 1; }
 
         # The public half first, on its own: it names the key to the agent
-        # when the lock removes it, and says whether the item is an SSH key.
-        pub=$(item_of "$id" | jq -r '.sshKey.publicKey // empty' 2>/dev/null)
+        # when the lock removes it, and says whether the item is an SSH key,
+        # and the item's mark is read with it, before the private half is
+        # asked for.
+        master_first
+        rc=0
+        pub=$(item_of "$id" | jq -r --argjson again "$AGAIN" "$ASKS_FIRST"'.sshKey.publicKey // empty' 2>/dev/null) || rc=$?
+        (( rc != 42 )) || ask_again
         [[ -n "$pub" ]] || { echo "That item is not an SSH key." >&2; exit 1; }
 
         # NO LIFETIME (ssh-add -t). It was the idle lock's seconds, counted

@@ -10,7 +10,7 @@
 # is missing, or jq, which runs ITEM_VIEW -- which is not the same answer as
 # "current".
 #
-# Twenty-one files are made here, from the code and never by hand: a contract
+# Twenty-two files are made here, from the code and never by hand: a contract
 # written by hand beside the code would be a second description of it, and the
 # two would drift. verbs.txt from the dispatch of src/jayos-bitwarden;
 # status-keys.txt from the objects its JSON verbs print, status's own first,
@@ -35,7 +35,9 @@
 # socket, and from 1.4.0 the PIN's record, count and sealed session, the
 # mark that bw may hold the vault's key and the Downloads a Send is saved
 # into; lock-on.txt from the words the command takes for BW_LOCK_ON,
-# LOCK_ON_WORDS; steps.txt from packaging/steps.sh's dispatch; and
+# LOCK_ON_WORDS; reprompt.txt from the verbs that heed an item's mark to ask
+# for the master password again, REPROMPT_VERBS; steps.txt from
+# packaging/steps.sh's dispatch; and
 # suggest-ask-keys.txt, suggest-keys.txt and suggest-words.txt from the types
 # of sm/suggest/src/rule.rs, the helper suggest hands its stdin to: what is
 # asked, what is answered, and the words an answer is made of.
@@ -278,6 +280,12 @@ lock_on_words() { # lock_on_words <code>
     sed -n -E 's/^LOCK_ON_WORDS=\(([a-z ]+)\)$/\1/p' <<<"$1" | tr ' ' '\n' | grep -v '^$'
 }
 
+# The verbs that ask for the master password again for an item that asks, and
+# take it with --master, from the one line that lists them, in its order.
+reprompt_verbs() { # reprompt_verbs <code>
+    sed -n -E 's/^REPROMPT_VERBS=\(([a-z -]+)\)$/\1/p' <<<"$1" | tr ' ' '\n' | grep -v '^$'
+}
+
 # The keys of a Rust struct as serde reads or writes them, as paths, in its
 # own order: a field that is another struct of the file, or a list of one, as
 # the paths under it, items[].uris[].match.
@@ -308,7 +316,7 @@ rust_words() { # rust_words <code> <enum> <key>
 }
 
 generate() { # generate <dir>
-    local dir=$1 text verbs status item agent detail totp sm_status sm_item reads words steps
+    local dir=$1 text verbs status item agent detail totp sm_status sm_item reads words again steps
     local folder organization collection send trash made received rule ask_keys said words_said kind
     text=$(code "$CLI")
     verbs=$(dispatch "$text")
@@ -344,6 +352,8 @@ generate() { # generate <dir>
     reads=$(runtime "$text") || exit 1
     words=$(lock_on_words "$text")
     [[ -n "$words" ]] || die "read no LOCK_ON_WORDS from src/jayos-bitwarden"
+    again=$(reprompt_verbs "$text")
+    [[ -n "$again" ]] || die "read no REPROMPT_VERBS from src/jayos-bitwarden"
     steps=$(sed -n -E 's/^    ([a-z]+)\)[[:space:]]+step_[a-z]+.*;;$/\1/p' "$STEPS")
     [[ -n "$steps" ]] || die "read no verbs from packaging/steps.sh's dispatch"
     rule=$(sed -E '/^[[:space:]]*\/\//d' "$RULE")
@@ -459,11 +469,17 @@ generate() { # generate <dir>
       printf '%s\n' "# process it is given; where that is a Firefox, or one built from it, two files of the"
       printf '%s\n' "# profile it holds open, sessionstore-backups/recovery.jsonlz4 and places.sqlite, with the"
       printf '%s\n' "# latter's log; and where accessibility is on already, the accessibility bus, whose address"
-      printf '%s\n' "# it asks of the bus DBUS_SESSION_BUS_ADDRESS names."
+      printf '%s\n' "# it asks of the bus DBUS_SESSION_BUS_ADDRESS names. From 1.7.0: again.XXXXXX, a directory"
+      printf '%s\n' "# mktemp makes in \$RUN/bitwarden for as long as a master password given for an item that asks"
+      printf '%s\n' "# for it again is checked, 0700, with a copy of bw's data file, 0600 and without the vault's"
+      printf '%s\n' "# items, which bw unlocks there; the next check removes one that a kill left."
       printf '%s\n' "$reads"; } > "$dir/runtime.txt"
     { header "The words jayos-bitwarden takes for BW_LOCK_ON, when the vault locks by itself, the first the default, which any other word is read as." \
           "LOCK_ON_WORDS in src/jayos-bitwarden"
       printf '%s\n' "$words"; } > "$dir/lock-on.txt"
+    { header "The verbs that hand out something of an item, and refuse with the status 3 one that asks for the master password again, unless --master is their last argument and the master password is on stdin." \
+          "REPROMPT_VERBS in src/jayos-bitwarden"
+      printf '%s\n' "$again"; } > "$dir/reprompt.txt"
     { header "The verbs of packaging/steps.sh, which JayOS's recipe calls, with their arguments." \
           "packaging/steps.sh's dispatch"
       local v
@@ -477,7 +493,7 @@ generate "$WORK/new"
 
 if [[ "${1:-}" == --write ]]; then
     cp "$WORK/new"/*.txt "$OUT/" || die "could not write contract/"
-    echo "  contract/: verbs.txt, status-keys.txt, item-keys.txt, agent-keys.txt, item-detail-keys.txt, folder-keys.txt, organization-keys.txt, collection-keys.txt, send-keys.txt, trash-keys.txt, send-made-keys.txt, send-received-keys.txt, totp-keys.txt, sm-status-keys.txt, sm-item-keys.txt, runtime.txt, lock-on.txt, suggest-ask-keys.txt, suggest-keys.txt, suggest-words.txt and steps.txt rewritten"
+    echo "  contract/: verbs.txt, status-keys.txt, item-keys.txt, agent-keys.txt, item-detail-keys.txt, folder-keys.txt, organization-keys.txt, collection-keys.txt, send-keys.txt, trash-keys.txt, send-made-keys.txt, send-received-keys.txt, totp-keys.txt, sm-status-keys.txt, sm-item-keys.txt, runtime.txt, lock-on.txt, reprompt.txt, suggest-ask-keys.txt, suggest-keys.txt, suggest-words.txt and steps.txt rewritten"
     exit 0
 fi
 [[ -z "${1:-}" ]] || { echo "usage: tools/contract.sh [--write]" >&2; exit 2; }

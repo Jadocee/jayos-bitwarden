@@ -14,6 +14,7 @@ attachments[].id
 attachments[].fileName
 attachments[].size
 attachments[].sizeName
+reprompt
 login
 login.username
 login.uris

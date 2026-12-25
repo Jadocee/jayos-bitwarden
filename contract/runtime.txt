@@ -47,7 +47,10 @@
 # process it is given; where that is a Firefox, or one built from it, two files of the
 # profile it holds open, sessionstore-backups/recovery.jsonlz4 and places.sqlite, with the
 # latter's log; and where accessibility is on already, the accessibility bus, whose address
-# it asks of the bus DBUS_SESSION_BUS_ADDRESS names.
+# it asks of the bus DBUS_SESSION_BUS_ADDRESS names. From 1.7.0: again.XXXXXX, a directory
+# mktemp makes in $RUN/bitwarden for as long as a master password given for an item that asks
+# for it again is checked, 0700, with a copy of bw's data file, 0600 and without the vault's
+# items, which bw unlocks there; the next check removes one that a kill left.
 env BW_IDLE_LOCK
 env BW_LOCK_ON
 env BW_CLIPBOARD_SECONDS

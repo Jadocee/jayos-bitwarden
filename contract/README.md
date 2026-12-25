@@ -32,10 +32,10 @@ vendors the same one (`docs/RELEASES.md`).
 | `VERSION` | The schema of the files below: 1. A reader refuses a newer one. | hand |
 | `verbs.txt` | The verbs of `jayos-bitwarden`, in its dispatch's order. JayOS may run these and no others. | generated |
 | `status-keys.txt` | The keys of the objects `status`, `login`, `apikey`, `server`, `logout`, `unlock`, `lock`, and from 1.4.0 `pin-set`, `pin-clear`, `face-on` and `face-off`, print: `pinSet`, `pin`, `pinTries` and `face` last, from 1.4.0, `offline`, `pendingKeys` and `offlineKey` after status's `server`, from 1.5.0, and `early` and `open`, on the first line of `status --early` alone, from 1.6.0. JayOS may read these and no others. | generated |
-| `item-keys.txt` | The keys of each item in the array `list` prints, `organizationId`, `collectionIds` and `attachments`, from 1.4.0, `pending`, from 1.5.0, and `uris` last, from 1.6.0. JayOS may read these and no others. | generated |
-| `trash-keys.txt` | From 1.4.0: the keys of each item in the array `trash` prints, `list`'s, `pending` among them from 1.5.0 and `uris` from 1.6.0, and then `deletedDate`. JayOS may read these and no others. | generated |
+| `item-keys.txt` | The keys of each item in the array `list` prints, `organizationId`, `collectionIds` and `attachments`, from 1.4.0, `pending`, from 1.5.0, `uris`, from 1.6.0, and `reprompt` last, from 1.7.0. JayOS may read these and no others. | generated |
+| `trash-keys.txt` | From 1.4.0: the keys of each item in the array `trash` prints, `list`'s, `pending` among them from 1.5.0, `uris` from 1.6.0 and `reprompt` from 1.7.0, and then `deletedDate`. JayOS may read these and no others. | generated |
 | `agent-keys.txt` | The keys of the object `agent` prints. JayOS may read these and no others. | generated |
-| `item-detail-keys.txt` | The keys of the object `item` prints, as paths -- `login.username`, `fields[].name` -- in its order: `login`, `card`, `identity` and `sshKey` and the keys under each only for an item of that kind. JayOS may read these and no others. | generated |
+| `item-detail-keys.txt` | The keys of the object `item` prints, as paths -- `login.username`, `fields[].name` -- in its order: `login`, `card`, `identity` and `sshKey` and the keys under each only for an item of that kind, and `reprompt` for every one from 1.7.0. JayOS may read these and no others. | generated |
 | `totp-keys.txt` | The keys of the object `totp-now` prints. JayOS may read these and no others. | generated |
 | `folder-keys.txt` | From 1.4.0: the keys of each folder in the array `folders` prints. JayOS may read these and no others. | generated |
 | `organization-keys.txt` | From 1.4.0: the keys of each organisation in the array `organizations` prints. JayOS may read these and no others. | generated |
@@ -50,8 +50,9 @@ vendors the same one (`docs/RELEASES.md`).
 | `sm-item-keys.txt` | The keys of each secret in the array `sm-list` prints, never a value. JayOS may read these and no others. | generated |
 | `runtime.txt` | What the command reads and writes: the variables it reads, `BW_SM_SERVER` among them from 1.3.0 and `BW_PIN_AFTER_RESTART`, `BW_FACE`, `BW_FACE_SERVICE` and `XDG_DOWNLOAD_DIR` from 1.4.0, and `NODE_OPTIONS`, handed on to `bw`, and `BITWARDENCLI_APPDATA_DIR` and `XDG_CONFIG_HOME`, where bw's data file is, from 1.6.0, what `suggest`'s helper reads, said in its header, the session and the SSH keys' public halves under the runtime directory, the session kept under the person's state directory under `never`, from 1.4.0 the PIN's record, its count, the sealed session in either place and the mark that bw may hold the vault's key, and Downloads, the browser extension's managed-storage file, `authorized_keys` and gcr's agent socket, with the keyring item the Secrets Manager's token is kept in, and from 1.4.0 the kernel keyring's key a face's session is held in, said in its header. JayOS's doctor checks the session's path and mode there, and its `bitwarden.sh` wipes a session left there when this package is not installed. | generated |
 | `lock-on.txt` | The words `BW_LOCK_ON` takes, the first the default, which any other word is read as. JayOS may hand these and no others, and reads the installed package's copy to know which it keeps: a package with no `lock-on.txt`, 1.0.0, keeps `idle`, `screen` and `restart`. | generated |
+| `reprompt.txt` | From 1.7.0: the verbs that hand out something of an item, and refuse one that asks for the master password again unless `--master` is their last word. JayOS may give `--master` to these and no others, and only where the installed package has this file. | generated |
 | `steps.txt` | The verbs of `packaging/steps.sh` and their arguments: everything JayOS's recipe calls. | generated |
-| `files.txt` | Every path the package installs, relative to `/`, the unlock helper among them from 1.4.0, and `bw-ends.cjs` and the suggestion helper from 1.6.0. JayOS reads it for where the command is; `tests/shell/test-packaging.sh` holds `steps.sh package` to it exactly, both ways. | hand |
+| `files.txt` | Every path the package installs, relative to `/`, the unlock helper among them from 1.4.0, `bw-ends.cjs` and the suggestion helper from 1.6.0, and `bw-alone.cjs` from 1.7.0. JayOS reads it for where the command is; `tests/shell/test-packaging.sh` holds `steps.sh package` to it exactly, both ways. | hand |
 
 ## What else JayOS may rely on
 
@@ -222,6 +223,20 @@ runs each of them:
   the item has, each `{"uri","match"}`, `match` Bitwarden's number for how it
   is to be matched, 0 to 5, or `null` for the default; empty for an item with
   none. `uri` is the first of them, as it was.
+- From 1.7.0, `reprompt` (`docs/BITWARDEN.md`, *An item that asks for the
+  master password again*). It is `true` in `list`'s and `trash`'s rows and in
+  `item`'s object for an item marked, in any of Bitwarden's apps, to ask for
+  the master password before anything of it is handed out. Each verb of
+  `reprompt.txt` refuses such an item with nothing on stdout, `This item asks
+  for your master password again.` on stderr and the status 3; and with
+  `--master` as its last word reads the master password from the first line of
+  stdin, checks it before it asks for the item, and then answers as for any
+  other. A wrong one is `That is not the master password for this account.`
+  and 4, an empty one 3 as with none, and one that could not be checked a
+  sentence and 1. Nothing is remembered, so it is asked for each time, and
+  JayOS holds what was typed no longer than the call. `copy` of `username`,
+  `publickey` and `fingerprint` never asks. A package without `reprompt.txt`,
+  1.6.0, hands such an item out as any other and prints no `reprompt`.
 - `edit` takes `name`, `notes`, `favorite`, `login`'s `username`,
   `password`, `totp` and `uris`, `card`'s `cardholderName`, `brand`,
   `expMonth`, `expYear`, `number` and `code`, `identity`'s keys as `item`

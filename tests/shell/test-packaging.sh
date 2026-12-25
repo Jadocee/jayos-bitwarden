@@ -40,9 +40,9 @@ STEPS="$ROOT/packaging/steps.sh"
 RECIPE="$ROOT/packaging/arch/PKGBUILD"
 FILES="$ROOT/contract/files.txt"
 CLI="$ROOT/src/jayos-bitwarden"
-ENDS="$ROOT/src/bw-ends.cjs"
+PRELOADS=("$ROOT/src/bw-ends.cjs" "$ROOT/src/bw-alone.cjs")
 SM="$ROOT/sm"
-for f in "$STEPS" "$RECIPE" "$FILES" "$CLI" "$ENDS" "$ROOT/VERSION" "$ROOT/LICENSE" "$ROOT/contract/steps.txt" \
+for f in "$STEPS" "$RECIPE" "$FILES" "$CLI" "${PRELOADS[@]}" "$ROOT/VERSION" "$ROOT/LICENSE" "$ROOT/contract/steps.txt" \
          "$SM/Cargo.toml" "$SM/Cargo.lock"; do
     [[ -r "$f" ]] || { echo "test-packaging not exercised: cannot read ${f#"$ROOT"/}" >&2; exit 2; }
 done
@@ -100,7 +100,7 @@ TREE="$WORK/tree"
 mkdir -p "$TREE/src"
 cp -R "$ROOT/packaging" "$ROOT/contract" "$TREE/"
 cp "$ROOT/LICENSE" "$ROOT/VERSION" "$TREE/"
-cp -p "$CLI" "$ENDS" "$TREE/src/"
+cp -p "$CLI" "${PRELOADS[@]}" "$TREE/src/"
 # The helper's sources, and not what cargo built here.
 mkdir -p "$TREE/sm"
 cp "$SM/Cargo.toml" "$SM/Cargo.lock" "$TREE/sm/"
@@ -176,21 +176,25 @@ MISSING=$(comm -23 <(printf '%s\n' "$WANT") <(printf '%s\n' "$GOT"))
 [[ -n "$MISSING" ]] && printf '         listed, not installed: %s\n' "${MISSING//$'\n'/ }"
 check "the command and the three helpers are 755, everything else 644" "755|755 755 755|" \
     "$(stat -c %a "$PKG"/usr/bin/* | paste -sd' ' -)|$(stat -c %a "$PKG"/usr/lib/jayos-bitwarden/jayos-* | paste -sd' ' -)|$(cd "$PKG" && find . -type f ! -path './usr/bin/*' ! -path './usr/lib/jayos-bitwarden/jayos-*' ! -perm 644 | paste -sd' ' -)"
-check "bw-ends.cjs installed is the tree's, byte for byte, beside the helpers" "same" \
-    "$(cmp -s "$ENDS" "$PKG/usr/lib/jayos-bitwarden/bw-ends.cjs" && echo same || echo changed)"
-mv "$TREE/src/bw-ends.cjs" "$WORK/ends.away"
-OUT=$(bash "$TREE/packaging/steps.sh" package "$WORK/pkg-noends" 2>&1); ST=$?
-check "package with no bw-ends.cjs: refused, saying so" "1|1" "$ST|$(grep -c 'could not install src/bw-ends.cjs' <<< "$OUT")"
-OUT=$(bash "$TREE/packaging/steps.sh" build 2>&1); ST=$?
-check "and so is build, before anything is built" "1|1" "$ST|$(grep -c 'no src/bw-ends.cjs in' <<< "$OUT")"
-if command -v node >/dev/null 2>&1; then
-    printf 'const {\n' > "$TREE/src/bw-ends.cjs"
+for file in "${PRELOADS[@]}"; do
+    name=${file##*/}
+    check "$name installed is the tree's, byte for byte, beside the helpers" "same" \
+        "$(cmp -s "$file" "$PKG/usr/lib/jayos-bitwarden/$name" && echo same || echo changed)"
+    mv "$TREE/src/$name" "$WORK/preload.away"
+    OUT=$(bash "$TREE/packaging/steps.sh" package "$WORK/pkg-no-$name" 2>&1); ST=$?
+    check "  package without it: refused, saying so" "1|1" "$ST|$(grep -c "could not install src/$name" <<< "$OUT")"
     OUT=$(bash "$TREE/packaging/steps.sh" build 2>&1); ST=$?
-    check "and one node cannot read, which would stop every bw" "1|1" "$ST|$(grep -c 'src/bw-ends.cjs does not parse' <<< "$OUT")"
-else
-    skip "a bw-ends.cjs that does not parse not exercised: node is not installed"
-fi
-mv "$WORK/ends.away" "$TREE/src/bw-ends.cjs"
+    check "  and so is build, before anything is built" "1|1" "$ST|$(grep -c "no src/$name in" <<< "$OUT")"
+    if command -v node >/dev/null 2>&1; then
+        printf 'const {\n' > "$TREE/src/$name"
+        OUT=$(bash "$TREE/packaging/steps.sh" build 2>&1); ST=$?
+        check "  and one node cannot read, which would stop the bw that loads it" "1|1" \
+            "$ST|$(grep -c "src/$name does not parse" <<< "$OUT")"
+    else
+        skip "a $name that does not parse not exercised: node is not installed"
+    fi
+    mv "$WORK/preload.away" "$TREE/src/$name"
+done
 check "the command installed is the tree's, byte for byte" "same" \
     "$(cmp -s "$CLI" "$PKG/usr/bin/jayos-bitwarden" && echo same || echo changed)"
 check "the helper installed is the one build left, byte for byte, beside the command's lib" "same" \
@@ -446,14 +450,15 @@ standin() { # standin <name> <body>
 }
 TOUR_PUB="ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAbcdefghijklmnopqrstuvwxyz0123456789ABCDEF tour@example.org"
 TOUR_ITEM=$(jq -nc --arg pub "$TOUR_PUB" \
-    '{id: "ssh-1", type: 5, name: "Tour", sshKey: {privateKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n", publicKey: $pub, keyFingerprint: "SHA256:tour"}}')
+    '{id: "ssh-1", type: 5, name: "Tour", sshKey: {privateKey: "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n", publicKey: $pub, keyFingerprint: "SHA256:tour"},
+      login: {password: "s3cret", totp: "JBSWY3DPEHPK3PXP"}}')
 standin bw "$(cat <<EOF
 case "\$1 \${2:-}" in
     "status "*) printf '%s' '{"status":"locked","userEmail":"a@b.c","serverUrl":"https://vault.example.org"}' ;;
     "login --apikey") : ;;
     "login "*|"unlock "*) printf KEY ;;
     "get item") printf '%s' $(printf '%q' "$TOUR_ITEM") ;;
-    "get password"|"get totp") printf s3cret ;;
+    "get totp") printf s3cret ;;
     "list items") printf '%s' $(printf '%q' "[$TOUR_ITEM]") ;;
     "config server") printf 'https://bitwarden.com\n' ;;
     "get template") case "\${3:-}" in
@@ -604,6 +609,10 @@ every_verb() {
     tour "" copy ssh-1 password
     tour "" copy ssh-1 publickey
     tour "" totp ssh-1
+    # The master password asked for again, checked over a copy of this file.
+    mkdir -p "$TOUR/home/.config/Bitwarden CLI"
+    printf '{"user_u_token_accessToken":"t"}' > "$TOUR/home/.config/Bitwarden CLI/data.json"
+    tour $'pw\n' copy ssh-1 totp --master
     tour "" sync
     tour "" archive ssh-1
     tour "" unarchive ssh-1
@@ -704,6 +713,7 @@ else
         "pin|folders|folder|collections|shared|restored|attached|saved|sends|send|text|received" \
         "$(tour_said pin out '\{"installed":true,"state":"unlocked","pinSet":true,"pin":true,.*')|$(tour_said folders out '\[\{"id":"fold-1","name":"Work"\}\]')|$(tour_said folder out '\{"id":"fold-2"\}')|$(tour_said collections out '\[\{"id":"col-1","name":"Ops","organizationId":"org-1"\}\]')|$(tour_said shared out 'shared')|$(tour_said restored out 'restored')|$(tour_said attached out '\{"id":"att-1"\}')|$(tour_said saved out 'saved')|$(tour_said sends out '\[\{"id":"s-1",.*"fileName":""\}\]')|$(tour_said send out '\{"id":"s-1","accessUrl":"https://send.example.org/#a/k"\}')|$(tour_said text out 't3xt')|$(tour_said received out '\{"type":"text","text":"r3ceived"\}')"
     check "  and 1.6.0's suggest" "suggest" "$(tour_said suggest out '\{"for":"","items":\[\]\}')"
+    check "  and 1.7.0's --master" "copied" "$(tour_said copied out 'totp copied')"
     if command -v ssh-keygen >/dev/null 2>&1; then
         check "  and ssh-create and ssh-import, through the machine's ssh-keygen" "2" \
             "$(grep -c '^{"id":"new-1","publicKey":"ssh-ed25519 ' "$TOUR/out")"

@@ -43,9 +43,10 @@ run against a stand-in for a server only where a claim says so: timed (below,
 | `lock [--screen\|--master]` | | `{installed, state}`, `locked`; with `--screen` under `BW_LOCK_ON=restart` or `never`, the state as it is |
 | `pin-set` | the PIN on stdin | `{installed, state}`, or with `message` |
 | `pin-clear`, `face-on`, `face-off` | | `{installed, state}`, or with `message` |
-| `list` | | an array of `{id, name, username, uri, totp, type, favorite, archived, folderId, publicKey, fingerprint, loaded, allowed, organizationId, collectionIds, attachments, pending, uris}`, `pending` from 1.5.0 and `uris`, every address with how it is matched, from 1.6.0 |
+| `list` | | an array of `{id, name, username, uri, totp, type, favorite, archived, folderId, publicKey, fingerprint, loaded, allowed, organizationId, collectionIds, attachments, pending, uris, reprompt}`, `pending` from 1.5.0, `uris`, every address with how it is matched, from 1.6.0, and `reprompt`, whether it asks for the master password again, from 1.7.0 |
 | `suggest` | the window in front, the items' addresses and what was copied where as JSON on stdin | from 1.6.0, `{for, name, source, sure, insecure, titleNames, items, learn}` (below, *Suggestions*) |
 | `trash` | | an array of `contract/trash-keys.txt`'s objects: `list`'s for the items in the trash, each with `deletedDate` |
+| `item`, `copy`, `reveal`, `totp`, `totp-now`, `share`, `collections-set`, `attachment-save` and `ssh-add`, each with `--master` last | the master password on stdin | from 1.7.0, what the verb prints without it, for an item that asks for it again (below, *An item that asks for the master password again*) |
 | `item <id>` | | the item without its secrets, `contract/item-detail-keys.txt`'s keys |
 | `copy <id> <field>` | | `<field> copied` |
 | `reveal <id> <field>` | | the one secret, then a newline |
@@ -102,8 +103,10 @@ from `trash` to `send-receive`, `sm-status` apart, exit 0 having done what
 they say and 1 with the reason on stderr, but
 for `totp`, which exits with bw's own status, and `extension-server`, whose
 one line on stdout is its answer either way. `suggest` exits 0 with its
-answer, and 2 where what it was handed is no such object. An unknown verb is the usage on
-stderr, and 1. **Run**: every verb, each answer and status named here.
+answer, and 2 where what it was handed is no such object. A verb that hands
+out something of an item exits 3 where the item asks for the master password
+again and none was given, and 4 where a wrong one was. An unknown verb is the
+usage on stderr, and 1. **Run**: every verb, each answer and status named here.
 `contract/verbs.txt`, `status-keys.txt`, `item-keys.txt`, `agent-keys.txt`,
 `item-detail-keys.txt`, `folder-keys.txt`, `organization-keys.txt`,
 `collection-keys.txt`, `send-keys.txt`, `trash-keys.txt`,
@@ -667,9 +670,11 @@ history with no secret untouched, two scrubs at once, a history past 64 KiB,
 and no secret in any stand-in's argv. **Read**: that Go leaves SIGPIPE at its
 default, so a real `cliphist` dies of it.
 
-**A card's number and code and an identity's email** have no name of `bw
-get`'s, so they are read out of the item, in the pipe alone; a note's text is
-`bw get notes`. **An SSH key's public half and fingerprint** are copied
+**Everything but a user name is read out of the item**, `bw get item` through
+`jq` on a pipe, a password and a note's text among them from 1.7.0, so that
+what is copied and whether the item asks for the master password again come
+from one answer (below); a code is `bw get totp`'s, let out once the item is
+read. **An SSH key's public half and fingerprint** are copied
 plainly -- no mark, and no clear -- since they are meant to be pasted
 somewhere, a slow paste among them. **Run**: each field, and a public half
 still on the clipboard after a clear that would have taken a secret at once.
@@ -703,7 +708,7 @@ hidden one, the first of that name, as a password goes: marked, and cleared
 a boolean field and a missing one refused.
 
 **`totp-now` is a code with what a countdown needs**: the code from `bw get
-totp`, the period and digits from the item's key as Bitwarden's SDK reads
+totp`, as `totp` has it, the period and digits from the item's key as Bitwarden's SDK reads
 them -- an otpauth URI's `period`, at least 1, and `digits`, at most 10, 30
 and 5 for a Steam key, 30 and 6 otherwise -- and the seconds left in this
 period. The key stays in `jq`, and only the two numbers come out. The item
@@ -745,6 +750,70 @@ decrypted, of which only its id leaves `jq`. **Run**: each kind, none of the
 templates' examples in what `bw` was handed, the password in no argv and not
 in the answer. **Read**: the templates, `CipherExport.template()` and its
 kinds', in bitwarden/clients' `libs/common`.
+
+## An item that asks for the master password again
+
+Any of Bitwarden's apps can mark an item *Master password re-prompt*, and then
+ask for the master password before they show, copy or fill anything of it,
+though the vault is open. `bw` keeps the mark, as the item's `reprompt`, and
+heeds it nowhere: `bw get password` gives such an item's password as it gives
+any other's, and until 1.7.0 so did every verb here.
+
+**Heeded by the command, and not by what draws the button**, so that a popup, a
+launcher and whatever comes next are held to it by one text. The verbs that
+hand out something of an item are in `REPROMPT_VERBS`, and in
+`contract/reprompt.txt`: `item`, `copy`, `reveal`, `totp`, `totp-now`, `share`,
+`collections-set`, `attachment-save` and `ssh-add`. Each refuses an item so
+marked with "This item asks for your master password again." and the status 3,
+and nothing on stdout. Run again with `--master` as its last word and the
+master password on stdin, it answers as it does for any other item. A wrong one
+is "That is not the master password for this account." and 4. `list`, `trash`
+and `item` say which items ask, in `reprompt`, so that a caller can ask first.
+Any kind of the mark but none is heeded, one this command does not know among
+them, and a verb that cannot read the item, and so cannot tell, gives nothing.
+
+**Asked for every time.** Nothing remembers that it was right a moment ago,
+since the mark is for whoever comes to a keyboard its owner has left.
+
+**What is not asked for.** `list` and `trash` say of an item what Bitwarden's
+own lists show. `copy` gives a user name, as Bitwarden's apps have it, and an
+SSH key's public half and fingerprint, which are made to be given away. The
+verbs that change an item hand nothing of it out: `edit`, `delete`, `archive`,
+`unarchive`, `restore`, `move`, `attachment-add` and `attachment-delete`, though
+Bitwarden's apps ask before some of those too. And an SSH key already in the
+agent signs without asking, as it does for every item.
+
+**How it is checked.** `bw` unlocks a copy of its data file with it, in a
+directory of the run's own beside the session, 0700 with the file 0600, and the
+copy goes before the run answers. The file itself is not unlocked again: that
+would make a new session key, and leave every other run with one that opens
+nothing. The copy has none of the vault's items, folders, collections and
+Sends, nor the vault's key as the session seals it, nor the account's refresh
+token, none of which an unlock needs. What the unlock makes goes nowhere. And
+it reaches no server: an unlock may move an account to a stronger way of making
+its key, which is a change on the server, and one made from a copy would leave
+the account's own file behind it. `src/bw-alone.cjs`, loaded into that one `bw`,
+fails every connection it tries to make. The check is `bw`'s and not worked out
+here, since how an account's key is made and kept is Bitwarden's to change.
+
+**It takes about three seconds**, and the item is asked for only after it.
+Asking for both at once would save a second or so, and hold the secret for all
+the time the password was being checked.
+
+**What it is for.** It guards an open vault from somebody at the keyboard, as a
+PIN and a face do. A program running as the person can ask `bw` itself, with the
+session, and is not stopped by it, as nothing here stops it.
+
+**Run**: each verb without the password, with a wrong one and with the right
+one, over a login, a card, an identity and an SSH key, and what each let out;
+that the password reaches `bw` down a pipe, in no argv and no environment; what
+the copy holds, and that it, and one a killed run left, are gone; every kind of
+the mark; and an item `bw` will not give. And a real `bw`, 2026.2.0, in a box
+with no network, over a copy of its data file: the right password and a wrong
+one, each told as such, with the vault's session and its own file as they were
+after both. **Read**: the mark, what Bitwarden's apps ask before, and that
+`bw`'s own commands never name it, in bitwarden/clients at `cli-v2026.2.0`
+(`cipher-reprompt-type.ts`, `copy-cipher-field.service.ts`, `apps/cli/src`).
 
 ## A new SSH key
 
@@ -1447,7 +1516,8 @@ compositor, on pages made up for it (*Suggestions*).
 
 For 1.7.0, the same `bw` in the same kind of container: signed in and unlocked
 with the master password down a pipe, and refused with a wrong one (*Signing
-in*).
+in*), and a master password checked over a copy of its data file (*An item that
+asks for the master password again*).
 
 Read, not run: a real `bw` offline and Bitwarden's servers, the probe against
 a real server or proxy, `bw`'s folders,

@@ -85,7 +85,8 @@ KNOBS=(BW_STATUS BW_ERR BW_KEY BW_RC BW_ITEM BW_NOTES BW_VALUE BW_LIST BW_LIST_F
        XDG_DOWNLOAD_DIR UNLOCK_HELPER SAVE_DIR BW_OFFLINE_KEYS CURL_SAYS REACH UPLOAD_WHY UPLOADED LEFT
        http_proxy https_proxy HTTPS_PROXY ALL_PROXY no_proxy BW_VAULT BW_VAULT_UNREAD
        NODE_OPTIONS BW_NODE BW_LEFT XDG_CONFIG_HOME BITWARDENCLI_APPDATA_DIR SUGGEST_HELPER SUGGEST_RC
-       DBUS_SESSION_BUS_ADDRESS)
+       DBUS_SESSION_BUS_ADDRESS BW_MASTER_IS BW_SESSION AGAIN AGAIN_DIR CODE PERIOD DIGITS MASTER_GIVEN
+       NODE_REQUIRE BW_ITEM_REFUSED)
 unset "${KNOBS[@]}" SSH_AGENT_PID
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/jayos-bitwarden-cli.XXXXXX")" || exit 2
@@ -186,7 +187,10 @@ export SUGGEST_LOG="$WORK/suggest.log" UNLOCK_LOG="$WORK/unlock.log" FACE_RING="
 # says, as bw answers under BW_NOINTERACTION (login.command.ts and
 # unlock.command.ts in bitwarden/clients, read). The file --passwordfile names
 # is read for its first line, as NodeUtils.readFirstLine reads it, and written
-# down with whether it was a pipe.
+# down with whether it was a pipe. BW_MASTER_IS, where a case names it, is the
+# account's master password, which an unlock then holds what it read to, and
+# says what the data directory it was given holds: a copy, where a master
+# password is asked for again.
 #
 # The entry is written in one write: list and totp-now run two bw at once,
 # and an entry written a piece at a time was interleaved with the other's,
@@ -251,6 +255,20 @@ case "$1 ${2:-}" in
                           && { echo "Vault is unlocked!"; exit 0; }
                       echo "Vault is locked." >&2; exit 1 ;;
     "login "*|"unlock "*)
+                      if [[ -n "${BW_MASTER_IS:-}" ]]; then
+                          at=${BITWARDENCLI_APPDATA_DIR:-none}
+                          { printf 'alone: %s %s %s\n' "$(stat -c %a "$at")" "$(stat -c %a "$at/data.json")" \
+                                "$(jq -c 'keys' "$at/data.json")"
+                            printf 'alone at: %s\n' "$at"
+                            printf 'alone proxies: %s %s\n' "${http_proxy:-none}" "${https_proxy:-none}"; } >> "$BW_LOG" 2>&1
+                          [[ -z "${BW_ERR:-}" ]] || { printf '%s\n' "$BW_ERR" >&2; exit 1; }
+                          if [[ "$typed" != "pipe $BW_MASTER_IS" ]]; then
+                              printf '%s\n\n%s\n' "ERROR bitwarden_crypto::keys::master_key: error=The decryption operation failed" \
+                                  "The provided key is not the expected type" >&2
+                              exit 1
+                          fi
+                          printf 'A-NEW-KEY'; exit 0
+                      fi
                       [[ -n "${BW_ERR:-}" ]] && printf '%s\n' "$BW_ERR" >&2
                       printf '%s' "${BW_KEY:-}"; exit "${BW_RC:-0}" ;;
     "lock "*)         if [[ -n "${BW_LOCK_SEES:-}" ]]; then
@@ -298,8 +316,16 @@ case "$1 ${2:-}" in
                       exit 0 ;;
     "generate"*)      [[ -n "${BW_ERR:-}" ]] && printf '%s\n' "$BW_ERR" >&2
                       printf '%s\n' "${BW_GENERATED-Gen3rated-Pa55word}"; exit "${BW_RC:-0}" ;;
-    "get item")       # No item and a reason: bw's "Not found.", as bw says it.
+    "get item")       [[ -z "${BW_ITEM_REFUSED:-}" ]] || { echo "Not found." >&2; exit 1; }
+                      # No item and a reason: bw's "Not found.", as bw says it.
                       [[ -z "${BW_ITEM:-}" && -n "${BW_ERR:-}" ]] && { printf '%s\n' "$BW_ERR" >&2; exit 1; }
+                      # A case that gives a value and no item means the login,
+                      # or the note, that holds it.
+                      if [[ -z "${BW_ITEM:-}" && -n "${BW_VALUE:-}${BW_NOTES:-}" ]]; then
+                          printf '%s\n%s' "${BW_NOTES:-}" "${BW_VALUE:-}" | jq -Rsc 'split("\n")
+                              | {id: "id", type: 1, notes: .[0], login: {username: .[1], password: .[1], totp: "JBSWY3DPEHPK3PXP"}, reprompt: 0}'
+                          exit 0
+                      fi
                       printf '%s' "${BW_ITEM:-}"; exit 0 ;;
     "get notes")      printf '%s' "${BW_NOTES:-}"; exit 0 ;;
     "get password"|"get username"|"get totp")
@@ -660,6 +686,7 @@ chmod 755 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-suggest"
 # And what node loads into a bw that is a script for node, which the stand-in
 # above is not: BW ENDS's cases below run one that is.
 install -Dm644 "$ROOT/src/bw-ends.cjs" "$LAID/lib/jayos-bitwarden/bw-ends.cjs"
+install -Dm644 "$ROOT/src/bw-alone.cjs" "$LAID/lib/jayos-bitwarden/bw-alone.cjs"
 CLI="$LAID/bin/jayos-bitwarden"
 
 # secret-tool, as libsecret's tool/secret-tool.c answers (read): store reads
@@ -1025,7 +1052,7 @@ fresh_history
 reset_clip
 : > "$ARGV_LOG"
 BW_VALUE="$SECRET" BW_CLIPBOARD_SECONDS=1 run "" copy id-1 password
-check "a password: bw get password, said copied, and exit 0" "password copied|0|get password id-1" \
+check "a password: read out of bw get item, said copied, and exit 0" "password copied|0|get item id-1" \
     "$OUT|$ST|$(argv_of)"
 check "on the clipboard, marked sensitive" "$SECRET|present" \
     "$(cat "$CLIP/text__plain" 2>/dev/null)|$(is_there "$CLIP/.sensitive")"
@@ -1061,7 +1088,7 @@ check "a field the item does not have: said, and exit 1" "1|That item has no pas
 run "" copy
 check "no id: the usage, and exit 1" "1|usage: $(basename "$CLI") copy <id> <field>" "$ST|$ERRS"
 BW_VALUE=me run "" copy id-1
-check "and no field is the password" "password copied|get password id-1" "$OUT|$(argv_of)"
+check "and no field is the password" "password copied|get item id-1" "$OUT|$(argv_of)"
 rm -f "$SESSION"
 BW_VALUE="$SECRET" run "" copy id-1 password
 check "a locked vault copies nothing, and says to unlock it" \
@@ -1787,7 +1814,7 @@ check "a login has no card number" "That item has no number saved." "$(copy_says
 check "an identity's email is found" "$NOCLIP" \
     "$(copy_says '{"type":4,"identity":{"email":"jay@example.org"}}' id-3 email)"
 RUN_PATH="$NOWL" BW_NOTES="the router's password is on the fridge" run "" copy id-4 notes
-check "a note's text through bw get notes" "get notes id-4" "$(argv_of)"
+check "a note's text, read out of the item and found" "$NOCLIP|get item id-4" "$ERRS|$(argv_of)"
 check "and a field it does not know is refused" \
     "The field must be password, username, totp, notes, number, code, email, publickey, fingerprint or field:<name>." \
     "$(copy_says '{}' id-5 cvv)"
@@ -1797,7 +1824,8 @@ check "a username through bw get username, copied and said" "username copied|get
 
 step "totp"
 BW_VALUE=123456 run "" totp id-7
-check "the code printed for display, from bw get totp, and exit 0" "123456|0|get totp id-7" "$OUT|$ST|$(argv_of)"
+check "the code printed for display, from bw get totp, the item read beside it, and exit 0" \
+    "123456|0|get item id-7|get totp id-7" "$OUT|$ST|$(argv_sorted)"
 BW_VALUE="" run "" totp id-8
 check "an item with none: bw's status, and nothing said" "1||" "$ST|$OUT|$ERRS"
 rm -f "$SESSION"
@@ -1853,7 +1881,7 @@ check "a vault of 1200 items, past one argument's 128 KiB, lists whole beside it
 FULL='[{"id":"f-1","type":1,"name":"Mail","favorite":true,"folderId":"fold-1","login":{"username":"me@example.org","password":"pa55","totp":"otpauth://totp/x?secret=ABC","uris":[{"uri":"https://mail.example.org","match":null},{"uri":"https://other.example.org","match":3},{"uri":null,"match":0},{"uri":""}]},"notes":"the notes"}]'
 BW_LIST="$FULL" run "" list
 check "a login: its name, username, first address, a TOTP's presence, kind, star and folder, and every address with how it is matched" \
-    '{"id":"f-1","name":"Mail","username":"me@example.org","uri":"https://mail.example.org","totp":true,"type":1,"favorite":true,"archived":false,"folderId":"fold-1","publicKey":"","fingerprint":"","loaded":false,"allowed":false,"organizationId":"","collectionIds":[],"attachments":0,"pending":false,"uris":[{"uri":"https://mail.example.org","match":null},{"uri":"https://other.example.org","match":3}]}' \
+    '{"id":"f-1","name":"Mail","username":"me@example.org","uri":"https://mail.example.org","totp":true,"type":1,"favorite":true,"archived":false,"folderId":"fold-1","publicKey":"","fingerprint":"","loaded":false,"allowed":false,"organizationId":"","collectionIds":[],"attachments":0,"pending":false,"uris":[{"uri":"https://mail.example.org","match":null},{"uri":"https://other.example.org","match":3}],"reprompt":false}' \
     "$(jq -c '.[0]' <<< "$OUT" 2>&1)"
 check "  and none of its secrets: no password, no TOTP seed, no notes" "0|0|0" \
     "$(grep -c pa55 <<< "$OUT")|$(grep -c 'secret=ABC' <<< "$OUT")|$(grep -c 'the notes' <<< "$OUT")"
@@ -2086,6 +2114,25 @@ else
         "1|ssh-add is not installed, and it comes with openssh (pacman -S openssh)." "$ST|$ERRS"
     BW_ITEM='{"id":"ssh-2","type":1,"login":{}}' run "" ssh-add ssh-2
     check "a login is not an SSH key" "That item is not an SSH key." "$ERRS"
+    # THE MASTER PASSWORD, ASKED FOR AGAIN, below, for a key whose item asks.
+    # The cases with no agent are there, with the other verbs'.
+    AGAIN_KEY=$(jq -c '. + {id: "ssh-3", reprompt: 1}' <<< "$SSH_ITEM")
+    SSH_AUTH_SOCK="$AGENT" "$REAL_SSH_ADD" -q -d "$WORK/keys/vault.pub" 2>/dev/null
+    : > "$SSHADD_LOG"
+    BW_ITEM="$AGAIN_KEY" run "" ssh-add ssh-3
+    check "a key whose item asks for the master password again: refused with 3, and the agent handed nothing" \
+        "3|This item asks for your master password again.||mine@example.org" \
+        "$ST|$ERRS|$OUT$(grep '^ssh-add -q' "$SSHADD_LOG")|$(in_agent)"
+    mkdir -p "$WORK/bwdata"
+    printf '{"user_u_token_accessToken":"t"}' > "$WORK/bwdata/data.json"
+    BW_MASTER_IS=hunter2 BITWARDENCLI_APPDATA_DIR="$WORK/bwdata" BW_ITEM="$AGAIN_KEY" run $'hunter3\n' ssh-add ssh-3 --master
+    check "  with a wrong one: 4, and neither the item asked for nor the agent" \
+        "4|That is not the master password for this account.|unlock --passwordfile /dev/stdin --raw|mine@example.org" \
+        "$ST|$ERRS|$(argv_of)|$(in_agent)"
+    BW_MASTER_IS=hunter2 BITWARDENCLI_APPDATA_DIR="$WORK/bwdata" BW_ITEM="$AGAIN_KEY" run $'hunter2\n' ssh-add ssh-3 --master
+    check "  with the right one: in the agent" "0|added|mine@example.org vault@example.org" "$ST|$OUT|$(in_agent)"
+    run "" ssh-remove ssh-3
+
     # A key the agent will not take: ssh-add's own reason, which the popup
     # once said nothing of, after what failed -- and none of the key.
     BW_ITEM="$(jq -c '.sshKey.privateKey = "-----BEGIN OPENSSH PRIVATE KEY-----\nbm90IGEga2V5\n-----END OPENSSH PRIVATE KEY-----\n"' <<< "$SSH_ITEM")" \
@@ -2124,7 +2171,7 @@ LOGIN_SHARED=$(jq -c '. + {organizationId: "org-1", collectionIds: ["col-1"],
     attachments: [{id: "att-1", fileName: "scan.pdf", size: "2048", sizeName: "2 KB", url: "https://files.example.org/att-1"}]}' <<< "$LOGIN")
 BW_ITEM="$LOGIN_SHARED" run "" item i-1
 check "a login: bw get item, and one line of JSON with every field but its secrets" \
-    '0|get item i-1|{"id":"i-1","type":1,"name":"Mail","notes":"the notes","favorite":true,"folderId":"fold-1","archived":false,"organizationId":"org-1","collectionIds":["col-1"],"attachments":[{"id":"att-1","fileName":"scan.pdf","size":2048,"sizeName":"2 KB"}],"login":{"username":"me@example.org","uris":["https://mail.example.org","https://other.example.org"],"hasPassword":true,"hasTotp":true},"fields":[{"name":"PIN","type":1,"value":null},{"name":"PIN","type":1,"value":null},{"name":"Recovery","type":0,"value":"recovery words"},{"name":"Admin","type":2,"value":"true"},{"name":"Who","type":3,"value":null}]}' \
+    '0|get item i-1|{"id":"i-1","type":1,"name":"Mail","notes":"the notes","favorite":true,"folderId":"fold-1","archived":false,"organizationId":"org-1","collectionIds":["col-1"],"attachments":[{"id":"att-1","fileName":"scan.pdf","size":2048,"sizeName":"2 KB"}],"reprompt":false,"login":{"username":"me@example.org","uris":["https://mail.example.org","https://other.example.org"],"hasPassword":true,"hasTotp":true},"fields":[{"name":"PIN","type":1,"value":null},{"name":"PIN","type":1,"value":null},{"name":"Recovery","type":0,"value":"recovery words"},{"name":"Admin","type":2,"value":"true"},{"name":"Who","type":3,"value":null}]}' \
     "$ST|$(argv_of)|$OUT"
 check "  no password, no TOTP key and no hidden field's value in it" "0|0|0|0" \
     "$(grep -c 'Old-pa55word' <<< "$OUT")|$(grep -c JBSWY3DPEHPK3PXP <<< "$OUT")|$(grep -c 4321 <<< "$OUT")|$(grep -c 8765 <<< "$OUT")"
@@ -2142,7 +2189,7 @@ check "an SSH key: its public half and fingerprint, and not its private one" \
     "$(jq -c .sshKey <<< "$OUT")|$(grep -c 'PRIVATE KEY' <<< "$OUT")"
 BW_ITEM='{"id":"n-1","type":2,"name":"Router","notes":"on the fridge","secureNote":{"type":0},"archivedDate":"2026-11-01T00:00:00.000Z"}' run "" item n-1
 check "a note: its text, archived, and no kind's keys at all, with fields an empty list" \
-    'on the fridge|true|id type name notes favorite folderId archived organizationId collectionIds attachments fields|[]' \
+    'on the fridge|true|id type name notes favorite folderId archived organizationId collectionIds attachments reprompt fields|[]' \
     "$(jq -r .notes <<< "$OUT")|$(jq -r .archived <<< "$OUT")|$(jq -r 'keys_unsorted | join(" ")' <<< "$OUT")|$(jq -c .fields <<< "$OUT")"
 BW_ITEM="" BW_ERR="Not found." run "" item i-9
 check "an item bw does not have: bw's reason, and exit 1" "1|Not found.|" "$ST|$ERRS|$OUT"
@@ -2250,6 +2297,204 @@ check "an id that is not one: the usage, and bw not run" "1|usage: $(basename "$
 rm -f "$SESSION"
 BW_ITEM="$LOGIN" BW_VALUE=12345678 run "" totp-now i-1
 check "a locked vault gives no code, and bw is not run" "1|$LOCKED_SAYS||" "$ST|$ERRS|$OUT|$(argv_of)"
+
+# THE MASTER PASSWORD, ASKED FOR AGAIN, in the command: an item marked in any
+# of Bitwarden's apps, which bw hands out like any other.
+#
+# HANDS_OUT holds a row for each verb that hands out something of an item: its
+# words, the item it is run on, what it prints once it is answered, and which
+# of bw's commands must not have been run where it is not. contract/reprompt.txt
+# is held to the rows both ways, so a verb that joins the list is run here, and
+# one that hands something out and is not on it has to be put there by hand:
+# nothing here can know that.
+step "an item that asks for the master password again"
+session_for 3600
+ASKS_SAYS="This item asks for your master password again."
+WRONG_SAYS="That is not the master password for this account."
+UNLOCKS="unlock --passwordfile /dev/stdin --raw"
+DATA="$WORK/bwdata"
+mkdir -p "$DATA"
+cat > "$DATA/data.json" <<'JSON'
+{"stateVersion":73,"global_account_activeAccountId":"u","__PROTECTED__u_user_auto":"SEALED-KEY",
+ "user_u_ciphers_ciphers":{"i-1":{"name":"VAULT-ITEM"}},"user_u_folder_folders":{},"user_u_collection_collections":{},
+ "user_u_encryptedSend_sendUserEncrypted":{},"user_u_masterPassword_masterKeyEncryptedUserKey":"USER-KEY",
+ "user_u_token_accessToken":"ACCESS","user_u_token_refreshToken":"REFRESH"}
+JSON
+DATA_WAS=$(cat "$DATA/data.json"; stat -c %Y.%i "$DATA/data.json")
+export BITWARDENCLI_APPDATA_DIR="$DATA"
+LOGIN_ASKS=$(jq -c '. + {reprompt: 1}' <<< "$LOGIN")
+# Read by name, from the table's rows.
+# shellcheck disable=SC2034
+CARD_ASKS='{"id":"i-1","type":3,"name":"Card","card":{"number":"4111111111111111","code":"123"},"reprompt":1}'
+# shellcheck disable=SC2034
+WHO_ASKS='{"id":"i-1","type":4,"name":"Me","identity":{"email":"me@example.org"},"reprompt":1}'
+KEY_ASKS='{"id":"i-1","type":5,"name":"Key","sshKey":{"privateKey":"-----BEGIN OPENSSH PRIVATE KEY-----\nPRIV\n-----END OPENSSH PRIVATE KEY-----","publicKey":"ssh-ed25519 PUB me","keyFingerprint":"SHA256:FP"},"reprompt":1}'
+SAVED="$WORK/again-saved.txt"
+clip_is() { cat "$CLIP/text__plain" 2>/dev/null; }
+no_trace() { # what a check of the password could have left behind it
+    printf '%s%s' "$(find "$RT/quickshell/bitwarden" -name 'again.*' -o -name 'why.*' | sed 's|.*/||' | paste -sd' ' -)" \
+        "$([[ "$(cat "$DATA/data.json"; stat -c %Y.%i "$DATA/data.json")" == "$DATA_WAS" ]] || echo " bw's data file changed")"
+}
+HANDS_OUT=(
+    "item i-1|LOGIN_ASKS|{\"id\":\"i-1\"|-"
+    "copy i-1|LOGIN_ASKS|password copied|-"
+    "copy i-1 password|LOGIN_ASKS|password copied|-"
+    "copy i-1 totp|LOGIN_ASKS|totp copied|-"
+    "copy i-1 notes|LOGIN_ASKS|notes copied|-"
+    "copy i-1 field:PIN|LOGIN_ASKS|field:PIN copied|-"
+    "copy i-1 number|CARD_ASKS|number copied|-"
+    "copy i-1 code|CARD_ASKS|code copied|-"
+    "copy i-1 email|WHO_ASKS|email copied|-"
+    "reveal i-1 password|LOGIN_ASKS|Old-pa55word|-"
+    "reveal i-1 totp|LOGIN_ASKS|otpauth://totp/Mail?secret=JBSWY3DPEHPK3PXP&period=60&digits=8|-"
+    "reveal i-1 field:PIN|LOGIN_ASKS|4321|-"
+    "reveal i-1 number|CARD_ASKS|4111111111111111|-"
+    "reveal i-1 code|CARD_ASKS|123|-"
+    "reveal i-1 privatekey|KEY_ASKS|-----BEGIN OPENSSH PRIVATE KEY-----|-"
+    "totp i-1|LOGIN_ASKS|12345678|-"
+    "totp-now i-1|LOGIN_ASKS|{\"code\":\"12345678\"|-"
+    "share i-1 org-1 col-1|LOGIN_ASKS|shared|move"
+    "collections-set i-1 col-3|LOGIN_ASKS|{\"id\":\"i-1\"|edit"
+    "attachment-save i-1 att-1 $SAVED|LOGIN_ASKS|saved|get attachment"
+)
+check "every verb contract/reprompt.txt names has a row here, or its cases with the agent, and no other verb has" \
+    "$(contract_list reprompt.txt | LC_ALL=C sort | paste -sd' ' -)" \
+    "$({ printf '%s\n' "${HANDS_OUT[@]}" | cut -d' ' -f1; echo ssh-add; } | LC_ALL=C sort -u | paste -sd' ' -)"
+for row in "${HANDS_OUT[@]}"; do
+    IFS='|' read -r verb which says never <<< "$row"
+    read -ra words <<< "$verb"
+    # shellcheck disable=SC2154 # $which names it, a variable of this section.
+    item=${!which}
+    reset_clip
+    rm -f "${SAVED:?}"
+    : > "$STDIN_LOG"
+    BW_ITEM="$item" BW_VALUE=12345678 BW_COLLECTIONS='[]' run "" "${words[@]}"
+    check "${verb/$WORK\//}: refused with 3, in words, and nothing let out" \
+        "3|$ASKS_SAYS|||absent|0|" \
+        "$ST|$ERRS|$OUT|$(clip_is)|$(is_there "$SAVED")|$( [[ "$never" == - ]] && echo 0 || grep -c "^argv: $never" "$BW_LOG")|$(no_trace)"
+    BW_ITEM="$item" BW_VALUE=12345678 BW_MASTER_IS="hunter2 \$x" run $'hunter2 $y\n' "${words[@]}" --master
+    check "  with a wrong password: 4, and bw never asked for the item" "4|$WRONG_SAYS|||absent|$UNLOCKS|" \
+        "$ST|$ERRS|$OUT|$(clip_is)|$(is_there "$SAVED")|$(argv_of)|$(no_trace)"
+    BW_ITEM="$item" BW_VALUE=12345678 BW_MASTER_IS="hunter2 \$x" run $'hunter2 $x\n' "${words[@]}" --master
+    check "  with the right one: its answer, the password checked first" "0||yes|$UNLOCKS|" \
+        "$ST|$ERRS|$([[ "$OUT" == "$says"* ]] && echo yes || echo "$OUT")|$(argv_of | cut -d'|' -f1)|$(no_trace)"
+done
+
+BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run $'\n' reveal i-1 password --master
+check "an empty line for a password: 3, as with none, and bw not run at all" "3|$ASKS_SAYS||" "$ST|$ERRS|$OUT|$(argv_of)"
+BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run "" reveal i-1 password --master
+check "  and so is no line" "3|$ASKS_SAYS||" "$ST|$ERRS|$OUT|$(argv_of)"
+BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run "hunter2" reveal i-1 password --master
+check "  a line with no newline after it is a password still" "0|Old-pa55word" "$ST|$OUT"
+AGAIN=1 MASTER_GIVEN=1 CODE=99999999 BW_ITEM="$LOGIN_ASKS" BW_VALUE=12345678 run "" totp i-1
+check "an environment that says it was answered already is not believed" "3|$ASKS_SAYS|" "$ST|$ERRS|$OUT"
+MASTER_GIVEN=1 BW_ITEM="$LOGIN" run "" reveal i-1 password
+check "  nor one that says a password was given, for an item that asks for none" "0|Old-pa55word" "$ST|$OUT"
+BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run $'hunter2\n' item i-1 --master
+check "the item, once it was answered, says that it asks, as one that does not says so" "true false" \
+    "$(jq -r .reprompt <<< "$OUT") $(BW_ITEM="$LOGIN" run "" item i-1; jq -r .reprompt <<< "$OUT")"
+
+BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run $'hunter2\n' reveal i-1 password --master
+check "the password goes to bw down a pipe, in no argv and no environment" "pipe hunter2|0|0" \
+    "$(typed_of)|$(grep -c '^argv: .*hunter2' "$BW_LOG")|$(grep -c '^env: .*hunter2' "$BW_LOG")"
+check "  which unlocks a copy of its data file, 0600 in a directory 0700, with what an unlock reads and no more" \
+    'alone: 700 600 ["global_account_activeAccountId","stateVersion","user_u_masterPassword_masterKeyEncryptedUserKey","user_u_token_accessToken"]' \
+    "$(grep '^alone: ' "$BW_LOG")"
+check "  made in the runtime directory and gone with the answer, in no session of the vault's, with no proxy to go out by" \
+    "$RT/quickshell/bitwarden/again.|absent||http://127.0.0.1:0 http://127.0.0.1:0" \
+    "$(sed -n 's/^alone at: \(.*again\.\).*/\1/p' "$BW_LOG")|$(is_there "$(sed -n 's/^alone at: //p' "$BW_LOG")")|$(session_of)|$(sed -n 's/^alone proxies: //p' "$BW_LOG")"
+check "  the session as it was, and the key that unlock made in it nowhere" "KEY|0" \
+    "$(sed -n 2p "$SESSION")|$(cat "$WORK/out" "$WORK/err" "$SESSION" | grep -c A-NEW-KEY)"
+check "  and nothing of it on the clipboard's log, or any stand-in's" "0" "$(cat "$ARGV_LOG" "$STDIN_LOG" | grep -c hunter2)"
+
+BW_ERR="Something else went wrong." BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run $'hunter2\n' reveal i-1 password --master
+check "bw refusing for another reason is not a wrong password: 1, with its words" \
+    "1|Your master password could not be checked: Something else went wrong.|$UNLOCKS|" "$ST|$ERRS|$(argv_of)|$OUT$(no_trace)"
+rm -f "$SESSION"
+BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run $'hunter2\n' reveal i-1 password --master
+check "a locked vault says so, and checks nothing: a password typed for one item does not open the vault" \
+    "1|$LOCKED_SAYS|||absent" "$ST|$ERRS|$OUT|$(argv_of)|$(is_there "$SESSION")"
+session_for 3600
+
+mkdir -p "$WORK/bwdata-late" "$WORK/bwdata-none"
+printf '{"user_u_token' > "$WORK/bwdata-late/data.json"
+( sleep 0.4; printf '%s' '{"user_u_token_accessToken":"t"}' > "$WORK/bwdata-late/data.json" ) &
+LATE=$!
+BITWARDENCLI_APPDATA_DIR="$WORK/bwdata-late" BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run $'hunter2\n' reveal i-1 password --master
+check "bw's data file caught half written: copied once it is whole" "0|Old-pa55word" "$ST|$OUT"
+wait "$LATE"
+BITWARDENCLI_APPDATA_DIR="$WORK/bwdata-none" BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run $'hunter2\n' reveal i-1 password --master
+check "  and none there at all: 1, saying so, and bw not run" \
+    "1|Your master password could not be checked, since bw's data file could not be read.||" "$ST|$ERRS|$OUT|$(argv_of)$(no_trace)"
+
+LEFT_OLD="$RT/quickshell/bitwarden/again.oldone" LEFT_NEW="$RT/quickshell/bitwarden/again.newone"
+leave_copies() {
+    mkdir -p "$LEFT_OLD" "$LEFT_NEW"
+    echo '{}' > "$LEFT_OLD/data.json"
+    echo '{}' > "$LEFT_NEW/data.json"
+    touch -d '2 minutes ago' "$LEFT_OLD"
+}
+leave_copies
+BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run $'hunter2\n' reveal i-1 password --master
+check "a copy that a killed check left is taken away by the next, and one still being made is not" "absent|present" \
+    "$(is_there "$LEFT_OLD")|$(is_there "$LEFT_NEW")"
+leave_copies
+run "" lock
+check "  and both by a lock" "absent|absent" "$(is_there "$LEFT_OLD")|$(is_there "$LEFT_NEW")"
+session_for 3600
+leave_copies
+run "" logout
+check "  and by a sign-out" "absent|absent" "$(is_there "$LEFT_OLD")|$(is_there "$LEFT_NEW")"
+session_for 3600
+
+step "  and what it does not ask for"
+BW_ITEM="$LOGIN_ASKS" BW_VALUE=me@example.org run "" copy i-1 username
+check "a user name, as Bitwarden's apps have it" "0|username copied|me@example.org" "$ST|$OUT|$(clip_is)"
+BW_ITEM="$KEY_ASKS" run "" copy i-1 publickey
+check "an SSH key's public half" "0|publickey copied|ssh-ed25519 PUB me" "$ST|$OUT|$(clip_is)"
+BW_ITEM="$KEY_ASKS" run "" copy i-1 fingerprint
+check "  and its fingerprint" "0|fingerprint copied|SHA256:FP" "$ST|$OUT|$(clip_is)"
+BW_ITEM="$KEY_ASKS" BW_MASTER_IS=hunter2 run "" copy i-1 publickey --master
+check "  given --master with nothing on stdin, it is copied all the same: there is nothing to check" "0|publickey copied|get item i-1" \
+    "$ST|$OUT|$(argv_of)"
+BW_LIST="[$LOGIN_ASKS,$(jq -c '. + {id: "i-2"}' <<< "$LOGIN")]" run "" list
+check "the list, which says which items ask and nothing more of them" "0|true false|0" \
+    "$ST|$(jq -r 'map(.reprompt) | join(" ")' <<< "$OUT")|$(grep -c 'Old-pa55word\|recovery words\|the notes' <<< "$OUT")"
+BW_ITEM="$LOGIN_ASKS" run '{"name":"New name"}' edit i-1
+check "an edit, which hands nothing out, and leaves the mark as it was" "0|1" "$ST|$(jq -r .reprompt "$EDITED")"
+BW_ITEM="$LOGIN_ASKS" run "" delete i-1
+check "a delete" "0|deleted" "$ST|$OUT"
+BW_ITEM="$LOGIN_ASKS" run "" archive i-1
+check "an archive" "0|archived" "$ST|$OUT"
+BW_ITEM="$LOGIN_ASKS" run "" delete i-1 --master
+check "and --master is no word of a verb that never asks: the usage" "1|usage: $(basename "$CLI") delete <id> [--permanent]" "$ST|$ERRS"
+
+step "  and which items ask"
+for mark in 0 null missing; do
+    if [[ "$mark" == missing ]]; then item="$LOGIN"; else item=$(jq -c --argjson m "$mark" '. + {reprompt: $m}' <<< "$LOGIN"); fi
+    BW_ITEM="$item" run "" reveal i-1 password
+    check "reprompt $mark: does not" "0|Old-pa55word" "$ST|$OUT"
+done
+for mark in 1 2 true; do
+    BW_ITEM=$(jq -c --argjson m "$mark" '. + {reprompt: $m}' <<< "$LOGIN") run "" reveal i-1 password
+    check "reprompt $mark: does, a kind this command does not know among them" "3|" "$ST|$OUT"
+done
+for words in "share i-1 org-1 col-1" "collections-set i-1 col-3" "attachment-save i-1 att-1 $SAVED" "totp i-1" "totp-now i-1" "reveal i-1 password" "copy i-1 password"; do
+    read -ra words <<< "$words"
+    rm -f "${SAVED:?}"
+    BW_ERR="Not found." BW_VALUE="" run "" "${words[@]}"
+    check "${words[0]}: an item bw will not give, so nobody knows whether it asks, is refused" "1||absent|0" \
+        "$ST|$OUT|$(is_there "$SAVED")|$(grep -c '^argv: \(move\|edit\|get attachment\)' "$BW_LOG")"
+done
+for words in "totp i-1" "totp-now i-1" "copy i-1 totp"; do
+    read -ra words <<< "$words"
+    reset_clip
+    BW_ITEM_REFUSED=1 BW_VALUE=12345678 run "" "${words[@]}"
+    check "${words[*]}: a code bw gives for an item it did not is kept back, the item's mark being unread" "1|||0" \
+        "$ST|$OUT|$(clip_is)|$(grep -c 12345678 <<< "$ERRS")"
+done
+unset BITWARDENCLI_APPDATA_DIR
+rm -f "$SESSION"
 
 step "edit: a patch merged with the item bw has"
 session_for 3600
@@ -3112,7 +3357,7 @@ CURL_SAYS=offline BW_ITEM="$READ_ITEM" run "" item i-1
 check "item" "0|Mail" "$ST|$(jq -r .name <<< "$OUT" 2>&1)"
 CURL_SAYS=offline BW_ITEM="$READ_ITEM" run "" reveal i-1 password
 check "reveal" "0|pw" "$ST|$OUT"
-CURL_SAYS=offline BW_VALUE=123456 run "" totp i-1
+CURL_SAYS=offline BW_ITEM="$READ_ITEM" BW_VALUE=123456 run "" totp i-1
 check "totp" "0|123456" "$ST|$OUT"
 check "  and no probe was asked for any of them" "" "$(cat "$CURL_LOG")"
 CURL_SAYS=offline BW_KEY=KEY2 run $'hunter2\n' unlock
@@ -3376,8 +3621,8 @@ run "" collections -x
 check "  an id that is not one: the usage" "1|" "$ST|$(argv_of)"
 : > "$STDIN_LOG"
 BW_ITEM="$LOGIN" run "" share i-1 org-1 col-1 col-2
-check "share: bw move, the collections an encoded array on its stdin, shared" \
-    '0|encode|move i-1 org-1|shared|["col-1","col-2"]' "$ST|$(argv_sorted)|$OUT|$(sed -n 's/^move i-1: //p' "$STDIN_LOG")"
+check "share: the item read for its mark, then bw move, the collections an encoded array on its stdin, shared" \
+    '0|encode|get item i-1|move i-1 org-1|shared|["col-1","col-2"]' "$ST|$(argv_sorted)|$OUT|$(sed -n 's/^move i-1: //p' "$STDIN_LOG")"
 run "" share i-1 org-1
 check "  with no collection: the usage, and bw not run" "1|usage: $(basename "$CLI") share <id> <organization id> <collection id>...|" \
     "$ST|$ERRS|$(argv_of)"
@@ -3385,8 +3630,8 @@ BW_ERR="This item already belongs to an organization." run "" share i-1 org-1 co
 check "  bw refusing: its reason" "1|This item already belongs to an organization." "$ST|$ERRS"
 : > "$STDIN_LOG"
 BW_ITEM="$LOGIN" run "" collections-set i-1 col-3
-check "collections-set: bw edit item-collections, the array on its stdin, and the item's id" \
-    '0|edit item-collections i-1|encode|{"id":"i-1"}|["col-3"]' \
+check "collections-set: the same, then bw edit item-collections, the array on its stdin, and the item's id" \
+    '0|edit item-collections i-1|encode|get item i-1|{"id":"i-1"}|["col-3"]' \
     "$ST|$(argv_sorted)|$OUT|$(sed -n 's/^edit item-collections: //p' "$STDIN_LOG")"
 run "" collections-set i-1 col-3 '../col'
 check "  a collection id that is not one: the usage" "1|" "$ST|$(argv_of)"
@@ -3395,7 +3640,7 @@ step "the trash"
 BW_TRASH='[{"id":"t-1","type":1,"name":"Old","login":{"username":"me","password":"gone-pa55"},"deletedDate":"2026-12-01T00:00:00.000Z","organizationId":"org-1","collectionIds":["col-1"]}]' \
     run "" trash
 check "trash: bw list items --trash, each as list's, with its deletedDate, and no secret" \
-    '0|list items --trash|{"id":"t-1","name":"Old","username":"me","uri":"","totp":false,"type":1,"favorite":false,"archived":false,"folderId":"","publicKey":"","fingerprint":"","loaded":false,"allowed":false,"organizationId":"org-1","collectionIds":["col-1"],"attachments":0,"pending":false,"uris":[],"deletedDate":"2026-12-01T00:00:00.000Z"}|0' \
+    '0|list items --trash|{"id":"t-1","name":"Old","username":"me","uri":"","totp":false,"type":1,"favorite":false,"archived":false,"folderId":"","publicKey":"","fingerprint":"","loaded":false,"allowed":false,"organizationId":"org-1","collectionIds":["col-1"],"attachments":0,"pending":false,"uris":[],"reprompt":false,"deletedDate":"2026-12-01T00:00:00.000Z"}|0' \
     "$ST|$(argv_of)|$(jq -c '.[0]' <<< "$OUT")|$(grep -c gone-pa55 <<< "$OUT")"
 check "  contract/trash-keys.txt's keys, in its order: list's, and deletedDate after them" \
     "$(contract_list trash-keys.txt | paste -sd' ' -)|$(contract_list item-keys.txt | paste -sd' ' -) deletedDate" \
@@ -3425,19 +3670,19 @@ check "  no file there: said, and bw not run" "1|There is no file to attach at $
 BW_ITEM="$LOGIN_SHARED" BW_ERR="Premium status is required to use this feature." run "" attachment-add i-1 "$WORK/new.txt"
 check "  bw refusing: its reason" "1|Premium status is required to use this feature." "$ST|$ERRS"
 mkdir -p "$WORK/saves"
-run "" attachment-save i-1 att-1 "$WORK/saves/scan.pdf"
+BW_ITEM="$LOGIN" run "" attachment-save i-1 att-1 "$WORK/saves/scan.pdf"
 check "attachment-save: bw get attachment into a directory of the run's own, then the file moved to the path" \
     "0|saved|ATTACHED-BYTES|600|" \
     "$ST|$OUT|$(cat "$WORK/saves/scan.pdf")|$(mode_of "$WORK/saves/scan.pdf")|$(find "$WORK/saves" -name '.jayos-bitwarden.*')"
-check "  through --itemid and --output" "get attachment att-1 --itemid i-1 --output" \
-    "$(argv_of | sed 's| /.*||')"
+check "  through --itemid and --output, once the item is read for its mark" \
+    "get item i-1|get attachment att-1 --itemid i-1 --output" "$(argv_of | sed 's| /.*||')"
 run "" attachment-save i-1 att-1 "$WORK/saves/scan.pdf"
 check "  never over a file there: refused, the file as it was, and bw not run" \
     "1|There is a file at $WORK/saves/scan.pdf already, so nothing was saved.|ATTACHED-BYTES|" \
     "$ST|$ERRS|$(cat "$WORK/saves/scan.pdf")|$(argv_of)"
 run "" attachment-save i-1 att-1 "$WORK/no-dir/scan.pdf"
 check "  into a directory that is not there: refused" "1|There is no directory $WORK/no-dir to save into." "$ST|$ERRS"
-BW_ERR="Attachment \`att-9\` was not found." run "" attachment-save i-1 att-9 "$WORK/saves/other.pdf"
+BW_ITEM="$LOGIN" BW_ERR="Attachment \`att-9\` was not found." run "" attachment-save i-1 att-9 "$WORK/saves/other.pdf"
 check "  bw refusing: its reason, nothing at the path, and no directory left behind" \
     "1|Attachment \`att-9\` was not found.|absent|" \
     "$ST|$ERRS|$(is_there "$WORK/saves/other.pdf")|$(find "$WORK/saves" -name '.jayos-bitwarden.*')"
@@ -3593,6 +3838,30 @@ log(`options: ${process.env.NODE_OPTIONS ?? "none"}`);
 if (process.argv[2] === "config") {
   process.exit(0);
 }
+if (process.argv[2] === "get") {
+  process.stdout.write(JSON.stringify({ id: "i-1", type: 1, login: { password: "Old-pa55word" }, reprompt: 1 }));
+  process.exit(0);
+}
+if (process.argv[2] === "unlock") {
+  // Every way bw has out, tried, and what came of each written down in one
+  // line. An address nobody listens on would refuse with a word of its own,
+  // so the word says that nothing was tried.
+  const word = (why) => why?.code ?? why?.cause?.code ?? String(why);
+  const asked = (get, at) => new Promise((done) => get(at, () => done("answered")).on("error", (why) => done(word(why))));
+  Promise.all([
+    new Promise((done) => net.connect(4999, "127.0.0.1", () => done("answered")).on("error", (why) => done(word(why)))),
+    asked(require("node:http").get, "http://127.0.0.1:4999/"),
+    asked(require("node:https").get, "https://127.0.0.1:4999/"),
+    fetch("http://127.0.0.1:4999/").then(() => "answered", word),
+    new Promise((done) => net.connect(4999, "a.name.example", () => done("answered")).on("error", (why) => done(word(why)))),
+  ]).then((came) => {
+    const ways = ["socket", "http", "https", "fetch", "name"];
+    writeFileSync(process.env.BW_LEFT, came.map((what, at) => `${ways[at]} ${what}`).join(", "));
+    process.stdout.write("A-NEW-KEY");
+    process.exitCode = 0;
+  });
+  return;
+}
 setTimeout(() => {
   log("held up");
   process.exit(9);
@@ -3668,6 +3937,21 @@ STUB
     session_for 3600
     BW_NODE=silent BW_RC=1 node_run sync
     check "and one that failed fails still, with its reason, when it is ended so" "1|The server did not answer the sync: The server says no.|0" "$ST|$ERRS|$(held_up)"
+    rm -f "$SESSION"
+    # THE MASTER PASSWORD, ASKED FOR AGAIN: the bw that checks one has
+    # bw-alone.cjs ahead of bw-ends.cjs, and no other does.
+    session_for 3600
+    mkdir -p "$WORK/bwdata"
+    printf '{"user_u_token_accessToken":"t"}' > "$WORK/bwdata/data.json"
+    ALONE="--require=\"$LAID/lib/jayos-bitwarden/bw-alone.cjs\" "
+    rm -f "$LEFT_FILE"
+    printf 'hunter2\n' > "$WORK/typed"
+    BW_LEFT="$LEFT_FILE" BITWARDENCLI_APPDATA_DIR="$WORK/bwdata" RUN_PATH="$NODE_BW:$FAKE:$SYS" run $'hunter2\n' reveal i-1 password --master
+    check "a bw that checks a master password reaches nobody: not a socket, a request, a fetch or a name" \
+        "0|Old-pa55word|socket ENETUNREACH, http ENETUNREACH, https ENETUNREACH, fetch ENETUNREACH, name ENETUNREACH|0" \
+        "$ST|$OUT|$(cat "$LEFT_FILE" 2>/dev/null)|$(held_up)"
+    check "  and the one that gives the item is as any other" "unlock: $ALONE$REQUIRED|get: $REQUIRED" \
+        "$(awk '/^argv: / { verb = $2 } /^options: / { sub(/^options: /, ""); print verb ": " $0 }' "$BW_LOG" | paste -sd'|' -)"
     rm -f "$SESSION"
     NODE_OPTIONS="--max-old-space-size=512" node_run status
     check "a NODE_OPTIONS the caller had is kept, after it" "unauthenticated|$REQUIRED--max-old-space-size=512" \

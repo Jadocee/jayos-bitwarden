@@ -47,7 +47,9 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)"
 CLI="$ROOT/src/jayos-bitwarden"
-ENDS="$ROOT/src/bw-ends.cjs"
+# The two files bw's node loads: the one in every bw, and the one in the bw
+# that checks a master password.
+PRELOADS=("$ROOT/src/bw-ends.cjs" "$ROOT/src/bw-alone.cjs")
 PKG=jayos-bitwarden
 # The Secrets Manager helper: its manifest, where cargo builds it, and the
 # program built. The target directory is set for every cargo run here, so a
@@ -97,12 +99,13 @@ step_fetch() {
 step_build() {
     [[ -f "$CLI" ]] || die "no src/jayos-bitwarden in $ROOT, so nothing can be built"
     bash -n "$CLI" || die "src/jayos-bitwarden does not parse"
-    [[ -f "$ENDS" ]] || die "no src/bw-ends.cjs in $ROOT, which every bw the command runs would be started without"
-    # Parsed by the node that would load it, where there is one: node ends at
-    # once over a file it cannot load, and with it every bw the command runs.
-    if command -v node >/dev/null 2>&1; then
-        node --check "$ENDS" || die "src/bw-ends.cjs does not parse"
-    fi
+    # Parsed by the node that would load them, where there is one: node ends
+    # at once over a file it cannot load, and with it the bw it was loading.
+    local file
+    for file in "${PRELOADS[@]}"; do
+        [[ -f "$file" ]] || die "no src/${file##*/} in $ROOT, which the command loads into bw"
+        ! command -v node >/dev/null 2>&1 || node --check "$file" || die "src/${file##*/} does not parse"
+    done
     sm_cargo build --frozen --release || die "the Secrets Manager helper did not build"
     [[ -f "$SM_BIN" && -x "$SM_BIN" ]] || die "cargo built no sm/target/release/jayos-bitwarden-sm"
     [[ -f "$UNLOCK_BIN" && -x "$UNLOCK_BIN" ]] || die "cargo built no sm/target/release/jayos-bitwarden-unlock"
@@ -136,7 +139,7 @@ step_check() {
 }
 
 step_package() {
-    local pkgdir share
+    local pkgdir share file
     [[ -n "${1:-}" ]] || usage
     pkgdir=$1
     share="$pkgdir/usr/share"
@@ -151,9 +154,12 @@ step_package() {
     # ../lib/jayos-bitwarden/ from wherever it really is, and never on PATH,
     # where none of it is a command a person runs. bw-ends.cjs, which node
     # loads into each bw the command runs, so that bw ends once it has
-    # answered; no program, so 644.
-    install -Dm644 "$ENDS" "$pkgdir/usr/lib/$PKG/bw-ends.cjs" \
-        || die "could not install src/bw-ends.cjs"
+    # answered, and bw-alone.cjs, which it loads into the one that checks a
+    # master password, so that it reaches no server; no programs, so 644.
+    for file in "${PRELOADS[@]}"; do
+        install -Dm644 "$file" "$pkgdir/usr/lib/$PKG/${file##*/}" \
+            || die "could not install src/${file##*/}"
+    done
     # The Secrets Manager's helper.
     [[ -f "$SM_BIN" ]] || die "no sm/target/release/jayos-bitwarden-sm to install; run steps.sh build first"
     install -Dm755 "$SM_BIN" "$pkgdir/usr/lib/$PKG/jayos-bitwarden-sm" \
