@@ -86,7 +86,8 @@ KNOBS=(BW_STATUS BW_ERR BW_KEY BW_RC BW_ITEM BW_NOTES BW_VALUE BW_LIST BW_LIST_F
        http_proxy https_proxy HTTPS_PROXY ALL_PROXY no_proxy BW_VAULT BW_VAULT_UNREAD
        NODE_OPTIONS BW_NODE BW_LEFT XDG_CONFIG_HOME BITWARDENCLI_APPDATA_DIR SUGGEST_HELPER SUGGEST_RC
        DBUS_SESSION_BUS_ADDRESS BW_MASTER_IS BW_SESSION AGAIN AGAIN_DIR CODE PERIOD DIGITS MASTER_GIVEN
-       NODE_REQUIRE BW_ITEM_REFUSED FILL_HELPER FILL_SOCKET FILL_GREETS BW_SYNC_FAILS)
+       NODE_REQUIRE BW_ITEM_REFUSED FILL_HELPER FILL_SOCKET FILL_GREETS BW_SYNC_FAILS
+       BW_CLEANEXIT BW_QUIET BW_RESPONSE BW_PRETTY BW_RAW BW_SERVE BITWARDENCLI_DEBUG)
 unset "${KNOBS[@]}" SSH_AGENT_PID
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/jayos-bitwarden-cli.XXXXXX")" || exit 2
@@ -190,13 +191,20 @@ export SUGGEST_LOG="$WORK/suggest.log" FILL_LOG="$WORK/fill.log" UNLOCK_LOG="$WO
 # down with whether it was a pipe. BW_MASTER_IS, where a case names it, is the
 # account's master password, which an unlock then holds what it read to, and
 # says what the data directory it was given holds: a copy, where a master
-# password is asked for again.
+# password is asked for again. With BW_CLEANEXIT it ends with 0 whatever it
+# refused, as bw does (processResponse in bw's bundle at 2026.2.0, read), and
+# it writes down which of bw's switches it was started with.
 #
 # The entry is written in one write: list and totp-now run two bw at once,
 # and an entry written a piece at a time was interleaved with the other's,
 # so that neither line read as an argv.
 cat > "$FAKE/bw" <<'STUB'
 #!/usr/bin/env bash
+trap '[[ -z "${BW_CLEANEXIT:-}" ]] || exit 0' EXIT
+switches=""
+for word in BW_CLEANEXIT BW_QUIET BW_RESPONSE BW_PRETTY BW_RAW BW_SERVE BITWARDENCLI_DEBUG; do
+    [[ -z "${!word+set}" ]] || switches+=" $word"
+done
 typed="" before=""
 for word in "$@"; do
     if [[ "$before" == --passwordfile ]]; then
@@ -210,6 +218,7 @@ entry=$(printf 'argv:'; printf ' %s' "$@"; printf '\n'
         printf 'env: nointeraction=%s master=%s id=%s secret=%s\n' \
             "${BW_NOINTERACTION:-}" "${BW_MASTER:-}" "${BW_CLIENTID:-}" "${BW_CLIENTSECRET:-}"
         [[ -z "$typed" ]] || printf 'typed: %s\n' "$typed"
+        [[ -z "$switches" ]] || printf 'switches:%s\n' "$switches"
         printf 'session: %s' "${BW_SESSION:-}")
 printf '%s\n' "$entry" >> "$BW_LOG"
 printf 'bw %s\n' "$*" >> "$ARGV_LOG"
@@ -2474,6 +2483,16 @@ check "  and nothing of it on the clipboard's log, or any stand-in's" "0" "$(cat
 BW_ERR="Something else went wrong." BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run $'hunter2\n' reveal i-1 password --master
 check "bw refusing for another reason is not a wrong password: 1, with its words" \
     "1|Your master password could not be checked: Something else went wrong.|$UNLOCKS|" "$ST|$ERRS|$(argv_of)|$OUT$(no_trace)"
+BW_ITEM="$LOGIN_ASKS" BW_KEY="" run $'hunter2\n' reveal i-1 password --master
+check "bw ending as if all were well and giving no key: no more is it a right one" \
+    "1|Your master password could not be checked|$UNLOCKS|" "$ST|$ERRS|$(argv_of)|$OUT$(no_trace)"
+for words in "reveal i-1 password" "copy i-1" "fill-login i-1"; do
+    read -ra words <<< "$words"
+    reset_clip
+    BW_CLEANEXIT=1 BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run $'hunter3\n' "${words[@]}" --master
+    check "BW_CLEANEXIT, by which bw ends so whatever it refused: ${words[0]} with a wrong password is wrong still" \
+        "4|$WRONG_SAYS|||$UNLOCKS|" "$ST|$ERRS|$OUT|$(clip_is)|$(argv_of)|$(no_trace)"
+done
 rm -f "$SESSION"
 BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run $'hunter2\n' reveal i-1 password --master
 check "a locked vault says so, and checks nothing: a password typed for one item does not open the vault" \
@@ -2558,6 +2577,36 @@ for words in "totp i-1" "totp-now i-1" "copy i-1 totp"; do
         "$ST|$OUT|$(clip_is)|$(grep -c 12345678 <<< "$ERRS")"
 done
 unset BITWARDENCLI_APPDATA_DIR
+
+# HOW bw ANSWERS IS NOT THE ENVIRONMENT'S TO CHOOSE. bw reads switches from it
+# that change what it says and the status it ends with, and a terminal can hold
+# any of them, and a session key of bw's own beside this command's. A verb of
+# each kind is run without and with all of them: its answer, its status and
+# what it asks of bw are one and the same, and no bw was given one.
+step "bw's own switches, where the environment holds them"
+switched() {
+    BW_CLEANEXIT=1 BW_QUIET=true BW_RESPONSE=true BW_PRETTY=true BW_RAW=true BW_SERVE=true \
+        BITWARDENCLI_DEBUG=true BW_SESSION=STRAY run "$@"
+}
+: > "$BW_LOG"
+BW_LOG="$BW_LOG" ARGV_LOG="$ARGV_LOG" BW_RAW=true BW_QUIET="" "$FAKE/bw" lock
+check "the stand-in writes down each one it was given, an empty one as well" " BW_QUIET BW_RAW" "$(sed -n 's/^switches://p' "$BW_LOG")"
+for row in "status|" "list|" "item i-1|" "reveal i-1 password|" "copy i-1|" "totp-now i-1|" "fill-login i-1|" \
+    'edit i-1|{"name":"New name"}' "generate|" "sync|" "unlock|hunter2" "lock|"; do
+    IFS='|' read -r verb typed <<< "$row"
+    read -ra words <<< "$verb"
+    said=()
+    for how in run switched; do
+        session_for 3600
+        reset_clip
+        BW_STATUS='{"status":"locked","userEmail":"a@b.c"}' BW_ITEM="$LOGIN" BW_LIST="[$LOGIN]" BW_VALUE=12345678 BW_KEY=NEWKEY \
+            "$how" "$typed"$'\n' "${words[@]}"
+        # The seconds a code has left are fewer by the second run.
+        said+=("$ST|$(sed -E 's/"remaining":[0-9]+/"remaining":N/' <<< "$OUT")|$ERRS|$(argv_sorted)|$(clip_is)")
+    done
+    check "$verb: answered as without them, by a bw that was given none" "${said[0]}|yes|0|0" \
+        "${said[1]}|$([[ -n "$(argv_of)" ]] && echo yes)|$(grep -c '^switches:' "$BW_LOG")|$(grep -c '^session: STRAY' "$BW_LOG")"
+done
 rm -f "$SESSION"
 
 step "edit: a patch merged with the item bw has"
@@ -3128,7 +3177,9 @@ check "the master password re-arms it, sealing its new key with no PIN asked: fi
     "unlocked|seal $PIN_REC $SEALED_T $PIN_COUNT: NEWKEY|true true 5 false|present" \
     "$(jq -r .state <<< "$OUT")|$(grep '^seal ' "$UNLOCK_LOG")|$(held)|$(is_there "$MARK")"
 rm -f "$SESSION"
-BW_LIVE_KEY=OTHER run $'2468\n' unlock --pin
+# With BW_CLEANEXIT in the environment besides, by which bw would say of any
+# key that it opens the vault.
+BW_CLEANEXIT=1 BW_LIVE_KEY=OTHER run $'2468\n' unlock --pin
 check "a sealed key bw no longer takes -- locked in a terminal since -- is wiped, and bw locked" \
     "locked|absent|absent|1" \
     "$(jq -r .state <<< "$OUT")|$(is_there "$SEALED_T")|$(is_there "$SESSION")|$(bw_locks)"

@@ -299,6 +299,19 @@ set -uo pipefail
 
 VERSION_TEXT=1.6.0
 
+# HOW bw ANSWERS IS NOT THE CALLER'S TO CHOOSE. bw takes its switches from the
+# environment as well as from its words, and every verb here reads what bw
+# says or the status it ends with. BW_CLEANEXIT has it end with 0 whatever it
+# refused, by which a wrong master password was taken for the right one;
+# BW_QUIET has it say nothing; BW_RESPONSE, BW_PRETTY and BW_RAW change the
+# shape of an answer; BW_SERVE has it read no stdin, where a new item comes to
+# it; and BITWARDENCLI_DEBUG prints its log among its answers. BW_SESSION goes
+# with them, since the session is this command's own, handed to one bw at a
+# time (with_session): with one left in a terminal's environment, bw called a
+# vault unlocked that was locked here. All gone before any bw is run, so
+# that no verb has to think of them.
+unset BW_CLEANEXIT BW_QUIET BW_RESPONSE BW_PRETTY BW_RAW BW_SERVE BW_SESSION BITWARDENCLI_DEBUG
+
 # seconds_or <value> <default>: the value where it is a whole number of
 # seconds, read in base 10, else the default.
 seconds_or() {
@@ -2427,7 +2440,12 @@ master_first() {
     done
     [[ -s "$AGAIN_DIR/data.json" ]] || refuse "$UNCHECKED_WHY, since bw's data file could not be read."
     errf=$(reason_file)
-    bw_alone "$AGAIN_DIR" unlock --passwordfile /dev/stdin --raw >/dev/null 2>"$errf" < <(printf '%s\n' "$master") || rc=$?
+    # Right only where bw ended with 0 and gave the key an unlock gives, which
+    # grep counts and lets go of: a status alone is one word, and one that
+    # some switch of bw's made 0 let any password through. -c, which reads to
+    # the end, where -q could end first and have bw fail on a closed pipe.
+    bw_alone "$AGAIN_DIR" unlock --passwordfile /dev/stdin --raw 2>"$errf" < <(printf '%s\n' "$master") \
+        | grep -c . >/dev/null || rc=$?
     unset master
     forget_again
     trap - EXIT HUP INT TERM

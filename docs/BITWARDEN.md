@@ -166,6 +166,17 @@ timed clear asks `sleep` for, for no value, numbers, a leading zero, and
 `soon`, `-5`, `1.5`, ` 120`, `9e3` and an empty value; and both with a
 `settings.json` beside them that says otherwise, which is not read.
 
+**`bw`'s own switches are taken out of the environment**, by every run, before
+any `bw` is started. `bw` reads them there as well as from its words, and each
+changes an answer that a verb here goes by: `BW_CLEANEXIT` has it end with 0
+whatever it refused, `BW_QUIET` say nothing, `BW_RESPONSE`, `BW_PRETTY` and
+`BW_RAW` answer in another shape, `BW_SERVE` read no stdin, and
+`BITWARDENCLI_DEBUG` print its log among its answers. `BW_SESSION` goes with
+them: the session is this command's own, handed to one `bw` at a time, and one
+that was left in a terminal's environment made a vault look open that was locked
+here. **Run**: twelve verbs with all eight set and with none, each answered
+alike by a stand-in for `bw` that was handed none of them.
+
 **When the vault locks by itself, `BW_LOCK_ON`**: `idle`, after
 `BW_IDLE_LOCK` seconds unused and when the screen locks, as it always did;
 `screen`, when the screen locks and never for idle time; `restart`, at
@@ -823,6 +834,10 @@ the account's own file behind it. `src/bw-alone.cjs`, loaded into that one `bw`,
 fails every connection it tries to make. The check is `bw`'s and not worked out
 here, since how an account's key is made and kept is Bitwarden's to change.
 
+**A password is right where `bw` ended with 0 and gave the key it made**, and
+never by the one alone. With `BW_CLEANEXIT` in its environment `bw` ends with 0
+over a wrong password too, and gives no key.
+
 **It takes about three seconds**, and the item is asked for only after it.
 Asking for both at once would save a second or so, and hold the secret for all
 the time the password was being checked.
@@ -838,9 +853,12 @@ the copy holds, and that it, and one a killed run left, are gone; every kind of
 the mark; and an item `bw` will not give. And a real `bw`, 2026.2.0, in a box
 with no network, over a copy of its data file: the right password and a wrong
 one, each told as such, with the vault's session and its own file as they were
-after both. **Read**: the mark, what Bitwarden's apps ask before, and that
-`bw`'s own commands never name it, in bitwarden/clients at `cli-v2026.2.0`
-(`cipher-reprompt-type.ts`, `copy-cipher-field.service.ts`, `apps/cli/src`).
+after both; and the same with each of its switches in the environment and with
+all of them, `BW_CLEANEXIT` among them, by which a check of the status alone
+gave the password for a wrong one. **Read**: the mark, what Bitwarden's apps ask
+before, and that `bw`'s own commands never name it, in bitwarden/clients at
+`cli-v2026.2.0` (`cipher-reprompt-type.ts`, `copy-cipher-field.service.ts`,
+`apps/cli/src`).
 
 ## Filling a sign-in
 
