@@ -40,8 +40,9 @@ STEPS="$ROOT/packaging/steps.sh"
 RECIPE="$ROOT/packaging/arch/PKGBUILD"
 FILES="$ROOT/contract/files.txt"
 CLI="$ROOT/src/jayos-bitwarden"
+ENDS="$ROOT/src/bw-ends.cjs"
 SM="$ROOT/sm"
-for f in "$STEPS" "$RECIPE" "$FILES" "$CLI" "$ROOT/VERSION" "$ROOT/LICENSE" "$ROOT/contract/steps.txt" \
+for f in "$STEPS" "$RECIPE" "$FILES" "$CLI" "$ENDS" "$ROOT/VERSION" "$ROOT/LICENSE" "$ROOT/contract/steps.txt" \
          "$SM/Cargo.toml" "$SM/Cargo.lock"; do
     [[ -r "$f" ]] || { echo "test-packaging not exercised: cannot read ${f#"$ROOT"/}" >&2; exit 2; }
 done
@@ -97,7 +98,7 @@ TREE="$WORK/tree"
 mkdir -p "$TREE/src"
 cp -R "$ROOT/packaging" "$ROOT/contract" "$TREE/"
 cp "$ROOT/LICENSE" "$ROOT/VERSION" "$TREE/"
-cp -p "$CLI" "$TREE/src/"
+cp -p "$CLI" "$ENDS" "$TREE/src/"
 # The helper's sources, and not what cargo built here.
 mkdir -p "$TREE/sm"
 cp "$SM/Cargo.toml" "$SM/Cargo.lock" "$TREE/sm/"
@@ -165,7 +166,22 @@ MISSING=$(comm -23 <(printf '%s\n' "$WANT") <(printf '%s\n' "$GOT"))
 [[ -n "$EXTRA" ]] && printf '         installed, not listed: %s\n' "${EXTRA//$'\n'/ }"
 [[ -n "$MISSING" ]] && printf '         listed, not installed: %s\n' "${MISSING//$'\n'/ }"
 check "the command and the two helpers are 755, everything else 644" "755|755 755|" \
-    "$(stat -c %a "$PKG"/usr/bin/* | paste -sd' ' -)|$(stat -c %a "$PKG"/usr/lib/jayos-bitwarden/* | paste -sd' ' -)|$(cd "$PKG" && find . -type f ! -path './usr/bin/*' ! -path './usr/lib/jayos-bitwarden/*' ! -perm 644 | paste -sd' ' -)"
+    "$(stat -c %a "$PKG"/usr/bin/* | paste -sd' ' -)|$(stat -c %a "$PKG"/usr/lib/jayos-bitwarden/jayos-* | paste -sd' ' -)|$(cd "$PKG" && find . -type f ! -path './usr/bin/*' ! -path './usr/lib/jayos-bitwarden/jayos-*' ! -perm 644 | paste -sd' ' -)"
+check "bw-ends.cjs installed is the tree's, byte for byte, beside the helpers" "same" \
+    "$(cmp -s "$ENDS" "$PKG/usr/lib/jayos-bitwarden/bw-ends.cjs" && echo same || echo changed)"
+mv "$TREE/src/bw-ends.cjs" "$WORK/ends.away"
+OUT=$(bash "$TREE/packaging/steps.sh" package "$WORK/pkg-noends" 2>&1); ST=$?
+check "package with no bw-ends.cjs: refused, saying so" "1|1" "$ST|$(grep -c 'could not install src/bw-ends.cjs' <<< "$OUT")"
+OUT=$(bash "$TREE/packaging/steps.sh" build 2>&1); ST=$?
+check "and so is build, before anything is built" "1|1" "$ST|$(grep -c 'no src/bw-ends.cjs in' <<< "$OUT")"
+if command -v node >/dev/null 2>&1; then
+    printf 'const {\n' > "$TREE/src/bw-ends.cjs"
+    OUT=$(bash "$TREE/packaging/steps.sh" build 2>&1); ST=$?
+    check "and one node cannot read, which would stop every bw" "1|1" "$ST|$(grep -c 'src/bw-ends.cjs does not parse' <<< "$OUT")"
+else
+    skip "a bw-ends.cjs that does not parse not exercised: node is not installed"
+fi
+mv "$WORK/ends.away" "$TREE/src/bw-ends.cjs"
 check "the command installed is the tree's, byte for byte" "same" \
     "$(cmp -s "$CLI" "$PKG/usr/bin/jayos-bitwarden" && echo same || echo changed)"
 check "the helper installed is the one build left, byte for byte, beside the command's lib" "same" \

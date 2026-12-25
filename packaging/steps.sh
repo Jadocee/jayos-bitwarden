@@ -45,6 +45,7 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)"
 CLI="$ROOT/src/jayos-bitwarden"
+ENDS="$ROOT/src/bw-ends.cjs"
 PKG=jayos-bitwarden
 # The Secrets Manager helper: its manifest, where cargo builds it, and the
 # program built. The target directory is set for every cargo run here, so a
@@ -92,6 +93,12 @@ step_fetch() {
 step_build() {
     [[ -f "$CLI" ]] || die "no src/jayos-bitwarden in $ROOT, so nothing can be built"
     bash -n "$CLI" || die "src/jayos-bitwarden does not parse"
+    [[ -f "$ENDS" ]] || die "no src/bw-ends.cjs in $ROOT, which every bw the command runs would be started without"
+    # Parsed by the node that would load it, where there is one: node ends at
+    # once over a file it cannot load, and with it every bw the command runs.
+    if command -v node >/dev/null 2>&1; then
+        node --check "$ENDS" || die "src/bw-ends.cjs does not parse"
+    fi
     sm_cargo build --frozen --release || die "the Secrets Manager helper did not build"
     [[ -f "$SM_BIN" && -x "$SM_BIN" ]] || die "cargo built no sm/target/release/jayos-bitwarden-sm"
     [[ -f "$UNLOCK_BIN" && -x "$UNLOCK_BIN" ]] || die "cargo built no sm/target/release/jayos-bitwarden-unlock"
@@ -135,9 +142,14 @@ step_package() {
     install -Dm755 "$CLI" "$pkgdir/usr/bin/jayos-bitwarden" \
         || die "could not install src/jayos-bitwarden"
 
-    # /usr/lib/jayos-bitwarden: the command finds its helper at
+    # /usr/lib/jayos-bitwarden: what the command finds at
     # ../lib/jayos-bitwarden/ from wherever it really is, and never on PATH,
-    # where it is no command a person runs.
+    # where none of it is a command a person runs. bw-ends.cjs, which node
+    # loads into each bw the command runs, so that bw ends once it has
+    # answered; no program, so 644.
+    install -Dm644 "$ENDS" "$pkgdir/usr/lib/$PKG/bw-ends.cjs" \
+        || die "could not install src/bw-ends.cjs"
+    # The Secrets Manager's helper.
     [[ -f "$SM_BIN" ]] || die "no sm/target/release/jayos-bitwarden-sm to install; run steps.sh build first"
     install -Dm755 "$SM_BIN" "$pkgdir/usr/lib/$PKG/jayos-bitwarden-sm" \
         || die "could not install the Secrets Manager helper"

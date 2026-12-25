@@ -83,7 +83,8 @@ KNOBS=(BW_STATUS BW_ERR BW_KEY BW_RC BW_ITEM BW_NOTES BW_VALUE BW_LIST BW_LIST_F
        BW_LIVE_KEY BW_PIN_AFTER_RESTART BW_FACE BW_FACE_SERVICE FACE_SAYS FACE_RING_DENY BW_TRASH BW_FOLDERS
        BW_ORGS BW_COLLECTIONS BW_SENDS BW_SEND BW_SEND_ACCESS BW_SEND_PASSWORD_IS BW_SEND_PASSWORD
        XDG_DOWNLOAD_DIR UNLOCK_HELPER SAVE_DIR BW_OFFLINE_KEYS CURL_SAYS REACH UPLOAD_WHY UPLOADED LEFT
-       http_proxy https_proxy HTTPS_PROXY ALL_PROXY no_proxy BW_VAULT BW_VAULT_UNREAD)
+       http_proxy https_proxy HTTPS_PROXY ALL_PROXY no_proxy BW_VAULT BW_VAULT_UNREAD
+       NODE_OPTIONS BW_NODE BW_LEFT)
 unset "${KNOBS[@]}" SSH_AGENT_PID
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/jayos-bitwarden-cli.XXXXXX")" || exit 2
@@ -633,6 +634,9 @@ printf '%s\n' "$SM_STUB" > "$LAID/lib/jayos-bitwarden/jayos-bitwarden-sm"
 chmod 755 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-sm"
 printf '%s\n' "$UNLOCK_STUB" > "$LAID/lib/jayos-bitwarden/jayos-bitwarden-unlock"
 chmod 755 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-unlock"
+# And what node loads into a bw that is a script for node, which the stand-in
+# above is not: BW ENDS's cases below run one that is.
+install -Dm644 "$ROOT/src/bw-ends.cjs" "$LAID/lib/jayos-bitwarden/bw-ends.cjs"
 CLI="$LAID/bin/jayos-bitwarden"
 
 # secret-tool, as libsecret's tool/secret-tool.c answers (read): store reads
@@ -1274,6 +1278,14 @@ check "a word this does not know goes through as bw said it" "migrating" "$(jq -
 BW_STATUS='{"status":"locked","userEmail":"\"a\\\\b\"@c.d"}' run "" status
 check "an address with a quote and a backslash in it comes out as JSON that parses, as it was" \
     '"a\\b"@c.d' "$(jq -r .email <<< "$OUT" 2>&1)"
+# Every part of the answer is read a line each, so a line's end in one of them
+# must not push the rest along.
+BW_STATUS='{"status":"odd\n\"state\\","userEmail":"a\n@c.d","lastSync":"2026-10-01T00:00:00.000Z\n","serverUrl":"https://vault\n.example.org"}' run "" status
+check "a line's end, a quote or a backslash in any of them moves nothing along" \
+    '["oddstate","a\n@c.d","2026-10-01T00:00:00.000Z","https://vault\n.example.org"]' \
+    "$(jq -c '[.state, .email, .lastSync, .server]' <<< "$OUT" 2>&1)"
+BW_STATUS='{"status":["locked"],"userEmail":"a@b.c"}' run "" status
+check "a state that is no word is none" "$(unknown "bw status named no state")" "$OUT"
 BW_STATUS='{"status":"unauthenticated","serverUrl":"https://vault.example.org"}' run "" status
 check "the server bw names, JSON-encoded as the email is" "https://vault.example.org" "$(jq -r .server <<< "$OUT" 2>&1)"
 BW_STATUS='{"status":"unauthenticated","serverUrl":null}' run "" status
@@ -1743,6 +1755,18 @@ check "a bw that does not know --archived still lists the vault" "a-1:false" \
     "$(jq -r '[.[] | "\(.id):\(.archived)"] | join(" ")' <<< "$OUT")"
 BW_LIST="not json" BW_ARCHIVED="$ARCHIVED" run "" list
 check "a vault list that does not parse is no list, whatever the archive says" "[]" "$OUT"
+BW_LIST='[{"id":"a-1"' BW_ARCHIVED="$ARCHIVED" run "" list
+check "  nor one cut short" "[]" "$OUT"
+BW_LIST='{"id":"a-1"}' BW_ARCHIVED="$ARCHIVED" run "" list
+check "  nor one that is no array" "[]" "$OUT"
+BW_LIST="$ACTIVE" BW_ARCHIVED='{"id":"z-9"}' run "" list
+check "and an archive that is no array is no archive" "a-1:false" \
+    "$(jq -r '[.[] | "\(.id):\(.archived)"] | join(" ")' <<< "$OUT")"
+# The two lists' texts are told apart by a record separator, which JSON never
+# holds as itself: a name that has one says it as an escape.
+BW_LIST="$(jq -nc '[{id: "a-1", type: 1, name: "One\u001e[]\u001eTwo"}]')" BW_ARCHIVED="$ARCHIVED" run "" list
+check "a name with the lists' own separator in it: whole, and the archive beside it" '"One\u001e[]\u001eTwo"|2' \
+    "$(jq -c '.[0].name' <<< "$OUT")|$(jq -r length <<< "$OUT")"
 # A vault past 128 KiB, the most Linux takes as one argument: the two lists
 # are joined on stdin, so a large vault lists whole.
 jq -nc '[range(0; 1200) | {id: "big-\(.)", type: 1, name: ("item \(.) " + ("x" * 100))}]' > "$WORK/big.json"
@@ -3450,6 +3474,145 @@ check "an address that is not one: the usage, and bw not run" "1|usage: $(basena
 run "" send-receive "$URL"
 check "no such Send: bw's reason" "1|Not found." "$ST|$ERRS"
 
+# ── bw ends once it has answered ─────────────────────────────────────────────
+#
+# BW ENDS in the command, run: a bw that is a script for node, as
+# bitwarden-cli's is, which answers, sets the status it will exit with, and
+# then has something left, as BW_NODE says:
+#
+#   timer     two intervals nothing will clear, one from before the answer and
+#             one from after it, which is what bw's own code leaves
+#   late      something still to write, 1300 ms after the answer, on a
+#             setTimeout, as a write that waits for the lock on bw's data file
+#   reply     a request whose answer comes 500 ms after bw's own, written down
+#   silent    a request to a server that never says a thing
+#   slow      its answer still to give: three parts of it, on an interval,
+#             and the status only after the last
+#
+# It writes down the NODE_OPTIONS it was started with, and that it was held up
+# where it is still there after six seconds, which is when it gives up: a real
+# one would be there for as long as what it waits on.
+step "bw ends once it has answered"
+if ! PATH="$SYS" command -v node >/dev/null 2>&1; then
+    skip "a bw that ends once it has answered not exercised: node is not installed"
+else
+    NODE_BW="$WORK/node-bw"
+    mkdir -p "$NODE_BW"
+    cat > "$NODE_BW/bw" <<'STUB'
+#!/usr/bin/env node
+const { appendFileSync, writeFileSync } = require("node:fs");
+const net = require("node:net");
+const mode = process.env.BW_NODE ?? "";
+const said = JSON.stringify({ status: "unauthenticated", userEmail: "a@example.org", serverUrl: "https://vault.example.org" });
+const log = (line) => appendFileSync(process.env.BW_LOG, `${line}\n`);
+log(`argv: ${process.argv.slice(2).join(" ")}`);
+log(`options: ${process.env.NODE_OPTIONS ?? "none"}`);
+if (process.argv[2] === "config") {
+  process.exit(0);
+}
+setTimeout(() => {
+  log("held up");
+  process.exit(9);
+}, 6000).unref();
+const answer = () => {
+  if (process.env.BW_RC) {
+    process.stderr.write("The server says no.\n");
+  } else {
+    process.stdout.write(said);
+  }
+  process.exitCode = Number(process.env.BW_RC ?? 0);
+};
+if (mode === "timer") {
+  setInterval(() => {}, 1000);
+  setTimeout(answer, 50);
+  setTimeout(() => setInterval(() => {}, 1000), 100);
+} else if (mode === "late") {
+  answer();
+  setTimeout(() => writeFileSync(process.env.BW_LEFT, "written"), 1300);
+} else if (mode === "reply" || mode === "silent") {
+  // Both ends of the request are in this one process. The server's own timer
+  // is let go of, so that what is left is the request, as a real one's is.
+  const server = net.createServer((peer) => {
+    if (mode === "reply") {
+      setTimeout(() => peer.end("replied"), 500).unref();
+    }
+  });
+  server.listen(0, "127.0.0.1", () => {
+    const socket = net.connect(server.address().port, "127.0.0.1");
+    server.unref();
+    socket.on("data", (what) => writeFileSync(process.env.BW_LEFT, what));
+    socket.on("connect", answer);
+  });
+} else if (mode === "slow") {
+  const parts = [said.slice(0, 20), said.slice(20, 40), said.slice(40)];
+  const next = setInterval(() => {
+    process.stdout.write(parts.shift());
+    if (parts.length === 0) {
+      clearInterval(next);
+      process.exitCode = 0;
+    }
+  }, 100);
+} else {
+  answer();
+}
+STUB
+    chmod +x "$NODE_BW/bw"
+    # node_run <verb> [<arg>...]: the command, over that bw.
+    LEFT_FILE="$WORK/left"
+    node_run() { rm -f "$LEFT_FILE"; BW_LEFT="$LEFT_FILE" RUN_PATH="$NODE_BW:$FAKE:$SYS" run "" "$@"; }
+    held_up() { grep -c '^held up$' "$BW_LOG"; }
+    options_of() { sed -n 's/^options: //p' "$BW_LOG" | sort -u | paste -sd'|' -; }
+    REQUIRED="--require=\"$LAID/lib/jayos-bitwarden/bw-ends.cjs\" "
+
+    node_run status
+    check "the answer comes through, from a bw started with bw-ends.cjs" "unauthenticated|a@example.org|$REQUIRED" \
+        "$(jq -r '"\(.state)|\(.email)"' <<< "$OUT")|$(options_of)"
+    BW_NODE=timer node_run status
+    check "a bw with its own timers left: gone with its answer, and not held up by them" "unauthenticated|0" \
+        "$(jq -r .state <<< "$OUT")|$(held_up)"
+    BW_NODE=late node_run status
+    check "one with something still to write: let write it, however long it waits" "unauthenticated|0|written" \
+        "$(jq -r .state <<< "$OUT")|$(held_up)|$(cat "$LEFT_FILE" 2>/dev/null)"
+    BW_NODE=reply node_run status
+    check "one with a request under way: let have its answer, for a second" "unauthenticated|0|replied" \
+        "$(jq -r .state <<< "$OUT")|$(held_up)|$(cat "$LEFT_FILE" 2>/dev/null)"
+    BW_NODE=silent node_run status
+    check "one whose request is never answered: ended once that second is over, not kept for ever" "unauthenticated|0" \
+        "$(jq -r .state <<< "$OUT")|$(held_up)"
+    BW_NODE=slow node_run status
+    check "one that has not answered yet is let finish: every part of it" "unauthenticated|a@example.org|0" \
+        "$(jq -r '"\(.state)|\(.email)"' <<< "$OUT")|$(held_up)"
+    session_for 3600
+    BW_NODE=silent BW_RC=1 node_run sync
+    check "and one that failed fails still, with its reason, when it is ended so" "1|The server did not answer the sync: The server says no.|0" "$ST|$ERRS|$(held_up)"
+    rm -f "$SESSION"
+    NODE_OPTIONS="--max-old-space-size=512" node_run status
+    check "a NODE_OPTIONS the caller had is kept, after it" "unauthenticated|$REQUIRED--max-old-space-size=512" \
+        "$(jq -r .state <<< "$OUT")|$(options_of)"
+    # A place with a space, a quote and a backslash in its name, each of which
+    # NODE_OPTIONS would take for something else.
+    ODD="$WORK/a \"quoted\" \\ place/usr"
+    install -Dm755 "$CLI" "$ODD/bin/jayos-bitwarden"
+    install -Dm644 "$ROOT/src/bw-ends.cjs" "$ODD/lib/jayos-bitwarden/bw-ends.cjs"
+    LAID_CLI=$CLI
+    CLI="$ODD/bin/jayos-bitwarden"
+    BW_NODE=timer node_run status
+    check "found by its whole path, whatever is in the path" "unauthenticated|0" "$(jq -r .state <<< "$OUT")|$(held_up)"
+    rm -f "$ODD/lib/jayos-bitwarden/bw-ends.cjs"
+    node_run status
+    check "not there: bw is started as it always was, and answers" "unauthenticated|none" "$(jq -r .state <<< "$OUT")|$(options_of)"
+    CLI=$LAID_CLI
+fi
+# A bw built as one program, with its own node in it, is no script: it is told
+# nothing, since it need not know the option.
+PLAIN_BW="$WORK/plain-bw"
+mkdir -p "$PLAIN_BW"
+printf '#!/usr/bin/env bash\nprintf "options: %%s\\n" "${NODE_OPTIONS-none}" >> "$BW_LOG"\nprintf "%%s" "{\\"status\\":\\"unauthenticated\\"}"\n' > "$PLAIN_BW/bw"
+chmod +x "$PLAIN_BW/bw"
+RUN_PATH="$PLAIN_BW:$FAKE:$SYS" run "" status
+check "a bw that is no script for node: started as it always was" "unauthenticated|none" \
+    "$(jq -r .state <<< "$OUT")|$(sed -n 's/^options: //p' "$BW_LOG")"
+
 # ── with no bw ───────────────────────────────────────────────────────────────
 step "with no bw"
 MISSING='{"installed":false,"state":"missing","message":"The Bitwarden CLI (bw) is not installed."}'
@@ -3537,7 +3700,7 @@ check "every item list printed has item-keys.txt's keys, in its order" \
 check "agent's object has agent-keys.txt's" "$(contract_list agent-keys.txt | paste -sd' ' -)" \
     "$(grep -E $'^agent\t' "$WORK/corpus" | cut -f2- | jq -r 'keys_unsorted[]' 2>/dev/null | sort -u | paste -sd' ' -)"
 check "state is one of contract/README.md's words, or bw's own passed through" \
-    "locked migrating missing unauthenticated unknown unlocked" \
+    "locked migrating missing oddstate unauthenticated unknown unlocked" \
     "$(grep -vE $'^(list|agent)\t' "$WORK/corpus" | cut -f2- | jq -r '.state' 2>/dev/null | sort -u | paste -sd' ' -)"
 check "and reason is choose or twofactor, from login, or held, from logout" "login choose|login twofactor|logout held" \
     "$(while IFS=$'\t' read -r verb line; do

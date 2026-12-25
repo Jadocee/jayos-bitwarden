@@ -22,7 +22,9 @@ program's code or documentation, read and not run. No real `bw`, Bitwarden
 server, Wayland clipboard or `cliphist` has run any of it: the suites run the
 command against stand-ins for those, and against a real `ssh-agent`. The
 unlock helper's PIN steps have run for real, its cryptography among them;
-PAM, howdy and a camera have not (below, *A PIN or a face*).
+PAM, howdy and a camera have not (below, *A PIN or a face*). A real `bw` has
+been timed, against a stand-in for a server (below, *A bw that ends once it
+has answered*).
 
 ## The verbs
 
@@ -386,10 +388,70 @@ second, a list took about 1,080 ms and takes 560; two runs of a real `bw`
 four cores. **Run**: both lists, each
 started while the other ran and no file of the archive's left, a refusal, the
 vault's own items answered twice, a list that does not parse, and 1200 items.
+From 1.6.0 one `jq` reads both, apart by a control character no JSON holds as
+itself, where four read the vault in turn: with a `bw` that answers at once,
+3,000 items took this command 241 ms and take 179.
 **Read**: the archive, from bitwarden/clients#16502, and `bw`'s lock on its
 data file, from `apps/cli/src/platform/services/lowdb-storage.service.ts` and
 the CLI's service container, which turns the lock on, at bitwarden/clients'
 `main`.
+
+## A bw that ends once it has answered
+
+**bw stays for one or two seconds after its answer**, and every verb here
+reads it to its end. Its streams each leave a timer of a second behind when
+they are done with, and Node ends a program only when nothing is left to wait
+for: `bw status` over a vault of 600 made-up items answered in 1.8 s and ended
+at 3.7, and `bw get password` in 1.7 and 3.6. The process that stayed held
+the vault's key and whatever it had decrypted. And once an hour `bw` asks its
+server for its configuration again, answers without it after 800 ms, and
+leaves the request running, so on a network that swallows packets it printed
+its answer and never ended, and the verb hung with it.
+
+From 1.6.0 each `bw` this command runs ends with its answer. `src/bw-ends.cjs`,
+installed at `/usr/lib/jayos-bitwarden/bw-ends.cjs`, is loaded into it with
+`--require`, in `NODE_OPTIONS`, ahead of whatever the caller had there. `bw`
+has answered once it has set the status it will exit with; from then on the
+timers its streams left hold nothing up, a write still waiting is let finish
+however long it takes, a request under way is given a second, and one that is
+still unanswered then goes with the process. Its header says what each of
+those stands on. Nothing is loaded into a `bw` that is not a script for node,
+nor where the file is not there.
+
+The same calls end 0.9 to 2.3 s sooner each, whatever the machine, since the
+time saved is a wait and not work. Measured with `bw` 2026.2.0 on Node 22
+against a stand-in for a server, with a made-up account, in a container with
+no network on four busy cores, in milliseconds to the end of each call:
+
+| Items | `status` before | after | `list items` before | after | `get password` before | after |
+|---|---|---|---|---|---|---|
+| 50 | 3,720 | 1,552 | 3,643 | 2,134 | 3,823 | 1,792 |
+| 600 | 3,739 | 1,422 | 3,541 | 2,023 | 3,577 | 1,367 |
+| 3,000 | 3,898 | 1,711 | 5,175 | 3,426 | 3,719 | 1,929 |
+
+With the server's configuration never answered, `status` ended in 2.9 s and
+`list items` in 3.5, where each hung for as long as it was let. A sync, an
+item made, changed and moved to the trash, a folder made, a lock, an unlock, a
+sign-in and a sign-out were each ended so against that server and left on the
+disk what a plain `bw` then read back. **Run**, over a stand-in that is a
+script for node: its timers, a write that waits longer than a second, a
+request answered late and one never answered, an answer given in parts, a
+failure's status and reason, the caller's own options, and a path with a
+space, a quote and a backslash in it. **Read**: where `bw`'s timers come from
+(RxJS's `share` with `resetOnRefCountZero`) and that it sets its status after
+its last write, in the program `bitwarden-cli` 2026.2.0 installs.
+
+**Two more ways were measured and not taken**, since each would hold a secret
+longer or open a way to one:
+
+- **`bw serve`**, kept running, would answer a copy in 8 ms rather than 1,350
+  here. It holds the vault's key and the vault decrypted for as long as it
+  runs, where today each `bw` holds them for its own call, and it answers
+  whoever reaches its address: it gave a password to a caller that sent no
+  session key.
+- **Node's compile cache** would save 0.2 to 0.3 s of processor time a call. It
+  loads compiled code from a directory anything running as the person can
+  write to, into the process that opens the vault.
 
 ## Copying, the clipboard and its history
 
@@ -1196,6 +1258,11 @@ For 1.5.0, on Ubuntu 24.04 again: `cargo test`, `cargo fmt --check` and
 `cargo clippy -D warnings` over `sm/`, `tests/shell/test-cli.sh` with its
 offline cases against a stand-in curl and the real unlock helper, and the
 other suites; ShellCheck in an Arch container.
+
+For 1.6.0, a real `bw`, 2026.2.0 on Node 22.23.5, in an Arch container with no
+network, signed in with a made-up account to a stand-in for a server: how long
+each call took to answer and to end, with `bw-ends.cjs` and without it, and
+what each left on the disk (*A bw that ends once it has answered*).
 
 Read, not run: a real `bw` offline and Bitwarden's servers, the probe against
 a real server or proxy, `bw`'s folders,

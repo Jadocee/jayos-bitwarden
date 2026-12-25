@@ -407,6 +407,49 @@ fi
 
 installed() { command -v bw >/dev/null 2>&1; }
 
+# LIB_DIR: ../lib/jayos-bitwarden/ from where this command really is, where
+# the package keeps the programs that are its own and no command of a
+# person's: the two helpers, and bw-ends.cjs. Never looked for on PATH, where
+# a program of one of those names could be anybody's. Worked out once a run,
+# the first time the run needs one of them.
+unset LIB_DIR
+LIB_DIR=""
+lib_dir() {
+    [[ -n "$LIB_DIR" ]] && return 0
+    local here
+    here=$(realpath -- "${BASH_SOURCE[0]}") || return 1
+    # The directory it is in, and that directory's own, both real already.
+    here="${here%/*}"
+    LIB_DIR="${here%/*}/lib/jayos-bitwarden"
+}
+
+# BW ENDS ONCE IT HAS ANSWERED. A bw that has printed its whole answer stays
+# for one or two seconds more, waiting on timers of its own, and on a network
+# that swallows packets for as long as its last request does; and every verb
+# here reads bw to its end. bw-ends.cjs, which says how, has it end with its
+# answer instead: a status, a list and a copy each take the second or two
+# less, and the process that held the vault decrypted is gone as much sooner.
+#
+# Node loads it into each bw this run starts, by --require in NODE_OPTIONS,
+# whatever the caller had there kept after it. Only where bw is a script for
+# node, as bitwarden-cli's is: a bw built as one program with its own node in
+# it need not take the option, and one that refused it would answer nothing.
+# And only where the file is there, since node ends at once over a --require
+# it cannot find.
+bw_ends() {
+    local first="" file
+    hash bw 2>/dev/null || return 0
+    IFS= read -r -n 64 first < "${BASH_CMDS[bw]}" 2>/dev/null
+    [[ "$first" == '#!'*node* ]] || return 0
+    lib_dir && [[ -r "$LIB_DIR/bw-ends.cjs" ]] || return 0
+    # In quotes, as NODE_OPTIONS takes a path with a space in it, with the two
+    # characters that mean something inside them escaped.
+    file="${LIB_DIR//\\/\\\\}"
+    file="${file//\"/\\\"}/bw-ends.cjs"
+    export NODE_OPTIONS="--require=\"$file\" ${NODE_OPTIONS:-}"
+}
+[[ "${1:-}" == version ]] || bw_ends
+
 # A string's JSON body: its backslashes and quotes escaped and its control
 # characters dropped. bw's own error lines reach the message, and one with a
 # quote in it -- a server's "Username or password is incorrect" in quotes, an
@@ -474,7 +517,7 @@ read_session() {
     # The keys leave at a lock somebody or the screen makes instead
     # (forget_session), which the screen's own idle lock reaches when nobody is
     # there.
-    if [[ "$LOCK_ON" == idle && -n "$expires" ]] && (( $(date +%s) > expires )); then
+    if [[ "$LOCK_ON" == idle && -n "$expires" ]] && (( EPOCHSECONDS > expires )); then
         wipe_session
         return 1
     fi
@@ -487,7 +530,7 @@ read_session() {
 # whose directories are made here 0700, as the runtime's are at the start.
 touch_session() {
     local key="$1"
-    local expires=$(( $(date +%s) + IDLE_LOCK_SECONDS ))
+    local expires=$(( EPOCHSECONDS + IDLE_LOCK_SECONDS ))
     local tmp
     if [[ "$KEY_FILE" == "$NEVER_SESSION" ]]; then
         mkdir -p "$NEVER_DIR" || return 1
@@ -550,11 +593,10 @@ forget_session() {
 #
 # A PIN OR A FACE, above, says what these keep and why.
 
-# UNLOCK_HELPER: jayos-bitwarden-unlock, beside jayos-bitwarden-sm at
-# ../lib/jayos-bitwarden/ from where this command really is, and never looked
-# for on PATH, where a program of its name could be anybody's: it is handed
-# the PIN and the session key. Worked out once a run, by unlock_helper, the
-# first time the run needs it.
+# UNLOCK_HELPER: jayos-bitwarden-unlock, beside jayos-bitwarden-sm in LIB_DIR,
+# and never looked for on PATH, since it is handed the PIN and the session
+# key. Looked for once a run, by unlock_helper, the first time the run needs
+# it.
 unset UNLOCK_HELPER UNLOCK_LOOKED FACE_TOUCHED
 UNLOCK_HELPER=""
 UNLOCK_LOOKED=0
@@ -566,9 +608,7 @@ PIN_AGAIN_WHY="The PIN cannot unlock until the master password has been typed on
 unlock_helper() {
     if (( ! UNLOCK_LOOKED )); then
         UNLOCK_LOOKED=1
-        local here
-        here=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
-        UNLOCK_HELPER=$(realpath -m -- "$here/../lib/jayos-bitwarden/jayos-bitwarden-unlock")
+        lib_dir && UNLOCK_HELPER="$LIB_DIR/jayos-bitwarden-unlock"
         [[ -f "$UNLOCK_HELPER" && -x "$UNLOCK_HELPER" ]] || UNLOCK_HELPER=""
     fi
     [[ -n "$UNLOCK_HELPER" ]]
@@ -1646,19 +1686,15 @@ sm_ready() {
     sm_token_ready
 }
 
-# SM_HELPER: jayos-bitwarden-sm, at ../lib/jayos-bitwarden/ from where this
-# command really is, so /usr/lib/jayos-bitwarden/ for /usr/bin's. Worked out
-# by sm_helper_ready alone, since only sm-create and sm-edit run it and every
-# other verb would pay for two realpaths.
+# SM_HELPER: jayos-bitwarden-sm, in LIB_DIR, so /usr/lib/jayos-bitwarden/ for
+# /usr/bin's command, set by sm_helper_ready.
 unset SM_HELPER
 SM_HELPER=""
 
 # What sm-create and sm-edit need: the helper, then sm_token_ready's. No bws,
 # which they do not run.
 sm_helper_ready() {
-    local here
-    here=$(dirname -- "$(realpath -- "${BASH_SOURCE[0]}")")
-    SM_HELPER=$(realpath -m -- "$here/../lib/jayos-bitwarden/jayos-bitwarden-sm")
+    lib_dir && SM_HELPER="$LIB_DIR/jayos-bitwarden-sm"
     [[ -f "$SM_HELPER" && -x "$SM_HELPER" ]] || { echo "$SM_NOHELPER_WHY" >&2; return 1; }
     sm_token_ready
 }
@@ -2108,29 +2144,32 @@ case "${1:-status}" in
         raw=$(bw status 2>/dev/null)
         [[ -n "${raw//[[:space:]]/}" ]] \
             || die_json "unknown" true "Could not read the vault state: bw status printed nothing."
-        doc=$(jq -cs 'if length == 1 and (.[0] | type) == "object" then .[0] else empty end' \
-                  <<< "$raw" 2>/dev/null) || doc=""
-        [[ -n "$doc" ]] \
+        # One jq for everything the answer is asked, a line each, where each
+        # question started a jq of its own: the state as bw said it, "" where
+        # it said none, then lastSync and the server for the probe below, and
+        # the email and the server again as JSON, for the answer.
+        #
+        # The email and the server come out ALREADY JSON-ENCODED, quotes and
+        # all. The email was extracted with `jq -r` and then interpolated into
+        # the printf below between two literal quote characters, so an account
+        # address containing a quote or a backslash produced JSON that would
+        # not parse -- and every caller of this verb reads it with JSON.parse.
+        # RFC 5321 permits both in a quoted local part. Rare, and the failure
+        # is the whole vault panel reporting an error it cannot explain.
+        #
+        # The server is the one signed in to, or to sign in to: the popup's
+        # sign-in shows it chosen, so a self-hosted one is not signed in to
+        # the cloud by a person who forgot it was set.
+        mapfile -t bw_said < <(jq -rs '
+            def word: strings // "" | gsub("[\u0001-\u001f\"\\\\]"; "");
+            if length == 1 and (.[0] | type) == "object" then .[0] else empty end
+            | (.status | word), (.lastSync | word), (.serverUrl | word),
+              (.userEmail // "" | tojson), (.serverUrl // "" | tojson)' <<< "$raw" 2>/dev/null)
+        (( ${#bw_said[@]} == 5 )) \
             || die_json "unknown" true "Could not read the vault state: bw status printed something that is not one JSON object."
-        cli_state=$(jq -r '.status | strings' <<< "$doc" 2>/dev/null)
+        cli_state="${bw_said[0]}" last="${bw_said[1]}" email="${bw_said[3]}" server="${bw_said[4]}"
         [[ -n "$cli_state" ]] \
             || die_json "unknown" true "Could not read the vault state: bw status named no state."
-        last=$(jq -r '.lastSync // ""' <<< "$doc" 2>/dev/null || echo "")
-
-        # The email comes out ALREADY JSON-ENCODED, quotes and all.
-        #
-        # It was extracted with `jq -r` and then interpolated into the printf
-        # below between two literal quote characters, so an account address
-        # containing a quote or a backslash produced JSON that would not parse
-        # -- and every caller of this verb reads it with JSON.parse. RFC 5321
-        # permits both in a quoted local part. Rare, and the failure is the
-        # whole vault panel reporting an error it cannot explain.
-        #
-        # `-c` rather than `-r`: jq emits `"a@b.c"` with the escaping already
-        # correct, and the printf below drops the surrounding quotes it used to
-        # add. The fallback is an encoded empty string for the same reason.
-        email=$(jq -c '.userEmail // ""' <<< "$doc" 2>/dev/null || echo '""')
-        [[ -n "$email" ]] || email='""'
 
         # `bw status` reports "locked" even when we hold a valid session,
         # because it does not see our stored key. Ours is authoritative.
@@ -2138,17 +2177,11 @@ case "${1:-status}" in
             cli_state="unlocked"
         fi
 
-        # The server signed in to, or to sign in to, JSON-encoded as the email
-        # is: the popup's sign-in shows it chosen, so a self-hosted one is not
-        # signed in to the cloud by a person who forgot it was set.
-        server=$(jq -c '.serverUrl // ""' <<< "$doc" 2>/dev/null || echo '""')
-        [[ -n "$server" && "$server" != null ]] || server='""'
-
         # OFFLINE, above, from 1.5.0: whether that server can be reached,
         # null where nobody can tell; how many SSH keys are held for it; and
         # whether there is an offline key to hold one with. lastSync is how
         # old the vault the cache holds is.
-        case "$(reachable "$(jq -r '.serverUrl // ""' <<< "$doc" 2>/dev/null)")" in
+        case "$(reachable "${bw_said[2]}")" in
             online) offline=false ;;
             offline) offline=true ;;
             *) offline=null ;;
@@ -2497,7 +2530,7 @@ case "${1:-status}" in
         sock=$(agent_socket)
         if [[ -n "$sock" ]] && command -v ssh-add >/dev/null 2>&1; then
             agent_keys=$(SSH_AUTH_SOCK="$sock" ssh-add -L 2>/dev/null \
-                | awk 'NF >= 2 { print $1 " " $2 }' | jq -R . | jq -sc . 2>/dev/null) || agent_keys='[]'
+                | awk 'NF >= 2 { print $1 " " $2 }' | jq -Rnc '[inputs]' 2>/dev/null) || agent_keys='[]'
             [[ -n "$agent_keys" ]] || agent_keys='[]'
         fi
         # And whether each may log in to this machine: its type and base64 in
@@ -2507,7 +2540,7 @@ case "${1:-status}" in
         # still counts.
         allowed_keys=$(grep -vE '^[[:space:]]*(#|$)' "${SSHD_AUTHORIZED_KEYS:-$HOME/.ssh/authorized_keys}" 2>/dev/null \
             | awk '{ for (i = 1; i < NF; i++) if ($i ~ /^(ssh-|ecdsa-sha2-|sk-)/) { print $i " " $(i + 1); break } }' \
-            | jq -R . | jq -sc . 2>/dev/null) || allowed_keys='[]'
+            | jq -Rnc '[inputs]' 2>/dev/null) || allowed_keys='[]'
         [[ -n "$allowed_keys" ]] || allowed_keys='[]'
         # ARCHIVED ITEMS. `bw list items` leaves archived items out since bw
         # put them in their own place (bitwarden/clients#16502, read), and
@@ -2532,8 +2565,9 @@ case "${1:-status}" in
         active=$(exec {archived_fd}<&-; with_session bw list items 2>/dev/null) || active=""
         archived=$(cat <&"$archived_fd") || archived='[]'
         exec {archived_fd}<&-
-        jq -e 'type == "array"' >/dev/null 2>&1 <<<"$active" || { echo '[]'; exit 0; }
-        jq -e 'type == "array"' >/dev/null 2>&1 <<<"$archived" || archived='[]'
+        # No list from bw, as from a key that no longer opens the vault: an
+        # empty answer, before any held key is opened for it.
+        [[ "$active" == \[* ]] || { echo '[]'; exit 0; }
         # HELD KEYS, above, from 1.5.0: each SSH key held offline, opened, as
         # a row of its own after the vault's, its id the held key's and
         # pending true; one that does not open, as a row with no name or key
@@ -2549,9 +2583,18 @@ case "${1:-status}" in
                     2>/dev/null) || held_rows='[]'
             [[ -n "$held_rows" ]] || held_rows='[]'
         fi
-        printf '%s\n%s\n' "$active" "$archived" | jq -cs 'add | unique_by(.id)' 2>/dev/null \
-            | jq -c --argjson agent "$agent_keys" --argjson allowed "$allowed_keys" --argjson held "$held_rows" \
-                "$ITEM_ROW"' [ .[] | row($agent; $allowed) ] + $held' 2>/dev/null || echo '[]'
+        # One jq for the two lists, their texts apart by a record separator,
+        # a control character JSON never holds as itself: each was read by a
+        # jq of its own to see that it was a list, then both by a third and a
+        # fourth, the whole vault read four times over. A first list that is
+        # none is an empty answer; a second that is none, no archive.
+        printf '%s\036%s' "$active" "$archived" \
+            | jq -Rsc --argjson agent "$agent_keys" --argjson allowed "$allowed_keys" --argjson held "$held_rows" \
+                "$ITEM_ROW"'
+                split("\u001e") | map(try fromjson catch null | if type == "array" then . else null end)
+                | if .[0] == null then []
+                  else [ (.[0] + (.[1] // []) | unique_by(.id))[] | row($agent; $allowed) ] + $held end' \
+                2>/dev/null || echo '[]'
         ;;
 
     trash)

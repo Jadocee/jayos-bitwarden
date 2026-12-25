@@ -400,6 +400,8 @@ generate() { # generate <dir>
       printf '%s\n' "# and 16 hex digits. BW_OFFLINE_KEYS, 1 or not, has an unlock that reaches the server make"
       printf '%s\n' "# an offline key where there is none. Whether the server can be reached is asked of curl,"
       printf '%s\n' "# which reads its proxy from the environment as it always does; it reads no ~/.curlrc."
+      printf '%s\n' "# From 1.6.0: NODE_OPTIONS, where bw is a script for node, is handed on to it with"
+      printf '%s\n' "# --require of the package's own bw-ends.cjs ahead of what it held."
       printf '%s\n' "$reads"; } > "$dir/runtime.txt"
     { header "The words jayos-bitwarden takes for BW_LOCK_ON, when the vault locks by itself, the first the default, which any other word is read as." \
           "LOCK_ON_WORDS in src/jayos-bitwarden"
