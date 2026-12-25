@@ -251,6 +251,9 @@ runs each of them:
   start. `<command>`, the whole path of a program, is what it runs `fill-login`
   of at each press, and this command itself where none is given, so that JayOS
   can name its own `bitwarden.sh` and the settings of the moment go with each.
+  It goes by none of the settings below, and leaves a session and what a PIN or
+  a face opens where they are, so JayOS starts it with none of them, which each
+  `fill-login` would otherwise be given as they were at the start.
   Its socket is `$RUN/bitwarden/fill`, there from the first line with
   `browsers` on, and `{"listening":true}` says that it is. It answers `ping`
   with `pong` and the same number from the thread that greets a browser, so one

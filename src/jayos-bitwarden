@@ -285,8 +285,9 @@
 #     again, and a snapshot or a backup of the home directory copies the file
 #     with the rest. JayOS's Vault locks row says what never costs.
 #
-# Every run but version, suggest and fill-greeting settles where the key is before anything
-# reads it (settle_session): under never, a key the runtime directory holds is moved
+# Every run that may read the key, so all but version, suggest, fill-greeting
+# and fill-helper, settles where it is before anything does (settle_session):
+# under never, a key the runtime directory holds is moved
 # to the disk, so a vault unlocked before the change stays open; under the
 # other three, a key the disk holds is wiped, so a change away from never
 # locks the vault rather than leave its key on the disk, where a restart
@@ -2469,10 +2470,16 @@ if (( $# > 1 )) && [[ "${!#}" == --master && " ${REPROMPT_VERBS[*]} " == *" $1 "
     set -- "${@:1:$#-1}"
 fi
 
-# Every verb but version, suggest and fill-greeting, which make nothing, finds the key where
-# its setting keeps it, and the sealed session and the face's key where theirs
-# do.
-(( ! NEEDS_STATE )) || { settle_session; settle_unlocks; }
+# Every verb that may read a session finds the key where its setting keeps it,
+# and the sealed session and the face's key where theirs do. fill-helper reads
+# none, and is given no setting, since it would hold for as long as it runs
+# what the person may change meanwhile. Settled by settings nobody gave, each
+# start of it would lock a vault left open under never, let go of a face's key
+# and take a PIN that outlasts a restart back to one that does not.
+case "${1:-}" in
+    version|suggest|fill-greeting|fill-helper) ;;
+    *) settle_session; settle_unlocks ;;
+esac
 
 case "${1:-status}" in
     status)

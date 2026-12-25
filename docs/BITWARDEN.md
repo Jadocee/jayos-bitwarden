@@ -289,8 +289,9 @@ copies the file with the rest; and removing the package leaves it, so a
 person who leaves Bitwarden locks the vault first. JayOS's *Vault locks* row
 says plainly what `never` costs.
 
-**Every verb but `version` settles where the key is first**
-(`settle_session`): under `never` a session the runtime directory holds is
+**Every verb that may read the key settles where it is first**
+(`settle_session`), so every one but `version`, `suggest`, `fill-greeting` and
+`fill-helper`: under `never` a session the runtime directory holds is
 moved to the disk, unless the disk holds one already, and wiped where it was,
 so a vault unlocked before the change stays open, its expiry not read, as a
 move to `restart` reads none; under any other word a session on the disk is
@@ -833,7 +834,10 @@ takes the press. Everything else is the package's fourth helper's,
 and Hyprland which window is in front, says whose login the page is for, gets
 that login for the press and writes it. The shell starts it with `fill-helper`
 where the person has turned filling on, and it goes when the shell's pipe to
-it does. With filling off nothing of this runs.
+it does. With filling off nothing of this runs. It is started with none of the
+settings, since it would hand each press the ones of the day it was started,
+and so it settles nothing by them either: by the default's, every start would
+lock a vault left open under `never`. **Run**.
 
 **Nothing types, and nothing is armed.** Keys that a program makes go to
 whatever has the focus when they land. This writes into one object of one

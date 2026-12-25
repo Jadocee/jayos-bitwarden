@@ -4114,6 +4114,28 @@ check "the directory it is to listen in is made for it, and nobody else's to loo
     "$(mode_of "$FRESH/quickshell/bitwarden") $(mode_of "$FRESH")"
 FILL_SOCKET=/tmp/elsewhere FILL_HELPER=/bin/true run "" fill-helper
 check "  whatever the environment says of either" "$RAN" "$(filled_of words | sed -E 's/^<run> <([^>]*)>.*/\1/')"
+# It is started with none of the person's settings, since it would hold them
+# for as long as it runs, and a run that settles the vault does it by the
+# default's where it was given none: status, after it, is one.
+clean_unlocks
+mkdir -p "$KEPT_DIR"
+printf '0\nNEVERKEY\n' > "$KEPT"
+printf 'sealed:NEVERKEY' > "$SEALED_DISK"
+printf 'NEVERKEY' > "$FACE_RING"
+: > "$ARGV_LOG"
+run "" fill-helper
+check "a start of it leaves the vault as it is: a session under never, one sealed for after a restart, a face's key" \
+    "7|present|absent|present|absent|present|0|" \
+    "$ST|$(is_there "$KEPT")|$(is_there "$SESSION")|$(is_there "$SEALED_DISK")|$(is_there "$SEALED_T")|$(is_there "$FACE_RING")|$(grep -c 'face-drop' "$ARGV_LOG")|$(argv_all)"
+BW_STATUS='{"status":"locked"}' run "" status
+check "  where a verb that reads the session settles each by the settings it has" "absent|absent|present|absent" \
+    "$(is_there "$KEPT")|$(is_there "$SEALED_DISK")|$(is_there "$SEALED_T")|$(is_there "$FACE_RING")"
+clean_unlocks
+: > "$MARK"
+run "" fill-helper
+check "  and locks nothing where bw may still hold a key and nothing is left to open it with" "7||present" \
+    "$ST|$(argv_all)|$(is_there "$MARK")"
+clean_unlocks
 printf '#!/bin/sh\n' > "$WORK/a command"
 chmod 755 "$WORK/a command"
 run "" fill-helper "$WORK/a command"
