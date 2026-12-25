@@ -990,6 +990,15 @@ says: so the first is held to its own address's domain, and the second, which ha
 none of its own, to that of another address of the same login. A login whose
 only address is a regular expression is never offered.
 
+**An address with no way of its own is matched by its domain**, which is what
+Bitwarden does until somebody chooses otherwise. Who did, under *Default URI
+match detection* in the browser's extension or another of its apps, is not known
+here: each keeps that on its own disk, and neither the server nor `bw` has it.
+An organisation can set the same for its members, which `bw` does keep, and that
+is not read either. So a person who chose *Host* or *Exact* there is offered a
+login on more of its own domain's pages here than there. What an item says for
+itself is honoured, so an address that has to be held narrower can say so.
+
 **Both sides are read by the same code**, so that a name before an `@`, a dot at
 the end, a capital or a port cannot mean one thing in a page's address and
 another in a saved one. No page on `script.google.com` is Google's, as Bitwarden
@@ -1131,12 +1140,21 @@ extension's: they are signed for the page inside the browser.
 socket for a browser, one at Hyprland's and one for the vault's command
 (`sm/fill/tests/`): each thing asked before there is an offer, wrong on its own;
 each thing asked after a press, made wrong while the vault is asked, at the last
-look before the write, and as the name lands, with nothing written after it;
-each way the vault can fail to answer; who is let in at the socket and who is
-not, as root and as somebody else; a helper that is stopped as a browser greets
-it; that its memory cannot be read, that no core file comes of it, and that what
-it started goes with it; and that no site, name, password or number of a login is
-on stderr or in a file it made.
+look before the write, and as the name lands, with nothing written after it; a
+lock and a share that come beside the vault's answer; each way the vault can
+fail to answer; a page's title too long to take in; who is let in at the socket
+and who is not, as root and as somebody else; a helper that is stopped as a
+browser greets it; that its memory cannot be read, that no core file comes of
+it, and that what it started goes with it; and that no site, name, password or
+number of a login is on stderr or in a file it made.
+
+**Run**, the question of who may be let in, by itself, over processes of a user
+who is not root, in an Arch container. A file of root's put at Firefox's path in
+mounts of the program's own, once by an overlay it was then deleted from and
+once by an interpreter bound over Firefox's file and upgraded since, and run by
+a process with no such mounts: neither is a browser, where by its path, its
+owner and its mode each was Firefox. Root's file run from Firefox's own path is,
+before an upgrade and after it.
 
 **Run**, the helper as it is released with Firefox 161.0.1 and Zen 1.28, each in
 an Arch container with no network, under sway, with a program answering in
