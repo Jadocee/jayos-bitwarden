@@ -231,6 +231,43 @@ fn what_changes_at_the_last_look_is_written_nothing() {
     });
 }
 
+/// The vault's answer and then a word of the shell's, both come while a look
+/// is still under way, with something else before the two: the word is heard
+/// before anything is written.
+#[test]
+fn what_the_shell_says_beside_the_vaults_answer_is_heard_first() {
+    for line in [r#"{"quiet":true}"#, r#"{"locked":true}"#, r#"{"browsers":["zen"]}"#] {
+        // A look that took too long, as one can on a busy machine, ends the
+        // press for a reason of its own, and is no answer to this.
+        let heard = (0..5).any(|_| {
+            let (mut made, browser, offer) = offered();
+            made.holds_the_vault();
+            made.press_now(&offer);
+            made.vault_is_asked();
+            let (pipe, dir) = (made.pipe(), made.dir.clone());
+            browser.change(move |_| {
+                // The browser says nothing for as long as this goes on, and
+                // four times a second it is asked something.
+                std::thread::sleep(Duration::from_millis(300));
+                pipe.tell(r#"{"ping":1}"#);
+                std::fs::write(dir.join("go"), "").unwrap();
+                let by = Instant::now() + Duration::from_millis(400);
+                while !dir.join("over").exists() && Instant::now() < by {
+                    std::thread::sleep(Duration::from_millis(5));
+                }
+                std::thread::sleep(Duration::from_millis(60));
+                pipe.tell(line);
+                std::thread::sleep(Duration::from_millis(60));
+            });
+            let ended = made.ended();
+            assert!(written(&browser).is_empty(), "{line}: {ended}");
+            assert!(["left", "changed"].contains(&ended.as_str()), "{line}: {ended}");
+            ended == "left"
+        });
+        assert!(heard, "{line}: every look took too long");
+    }
+}
+
 /// The name has landed, and the page changes for it before the password
 /// follows.
 #[test]

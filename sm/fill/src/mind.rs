@@ -226,9 +226,14 @@ impl Mind {
             };
             match event {
                 Ok(event) => {
-                    let mut waiting: VecDeque<Event> = events.try_iter().collect();
-                    waiting.push_front(event);
-                    for event in waiting {
+                    self.take(event, events);
+                    // And all that waits behind it before another look, which
+                    // can be a long one; but each taken from the channel only
+                    // as its turn comes. The vault's answer is written from
+                    // inside this, after `ready` has taken in everything else
+                    // there: a lock that came with that answer and was held
+                    // here would be heard once the password was in the page.
+                    for event in events.try_iter() {
                         self.take(event, events);
                     }
                 }

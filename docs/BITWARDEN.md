@@ -1006,7 +1006,8 @@ browser that did not has two seconds to have it back. Then:
    window, the window's title, every document's address, and the two fields'
    kind, state, place and length. Then Hyprland, whether that window is in front
    and the session is unlocked. Then the helper takes in whatever the shell has
-   said by then, a share that has begun among it.
+   said by then, a share that has begun or a vault that was locked among it, though
+   it came in the same moment as the vault's answer.
 4. The name goes into its field, where that is empty. One that is there already
    is left, whosever it is.
 5. All of step 3 again, since a page may build its form anew as the name lands.
