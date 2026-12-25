@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # tools/check.sh's own gates: which files it reads as scripts, what its
-# ShellCheck step answers, and what its step over the three helpers answers.
+# ShellCheck step answers, and what its step over the four helpers answers.
 #
 #   tests/shell/test-check.sh
 #

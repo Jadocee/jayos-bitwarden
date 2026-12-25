@@ -297,7 +297,7 @@
 
 set -uo pipefail
 
-VERSION_TEXT=1.6.0
+VERSION_TEXT=1.7.0
 
 # HOW bw ANSWERS IS NOT THE CALLER'S TO CHOOSE. bw takes its switches from the
 # environment as well as from its words, and every verb here reads what bw

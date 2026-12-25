@@ -18,7 +18,7 @@
 # tools/check.sh, whose shape this is.
 #
 # What runs: every script's syntax, ShellCheck over every script, the contract
-# against the code, the three helpers' format, lints, tests,
+# against the code, the four helpers' format, lints, tests,
 # licences and libraries, and then every tests/shell/test-*.sh over this
 # tree's command. tools/release.sh runs this over a
 # worktree of the commit it is asked to tag, and the release workflow runs it

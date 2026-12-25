@@ -162,6 +162,26 @@ schema the same and 1.5.0's answers as they were but for `uris`. JayOS asks
 `suggest` only where the installed package's `contract/verbs.txt` names it,
 and asks every package with `--early`, which an older one reads past.
 
+1.7.0 fills a sign-in. `fill-helper` gives way to a fourth helper of the
+package's own, `jayos-bitwarden-fill`, Rust in `sm/fill/` beside the others,
+which writes a login into the one sign-in a person pressed for in Firefox or
+Zen, over an accessibility bus of its own that those two alone are let on to.
+`fill-greeting` is the address a browser is given for it, `fill-login` how it
+is handed the login, and `contract/fill-ask-keys.txt`, `fill-keys.txt` and
+`fill-words.txt` are what passes on its pipe. An item marked *Master password
+re-prompt* in any of Bitwarden's apps asks here too: each verb
+`contract/reprompt.txt` names refuses it with 3 until it is given `--master`
+and the master password on stdin, and with 4 where that is wrong, and
+`reprompt` ends `list`'s and `trash`'s rows and is among `item`'s keys.
+`unlock` says that a master password is wrong where `bw` 2026.2.0 says only
+which of its keys it could not open, and hands it to `bw` down a pipe and not
+in its environment, and none of `bw`'s own switches there reaches it any more, a
+`BW_SESSION` among them. And `login` and `apikey` fetch the vault where `bw`
+signed in and left it empty, as it does now and then. A minor release: three
+verbs, two statuses and a key at the end of a row, with the schema the same. The
+one answer that changes is a marked item's, which 1.6.0 handed out as any
+other's.
+
 ## What has run, and what has only been read
 
 Run, on Ubuntu 24.04, a container that is not Arch:
@@ -202,7 +222,18 @@ address, of which it answered 2,691 as `bw` did: thirteen are a saved `https`
 address on an `http` page and two a host in its own script, both refused here
 on purpose. `bw-ends.cjs` was run under that `bw` and node 22, signed in to a
 server written for the test, on this machine and with no network. None of it
-was sent to a Bitwarden server. Not tagged: nothing has published it.
+was sent to a Bitwarden server.
+
+For 1.7.0, again on Ubuntu 24.04, with Rust 1.100.1: `tools/check.sh` over the
+whole; ShellCheck 0.12.0 at warning over every script, and
+`tests/shell/test-check.sh` with it, in an Arch container. The helper that
+fills was run there over Firefox 161.0.1 and Zen 1.28, alone and then under
+JayOS's shell, on sites made up for it and with `bw` 2026.2.0 signed in to the
+server written for the test. That `bw` also checked the master password for an
+item that asks for it, and refused a wrong one, with each of its own switches in
+the environment as with none of them; and of forty-two sign-ins it left nine
+without the vault, every one of which listed its items as `login` answered. None
+of it was sent to a Bitwarden server. Not tagged: nothing has published it.
 
 Read, not run: makepkg over either recipe; pacman installing what it makes;
 and the workflow over any tag since v1.1.0.

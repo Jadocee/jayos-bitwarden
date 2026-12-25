@@ -15,7 +15,7 @@
 # spoken to a browser is a dozen questions (src/wire.rs).
 [package]
 name = "jayos-bitwarden-fill"
-version = "1.6.0"
+version = "1.7.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
