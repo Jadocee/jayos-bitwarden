@@ -31,7 +31,7 @@ use std::collections::HashSet;
 
 use jayos_bitwarden_suggest::rule::Address;
 use jayos_bitwarden_suggest::suffix::Suffixes;
-use jayos_bitwarden_suggest::uri::{How, LONGEST, Near, Pattern};
+use jayos_bitwarden_suggest::uri::{How, LONGEST, Near, Pattern, is_anybodys};
 use url::{Host, Url};
 
 /// A page that a login could be filled into, whose login it is aside.
@@ -179,11 +179,7 @@ impl<'a> Site<'a> {
         let same = self.domain_of(saved).as_ref() == Some(&self.domain);
         match saved.how {
             How::Never => false,
-            // Pages of anybody's on a domain of Google's, which Bitwarden
-            // leaves out by name.
-            How::Domain => {
-                self.is_home(saved) && self.page.url.host_str() != Some("script.google.com")
-            }
+            How::Domain => self.is_home(saved) && !is_anybodys(self.page.url.host_str()),
             How::Host => {
                 same && saved.url.as_ref().and_then(host_and_port) == host_and_port(&self.page.url)
             }
@@ -493,10 +489,13 @@ mod tests {
         // A page of anybody's, on a domain of Google's.
         let lists: &[&[&str]] = &[&["google.com", "youtube.com"]];
         for saved in ["https://accounts.google.com", "https://youtube.com"] {
-            let page = "https://script.google.com/macros/s/x";
-            assert_eq!(near_with(page, &[(saved, DOMAIN)], lists), None, "{saved}");
-            let page = "https://accounts.google.com/";
-            assert!(near_with(page, &[(saved, DOMAIN)], lists).is_some(), "{saved}");
+            // A dot at the end is the same host, and gets the same page.
+            for page in ["https://script.google.com/s/x", "https://script.google.com./s/x"] {
+                assert_eq!(near_with(page, &[(saved, DOMAIN)], lists), None, "{page} {saved}");
+            }
+            for page in ["https://accounts.google.com/", "https://accounts.google.com./"] {
+                assert!(near_with(page, &[(saved, DOMAIN)], lists).is_some(), "{page} {saved}");
+            }
         }
     }
 

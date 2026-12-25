@@ -123,6 +123,13 @@ fn host_and_port(url: &Url) -> Option<String> {
     })
 }
 
+/// Whether a host is one of Google's whose pages are anybody's, which Bitwarden
+/// leaves out by name. A dot at its end is the same host, and gets the same
+/// page.
+pub fn is_anybodys(host: Option<&str>) -> bool {
+    host.is_some_and(|host| host.trim_end_matches('.') == "script.google.com")
+}
+
 /// The registrable domain, or the host itself where it is an address in
 /// numbers or this machine's own name, as Bitwarden's getDomain has it: a dot
 /// before a host passed over, and one with a character no host has, the star
@@ -249,7 +256,7 @@ impl<'a> Matcher<'a> {
             How::Domain => {
                 let Some(domain) = saved_domain(address, self.suffixes) else { return false };
                 self.domains.contains(&domain)
-                    && !(domain == "google.com" && page.host() == "script.google.com")
+                    && !(domain == "google.com" && is_anybodys(Some(page.host())))
                     && !self.weaker_than(address)
             }
             How::Host => {
@@ -452,8 +459,13 @@ mod tests {
 
     #[test]
     fn a_script_anybody_hosts_at_google_is_not_google() {
-        assert_eq!(near("https://script.google.com/x", "https://google.com", None), None);
-        assert!(near("https://mail.google.com/x", "https://google.com", None).is_some());
+        // A dot at the end is the same host, and gets the same page.
+        for page in ["https://script.google.com/x", "https://script.google.com./x"] {
+            assert_eq!(near(page, "https://google.com", None), None, "{page}");
+        }
+        for page in ["https://mail.google.com/x", "https://mail.google.com./x"] {
+            assert!(near(page, "https://google.com", None).is_some(), "{page}");
+        }
         let equal = vec![vec!["google.com".to_string(), "youtube.com".to_string()]];
         assert!(
             near_with("https://script.google.com/x", "https://youtube.com", None, &equal).is_some()
