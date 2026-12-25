@@ -46,13 +46,14 @@ uuid = "1"
 bitwarden-encoding = "=4.0.0"
 reqwest = { version = "0.13", default-features = false }
 
-# THE WORKSPACE: this program, and jayos-bitwarden-unlock in unlock/, the
-# PIN's and the face's helper (unlock/Cargo.toml says why a crate of its own).
-# Both are default members, so that every cargo command packaging/steps.sh and
-# tools/check.sh run over this manifest builds, tests and lints the two.
+# THE WORKSPACE: this program, jayos-bitwarden-unlock in unlock/, the PIN's
+# and the face's helper, and jayos-bitwarden-suggest in suggest/, suggest's
+# (each one's Cargo.toml says why a crate of its own). All three are default
+# members, so that every cargo command packaging/steps.sh and tools/check.sh
+# run over this manifest builds, tests and lints every one.
 [workspace]
-members = [".", "unlock"]
-default-members = [".", "unlock"]
+members = [".", "unlock", "suggest"]
+default-members = [".", "unlock", "suggest"]
 
 [profile.release]
 # One small program run once per change: size and a stripped binary over a

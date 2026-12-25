@@ -10,8 +10,9 @@ deletes and loads SSH keys through it, from 1.3.0 views, reveals, edits
 and makes items, makes and imports SSH keys, generates passwords and reaches
 Secrets Manager, and from 1.4.0 unlocks with a PIN or a face, keeps folders,
 organisations' collections, the trash and attachments, and makes, shares and
-opens Sends, and from 1.5.0 says when the server cannot be reached, holds
-SSH keys made offline and uploads them; its control room's Bitwarden page and its setup wizard ask
+opens Sends, from 1.5.0 says when the server cannot be reached, holds
+SSH keys made offline and uploads them, and from 1.6.0 asks which items
+belong to the window in front; its control room's Bitwarden page and its setup wizard ask
 `status` and `agent`; its lock screen runs `lock --screen`; its install runs
 `extension-server`; its doctor reads `status` and checks the session file's
 path and mode; and its `bitwarden.sh lock-on` reads `lock-on.txt` of the
@@ -31,8 +32,8 @@ vendors the same one (`docs/RELEASES.md`).
 | `VERSION` | The schema of the files below: 1. A reader refuses a newer one. | hand |
 | `verbs.txt` | The verbs of `jayos-bitwarden`, in its dispatch's order. JayOS may run these and no others. | generated |
 | `status-keys.txt` | The keys of the objects `status`, `login`, `apikey`, `server`, `logout`, `unlock`, `lock`, and from 1.4.0 `pin-set`, `pin-clear`, `face-on` and `face-off`, print: `pinSet`, `pin`, `pinTries` and `face` last, from 1.4.0, `offline`, `pendingKeys` and `offlineKey` after status's `server`, from 1.5.0, and `early` and `open`, on the first line of `status --early` alone, from 1.6.0. JayOS may read these and no others. | generated |
-| `item-keys.txt` | The keys of each item in the array `list` prints, `organizationId`, `collectionIds` and `attachments`, from 1.4.0, and `pending` last, from 1.5.0. JayOS may read these and no others. | generated |
-| `trash-keys.txt` | From 1.4.0: the keys of each item in the array `trash` prints, `list`'s, `pending` among them from 1.5.0, and then `deletedDate`. JayOS may read these and no others. | generated |
+| `item-keys.txt` | The keys of each item in the array `list` prints, `organizationId`, `collectionIds` and `attachments`, from 1.4.0, `pending`, from 1.5.0, and `uris` last, from 1.6.0. JayOS may read these and no others. | generated |
+| `trash-keys.txt` | From 1.4.0: the keys of each item in the array `trash` prints, `list`'s, `pending` among them from 1.5.0 and `uris` from 1.6.0, and then `deletedDate`. JayOS may read these and no others. | generated |
 | `agent-keys.txt` | The keys of the object `agent` prints. JayOS may read these and no others. | generated |
 | `item-detail-keys.txt` | The keys of the object `item` prints, as paths -- `login.username`, `fields[].name` -- in its order: `login`, `card`, `identity` and `sshKey` and the keys under each only for an item of that kind. JayOS may read these and no others. | generated |
 | `totp-keys.txt` | The keys of the object `totp-now` prints. JayOS may read these and no others. | generated |
@@ -42,12 +43,15 @@ vendors the same one (`docs/RELEASES.md`).
 | `send-keys.txt` | From 1.4.0: the keys of each Send in the array `sends` prints, never its text or its password. JayOS may read these and no others. | generated |
 | `send-made-keys.txt` | From 1.4.0: the keys of the object `send-create` prints, which `send-edit` and `send-remove-password` print too. JayOS may read these and no others. | generated |
 | `send-received-keys.txt` | From 1.4.0: every key of the objects `send-receive` prints, whichever it answers -- `{needsPassword}`, `{type, text}` or `{type, fileName, path}`. JayOS may read these and no others. | generated |
+| `suggest-ask-keys.txt` | From 1.6.0: the keys of the object `suggest` reads on stdin, as paths. `window` and each item's `id` are needed, and the rest may be left out. JayOS may send these, and any other key is passed over. | generated |
+| `suggest-keys.txt` | From 1.6.0: the keys of the object `suggest` prints, as paths, in its order. JayOS may read these and no others. | generated |
+| `suggest-words.txt` | From 1.6.0: the words `for`, `source` and `why` hold in what `suggest` prints, one a line after its key; `for` and `source` are empty where nothing is known. JayOS words each, and reads one it does not know as nothing said. | generated |
 | `sm-status-keys.txt` | The keys of the object `sm-status`, `sm-token` and `sm-forget` print. JayOS may read these and no others. | generated |
 | `sm-item-keys.txt` | The keys of each secret in the array `sm-list` prints, never a value. JayOS may read these and no others. | generated |
-| `runtime.txt` | What the command reads and writes: the variables it reads, `BW_SM_SERVER` among them from 1.3.0 and `BW_PIN_AFTER_RESTART`, `BW_FACE`, `BW_FACE_SERVICE` and `XDG_DOWNLOAD_DIR` from 1.4.0, and `NODE_OPTIONS`, handed on to `bw`, from 1.6.0, the session and the SSH keys' public halves under the runtime directory, the session kept under the person's state directory under `never`, from 1.4.0 the PIN's record, its count, the sealed session in either place and the mark that bw may hold the vault's key, and Downloads, the browser extension's managed-storage file, `authorized_keys` and gcr's agent socket, with the keyring item the Secrets Manager's token is kept in, and from 1.4.0 the kernel keyring's key a face's session is held in, said in its header. JayOS's doctor checks the session's path and mode there, and its `bitwarden.sh` wipes a session left there when this package is not installed. | generated |
+| `runtime.txt` | What the command reads and writes: the variables it reads, `BW_SM_SERVER` among them from 1.3.0 and `BW_PIN_AFTER_RESTART`, `BW_FACE`, `BW_FACE_SERVICE` and `XDG_DOWNLOAD_DIR` from 1.4.0, and `NODE_OPTIONS`, handed on to `bw`, and `BITWARDENCLI_APPDATA_DIR` and `XDG_CONFIG_HOME`, where bw's data file is, from 1.6.0, what `suggest`'s helper reads, said in its header, the session and the SSH keys' public halves under the runtime directory, the session kept under the person's state directory under `never`, from 1.4.0 the PIN's record, its count, the sealed session in either place and the mark that bw may hold the vault's key, and Downloads, the browser extension's managed-storage file, `authorized_keys` and gcr's agent socket, with the keyring item the Secrets Manager's token is kept in, and from 1.4.0 the kernel keyring's key a face's session is held in, said in its header. JayOS's doctor checks the session's path and mode there, and its `bitwarden.sh` wipes a session left there when this package is not installed. | generated |
 | `lock-on.txt` | The words `BW_LOCK_ON` takes, the first the default, which any other word is read as. JayOS may hand these and no others, and reads the installed package's copy to know which it keeps: a package with no `lock-on.txt`, 1.0.0, keeps `idle`, `screen` and `restart`. | generated |
 | `steps.txt` | The verbs of `packaging/steps.sh` and their arguments: everything JayOS's recipe calls. | generated |
-| `files.txt` | Every path the package installs, relative to `/`, the unlock helper among them from 1.4.0 and `bw-ends.cjs` from 1.6.0. JayOS reads it for where the command is; `tests/shell/test-packaging.sh` holds `steps.sh package` to it exactly, both ways. | hand |
+| `files.txt` | Every path the package installs, relative to `/`, the unlock helper among them from 1.4.0, and `bw-ends.cjs` and the suggestion helper from 1.6.0. JayOS reads it for where the command is; `tests/shell/test-packaging.sh` holds `steps.sh package` to it exactly, both ways. | hand |
 
 ## What else JayOS may rely on
 
@@ -70,7 +74,7 @@ runs each of them:
   `[]`; `item`, `copy`, `reveal`, `totp`, `totp-now`, `sync`, `archive`,
   `unarchive`, `delete`, `edit`, `create`, `ssh-add`, `ssh-create`,
   `ssh-import` and `generate` exit 1 and say nothing; and `ssh-remove`,
-  `agent` and `version` need no `bw`, nor do the `sm-` verbs, which ask it
+  `agent`, `suggest` and `version` need no `bw`, nor do the `sm-` verbs, which ask it
   only for the server where `BW_SM_SERVER` names none.
 - `message` is there where something is to be said, and `reason` comes from
   `login`: `choose` where the account has several two-step methods and none
@@ -131,7 +135,7 @@ runs each of them:
   other value is 0. `BW_FACE`, `1` or not, holds every unlock's key for a
   face, or lets go of one; any other value is 0. `BW_FACE_SERVICE` names the
   PAM service a face is asked of, `quickshell-lock-howdy` where it names
-  none. With them, every verb but `version` runs `jayos-bitwarden-unlock`,
+  none. With them, every verb but `version` and `suggest` runs `jayos-bitwarden-unlock`,
   the package's own, from `/usr/lib/jayos-bitwarden/`.
 - The verbs 1.4.0 added from `trash` to `send-receive` answer as `copy`
   does, on stdout and 0 having done what they say, or with a sentence on
@@ -192,6 +196,32 @@ runs each of them:
   held says `Synced, but` and why, and 1. `BW_OFFLINE_KEYS`, `1` or not, has
   an unlock that reaches the server make the offline key where there is
   none; any other value is 0.
+- From 1.6.0, `suggest` (`docs/BITWARDEN.md`, *Suggestions*). It takes one
+  JSON object on stdin with `suggest-ask-keys.txt`'s keys, `window` the
+  window in front as the compositor has it, `items` as `list` prints them,
+  and `learned` an item's id under each key it was copied for, and answers
+  one with `suggest-keys.txt`'s, 0. `for` says what the window is of, a
+  `site` or an `app`, or nothing, and `name` its host or its program's name;
+  `source` where that is known from. `items` are the ids of those that
+  belong to it, the best first, at most 20, and `why` each does. `learn` is
+  what a copy made now is to be remembered under, `site:<host[:port]>`,
+  `exe:<path>` or `flatpak:<id>`, or empty where it is not to be. `insecure`
+  is a page that came over `http`, and `titleNames` the site the window's
+  title names and an item is for, while the page is on another that no item
+  is for: `items` is empty then. `sure` is whether the window was told from
+  the browser's others without its title, which a page writes, or is a
+  program's. An answer only orders a list. Nothing may be
+  copied, opened or filled because of one, and a row may be left chosen only
+  where `sure` is true and `insecure` false. It exits 2, saying where on
+  stderr and never what, for what is not that object, and 1 with a sentence
+  where the package's `jayos-bitwarden-suggest` is not beside the command.
+  It needs no `bw`, no session and no unlock, reads neither the session nor
+  anything of a login but what it is handed, and makes, moves and wipes
+  nothing. A package without it, 1.5.0, has no `suggest` in its `verbs.txt`.
+- `uris`, the last of an item's keys from 1.6.0, is an array of every address
+  the item has, each `{"uri","match"}`, `match` Bitwarden's number for how it
+  is to be matched, 0 to 5, or `null` for the default; empty for an item with
+  none. `uri` is the first of them, as it was.
 - `edit` takes `name`, `notes`, `favorite`, `login`'s `username`,
   `password`, `totp` and `uris`, `card`'s `cardholderName`, `brand`,
   `expMonth`, `expYear`, `number` and `code`, `identity`'s keys as `item`
@@ -230,12 +260,12 @@ runs each of them:
   in the agent until a lock or `logout`, and `ssh-add` loads them with no
   lifetime.
 - `version` prints the package's version, `MAJOR.MINOR.PATCH`, and makes
-  nothing.
+  nothing, nor does `suggest`.
 - The session is `$RUN/bitwarden/session`, mode 0600, in directories of mode
   0700: two lines, the time it expires in seconds since the epoch, then the
   key. Under `never` it is `$STATE/quickshell/bitwarden/session` in its place,
   `$STATE` being `$XDG_STATE_HOME` or `~/.local/state`, with the same lines
-  and modes. Every verb but `version` moves a session `$RUN` holds there under
+  and modes. Every verb but `version` and `suggest` moves a session `$RUN` holds there under
   `never`, and wipes one kept there under any other setting, so a change of
   the setting takes effect at the next verb, `status` among them.
 

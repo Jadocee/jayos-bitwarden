@@ -40,7 +40,14 @@
 # an offline key where there is none. Whether the server can be reached is asked of curl,
 # which reads its proxy from the environment as it always does; it reads no ~/.curlrc.
 # From 1.6.0: NODE_OPTIONS, where bw is a script for node, is handed on to it with
-# --require of the package's own bw-ends.cjs ahead of what it held.
+# --require of the package's own bw-ends.cjs ahead of what it held. suggest makes no file
+# and no directory, and its helper reads: bw's data file, data.json in
+# $BITWARDENCLI_APPDATA_DIR, or in Bitwarden CLI/ under $XDG_CONFIG_HOME, or ~/.config, and
+# of it the domains held equal alone; publicsuffix-list's list; the /proc entry of the
+# process it is given; where that is a Firefox, or one built from it, two files of the
+# profile it holds open, sessionstore-backups/recovery.jsonlz4 and places.sqlite, with the
+# latter's log; and where accessibility is on already, the accessibility bus, whose address
+# it asks of the bus DBUS_SESSION_BUS_ADDRESS names.
 env BW_IDLE_LOCK
 env BW_LOCK_ON
 env BW_CLIPBOARD_SECONDS
@@ -53,6 +60,8 @@ env BW_FACE_SERVICE
 env NODE_OPTIONS
 env SSH_AUTH_SOCK
 env BW_MANAGED_STORAGE
+env BITWARDENCLI_APPDATA_DIR
+env XDG_CONFIG_HOME
 env XDG_DOWNLOAD_DIR
 env BW_SM_SERVER
 env BW_OFFLINE_KEYS

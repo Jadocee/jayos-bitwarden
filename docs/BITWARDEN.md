@@ -42,7 +42,8 @@ has answered*).
 | `lock [--screen\|--master]` | | `{installed, state}`, `locked`; with `--screen` under `BW_LOCK_ON=restart` or `never`, the state as it is |
 | `pin-set` | the PIN on stdin | `{installed, state}`, or with `message` |
 | `pin-clear`, `face-on`, `face-off` | | `{installed, state}`, or with `message` |
-| `list` | | an array of `{id, name, username, uri, totp, type, favorite, archived, folderId, publicKey, fingerprint, loaded, allowed, organizationId, collectionIds, attachments}` |
+| `list` | | an array of `{id, name, username, uri, totp, type, favorite, archived, folderId, publicKey, fingerprint, loaded, allowed, organizationId, collectionIds, attachments, pending, uris}`, `pending` from 1.5.0 and `uris`, every address with how it is matched, from 1.6.0 |
+| `suggest` | the window in front, the items' addresses and what was copied where as JSON on stdin | from 1.6.0, `{for, name, source, sure, insecure, titleNames, items, learn}` (below, *Suggestions*) |
 | `trash` | | an array of `contract/trash-keys.txt`'s objects: `list`'s for the items in the trash, each with `deletedDate` |
 | `item <id>` | | the item without its secrets, `contract/item-detail-keys.txt`'s keys |
 | `copy <id> <field>` | | `<field> copied` |
@@ -99,12 +100,14 @@ exit 0 whatever they say, and so do 1.4.0's `pin-set`, `pin-clear`,
 from `trash` to `send-receive`, `sm-status` apart, exit 0 having done what
 they say and 1 with the reason on stderr, but
 for `totp`, which exits with bw's own status, and `extension-server`, whose
-one line on stdout is its answer either way. An unknown verb is the usage on
+one line on stdout is its answer either way. `suggest` exits 0 with its
+answer, and 2 where what it was handed is no such object. An unknown verb is the usage on
 stderr, and 1. **Run**: every verb, each answer and status named here.
 `contract/verbs.txt`, `status-keys.txt`, `item-keys.txt`, `agent-keys.txt`,
 `item-detail-keys.txt`, `folder-keys.txt`, `organization-keys.txt`,
 `collection-keys.txt`, `send-keys.txt`, `trash-keys.txt`,
 `send-made-keys.txt`, `send-received-keys.txt`, `totp-keys.txt`,
+`suggest-ask-keys.txt`, `suggest-keys.txt`, `suggest-words.txt`,
 `sm-status-keys.txt` and `sm-item-keys.txt` list the verbs and keys, made
 from the code by
 `tools/contract.sh`, and the suite holds what the command printed in every
@@ -197,7 +200,7 @@ run: an inherited `QS_RUNTIME` is not believed. **Run**: each step, a link and
 someone else's directory refused at the second, the stand-in made 0700 and
 made so again when opened up, a session in logind's directory found there and
 not where the variable names another, a stand-in that cannot be made with the
-command still answering, and `version`, which makes nothing.
+command still answering, and `version` and `suggest`, which make nothing.
 
 ## The session key
 
@@ -358,9 +361,10 @@ beside the session. **Read**: `bw`'s words, from `unlock.command.ts`.
 
 ## Listing without secrets
 
-**Only what the popup needs to search and label**: an item's id, name,
-username, first address, whether it has a TOTP, its kind, star, folder and
-whether it is archived. Passwords, TOTP seeds and notes are not there: they
+**Only what the popup needs to search, label and suggest by**: an item's id,
+name, username, first address, whether it has a TOTP, its kind, star, folder
+and whether it is archived, and from 1.6.0 each of its addresses with how it
+is to be matched. Passwords, TOTP seeds and notes are not there: they
 would live in the shell's memory for as long as the popup is open. An SSH
 key's public half and fingerprint are, being meant to be handed out, with
 `loaded`, whether the session's agent holds it, and `allowed`, whether
@@ -475,6 +479,140 @@ and only `bw` says that. Neither line holds a secret. With no `bw`, or no
 `jq`, there is no early line, and the one that comes says why. **Run**: with
 no session, a live one and one past its time, each read while `bw` still
 waited; and without the word, or with another, the one line `status` prints.
+
+## Suggestions
+
+**`suggest` says which items belong to the window a person came from**, from
+1.6.0, so that the popup can put them first. It is handed the window, its
+process and its title as the compositor has them, the items' ids and addresses
+as `list` printed them, and which item was copied where before; and it answers
+with ids, a reason for each, and how far the whole of it can be trusted. The
+rule is a program of the package's own, `jayos-bitwarden-suggest`
+(`sm/suggest/`, Rust), so that it can be tested alone. The command hands it
+stdin as it came and names it `bw`'s data file, for the domains Bitwarden holds
+equal.
+
+**A suggestion orders a list and does nothing else.** Nothing is copied,
+opened or filled because of one. No secret comes to it: an address is all it
+is told of a login, on stdin and never in an argument, since the addresses are
+the list of a person's accounts. It needs no `bw`, no session and no unlock,
+and makes, moves and wipes nothing. **Run**: its argument and its stdin, no
+`bw`, no directory made, and a session past its time left where it was.
+
+### Which site a tab is on
+
+A window's title is the page's own words, so it is never proof of anything.
+The best source there is, is asked first:
+
+| `source` | Who says it | What it needs | `sure` |
+|---|---|---|---|
+| `accessibility` | the browser, now, of the document in the window in front | accessibility on already | where every window it has is on that site |
+| `browser` | the browser's own files, Firefox's and its relatives' | nothing | no |
+| `title` | the page | nothing | no |
+
+**`accessibility`** is AT-SPI, the bus a screen reader asks. The browser gives
+the address of the document a window shows, and the bus gives the process at the
+other end of the browser's connection, which has to be the process of the
+window in front, so no other program can answer for it. Which of the browser's
+windows that is, is another matter: with a list up over them none has the
+focus, and nothing else on the bus says. So **it is sure where every window the
+browser has is on the one site**, and otherwise they are told apart by their
+titles and it is not. Chromium calls a window more there than its title,
+`(Incognito)` or `Audio playing` in it, so every window whose name begins as
+the title does could be the one, and they have to be on one site between them.
+It is asked only where something has turned accessibility on. This never does,
+and never starts the service: a browser with it on keeps a second tree of every
+page, and any program on that bus can read it. **Run**, over Firefox 161, Zen
+1.28 and Chromium 158 in a container with no network, 9 to 76 ms an answer: a
+page, one that calls itself another, one with another's in a frame, one over
+`http`, a blank one, a second window on another site, with a title of its own
+and with the same, and a private window.
+
+**`browser`** is two files of the profile that the window's own process holds
+open: the record Firefox keeps of its tabs so as to bring them back after a
+crash, and its history. The browser writes both and no page does. But neither
+says which tab is in front, so the page is found by the window's title, which
+a page chose, and one page that has the title proves nothing. So **every page
+it could be has to be on one site**: each that any tab is at or can go back
+to, and each gone to since two minutes before the record was written. A page
+that has the title of another is found beside the one it copies, and nothing
+is said of either. A browser that keeps no history is not asked, nor is a
+private window's page looked for, which is in neither file. The two are read as
+they stand, the history's own pages of the file and not through SQLite, since
+Firefox holds it for itself alone and a copy would be a copy of everything a
+person has read. **Run**, over Firefox and Zen as each moved by links between
+three sites and was asked ten times a second. Each site under its own title:
+the site it was on in 382 of 389 answers, nothing in 3, and in 4 the next
+site, a moment before its own script had said it was there. All three under one
+title: nothing in 332, and in the 42 while only one of them had been there,
+that one. A bank's page: the bank in 40 of 40, and nothing of either in 454
+once its double was in another tab.
+
+It is still never `sure`. A page that had been open for more than two minutes
+when the record was last written, and then takes the title of a page in
+another tab, is not known by that title until the record is written again, at
+most 15 seconds later in Firefox and 60 in Zen, and until then the answer is
+the other page's site. That was not seen: a page that turned after three
+minutes had nothing said of it from that moment, in 2,031 answers over the two
+browsers, since with nothing else changing no record had been written since it
+opened.
+
+**`title`** is an address written in the title, `Sign in - github.com`, and
+only where an item is for that site and the title names no other. It is said in
+as many words by the popup, and nothing is learned from it. It is not asked
+where one of the first two has the title for pages of more than one site, or
+for one that is on none: such a page can have taken the title, and the address
+in it, from the other.
+
+**Weighed and not taken.** An extension of our own would know the tab's address
+always, and would be one more program that sees every page, and a way in to it.
+Firefox's remote control, and Chromium's debugging port, are open to any
+program that asks. Bitwarden's own extension says nothing outward.
+Chromium's record of its tabs is not a written-down format, so Chromium has
+only the first and the last of these. Having Firefox write its record oftener
+would be another program's setting, at the price of its disk.
+
+### Which items belong to it
+
+**By Bitwarden's own rules**, never by a word in a name: each address an item
+has, matched the way the item says, or by the site's registrable domain where it
+says none, with the domains Bitwarden holds equal. The public suffix list is
+the `publicsuffix-list` package's, so that `a.github.io` and `b.github.io` are
+two people's. **Run** against `bw list items --url` itself, 2026.2.0 over a
+made-up vault: 82 addresses, each with its way, on 33 pages, 2,691 of the
+2,706 the same. The other 15 are two things meant so. **An address saved as
+`https` belongs to no page that came over `http`** (13): Bitwarden's extension
+matches the two and asks before it fills, and such a page is what somebody on
+the way can answer with. And a host written in its own script is the same host
+as its ASCII form (2). The default way of matching is each Bitwarden client's own
+setting, and an organisation can choose one: neither is read here.
+
+The page's very host comes before the rest of its site, and the item last
+copied there before the others. An item with no address at all is suggested
+where it was copied before, its reason `copied`, and one whose addresses are
+for other sites is not, however often it was copied: that is what somebody
+does on a page dressed as the one they meant.
+
+**A title that names a site the tab is not on** is just that page. Where no
+item is for the site the tab is on, and the title names one an item is for, by
+its address or by its name as a word of its own, `items` is empty and
+`titleNames` says which, for the popup to say so.
+
+### A program's window
+
+**An application is the file its window's process runs**, not the class the
+window gives itself, which any window may. The compositor has the process from
+the window's own connection, or an X11 window's from the X server's record of
+its client (Hyprland's `XSurface.cpp` at 0.57.2, read), the kernel says what it
+runs, and that file has to be the one at its path here. A Flatpak is known by the name Flatpak wrote at
+the root of its files. Nothing in a vault names a program, so what is first
+there is the item last copied over it, and `why` is `copied`. A program that
+runs others, Python, Electron or Wine among them, says nothing of which
+application a window is, so nothing is said of one, and nor is anything of a
+file under `/tmp`. A browser is only one where the system's own root put its
+file there. **Run**: over a process of the suite's, and in
+`sm/suggest/src/program.rs` over a made-up `/proc`, another program that takes
+a browser's name, a class or a path among them.
 
 ## Copying, the clipboard and its history
 
@@ -1263,7 +1401,8 @@ OpenSSH 10.6p2 and ShellCheck 0.12.0:
   and the record, every byte of each changed, the count, the record's cost
   raised, the program's statuses, the face's order and its service's checks
   against a stand-in PAM, and the kernel's keyring itself, under a key name
-  of the tests' own;
+  of the tests' own; and from 1.6.0 `jayos-bitwarden-suggest`'s, over a
+  `/proc`, a profile's files and a bus made for them;
 - `tests/shell/test-packaging.sh`, the package installed into a scratch
   directory and held to `contract/files.txt`, the steps and the recipe's
   functions, and every verb run with nothing on PATH but the commands of the
@@ -1284,8 +1423,11 @@ other suites; ShellCheck in an Arch container.
 
 For 1.6.0, a real `bw`, 2026.2.0 on Node 22.23.5, in an Arch container with no
 network, signed in with a made-up account to a stand-in for a server: how long
-each call took to answer and to end, with `bw-ends.cjs` and without it, and
-what each left on the disk (*A bw that ends once it has answered*).
+each call took to answer and to end, with `bw-ends.cjs` and without it, what
+each left on the disk (*A bw that ends once it has answered*), and which items
+it lists for an address, against `suggest`'s rule. And `suggest`'s helper over
+Firefox 161, Zen 1.28 and Chromium 158 in such a container, under a headless
+compositor, on pages made up for it (*Suggestions*).
 
 Read, not run: a real `bw` offline and Bitwarden's servers, the probe against
 a real server or proxy, `bw`'s folders,

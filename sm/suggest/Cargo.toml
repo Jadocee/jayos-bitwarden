@@ -1,0 +1,39 @@
+# jayos-bitwarden-suggest: which of the vault's items belong to the window a
+# person came from, for jayos-bitwarden's suggest (src/lib.rs says how, and
+# docs/BITWARDEN.md, *Suggestions*).
+#
+# A CRATE OF ITS OWN, BESIDE THE OTHER TWO HELPERS IN ONE WORKSPACE. It is
+# given names and addresses, never a password, a key or a session, and it is
+# the one of the three that reads what other programs wrote: a browser's
+# record of its tabs and its history, the accessibility bus, a window's title.
+# So it is kept apart from the two that hold a secret.
+#
+# FOUR CRATES THE LOCKFILE HELD ALREADY, for the Secrets Manager helper's
+# sake, and nothing new: url for an address read as a browser reads one,
+# fancy-regex for an item matched by a regular expression, which a person
+# writes in JavaScript's, with its lookaheads, and serde's two. Two things are
+# read by hand instead, each in a file of its own. The D-Bus spoken to the
+# accessibility bus is src/dbus.rs, a call and its answer and no more: zbus
+# would have brought some sixty crates and a runtime for it, and busctl a
+# process for each of a dozen calls. A browser's history is src/history.rs, a
+# row found in SQLite's file format and no more: the browser holds its
+# database for itself alone while it runs, so SQLite would refuse to open it
+# or need a copy of the whole of it, at each asking.
+[package]
+name = "jayos-bitwarden-suggest"
+version = "1.5.0"
+edition = "2024"
+rust-version = "1.88"
+license = "MIT"
+publish = false
+description = "Which of a Bitwarden vault's items belong to the window in front, for jayos-bitwarden"
+
+[dependencies]
+fancy-regex = "0.20"
+libc = "0.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2.5"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }

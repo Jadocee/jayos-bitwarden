@@ -5,7 +5,7 @@
 #   steps.sh fetch               the helpers' crates, as their Cargo.lock
 #                                pins them
 #   steps.sh build               the command, read through bash -n, and the
-#                                two helpers, built from those crates alone
+#                                three helpers, built from those crates alone
 #   steps.sh check               tests/shell's suite of the command, and the
 #                                helpers' own tests, over the tree
 #   steps.sh package <pkgdir>    install everything under <pkgdir>
@@ -31,11 +31,13 @@
 # fetches, build() builds, check() checks and package() packages. The command
 # is a bash script, which build asks bash to parse, so that a release that
 # does not is refused before it is packaged rather than found by the shell's
-# first call. The two helpers, sm/'s workspace -- the Secrets Manager's,
-# jayos-bitwarden-sm, and the PIN's and the face's, jayos-bitwarden-unlock,
-# in sm/unlock/ -- are Rust, built as Arch builds a Rust package: every crate fetched in prepare() against Cargo.lock, and
-# built, tested and packaged from what was fetched alone (--frozen), so that
-# the build reads no network and no crate the lockfile does not pin.
+# first call. The three helpers, sm/'s workspace -- the Secrets Manager's,
+# jayos-bitwarden-sm; the PIN's and the face's, jayos-bitwarden-unlock, in
+# sm/unlock/; and suggest's, jayos-bitwarden-suggest, in sm/suggest/ -- are
+# Rust, built as Arch builds a Rust package: every crate fetched in prepare()
+# against Cargo.lock, and built, tested and packaged from what was fetched
+# alone (--frozen), so that the build reads no network and no crate the
+# lockfile does not pin.
 # contract/steps.txt lists the verbs; renaming one breaks JayOS's build. What
 # `package` installs is contract/files.txt, which JayOS reads to know where
 # the command is, and tests/shell/test-packaging.sh holds this verb to that
@@ -54,9 +56,11 @@ PKG=jayos-bitwarden
 SM_MANIFEST="$ROOT/sm/Cargo.toml"
 SM_TARGET="$ROOT/sm/target"
 SM_BIN="$SM_TARGET/release/jayos-bitwarden-sm"
-# The PIN's and the face's helper, a member of the same workspace, which
-# every cargo command over SM_MANIFEST builds and tests with the other.
+# The PIN's and the face's helper and suggest's, members of the same
+# workspace, which every cargo command over SM_MANIFEST builds and tests with
+# the first.
 UNLOCK_BIN="$SM_TARGET/release/jayos-bitwarden-unlock"
+SUGGEST_BIN="$SM_TARGET/release/jayos-bitwarden-suggest"
 # The suites check runs over the command, under tests/shell (step_check says
 # why these and not the others).
 CHECK_SUITES=(test-cli.sh)
@@ -102,6 +106,7 @@ step_build() {
     sm_cargo build --frozen --release || die "the Secrets Manager helper did not build"
     [[ -f "$SM_BIN" && -x "$SM_BIN" ]] || die "cargo built no sm/target/release/jayos-bitwarden-sm"
     [[ -f "$UNLOCK_BIN" && -x "$UNLOCK_BIN" ]] || die "cargo built no sm/target/release/jayos-bitwarden-unlock"
+    [[ -f "$SUGGEST_BIN" && -x "$SUGGEST_BIN" ]] || die "cargo built no sm/target/release/jayos-bitwarden-suggest"
 }
 
 step_check() {
@@ -158,6 +163,10 @@ step_package() {
     [[ -f "$UNLOCK_BIN" ]] || die "no sm/target/release/jayos-bitwarden-unlock to install; run steps.sh build first"
     install -Dm755 "$UNLOCK_BIN" "$pkgdir/usr/lib/$PKG/jayos-bitwarden-unlock" \
         || die "could not install the unlock helper"
+    # And suggest's, which is told no secret.
+    [[ -f "$SUGGEST_BIN" ]] || die "no sm/target/release/jayos-bitwarden-suggest to install; run steps.sh build first"
+    install -Dm755 "$SUGGEST_BIN" "$pkgdir/usr/lib/$PKG/jayos-bitwarden-suggest" \
+        || die "could not install the suggestion helper"
 
     # The contract, for a machine that wants to compare what it runs against
     # what a desktop built on this vendored.

@@ -12,7 +12,10 @@ sealed to a key pair the PIN opens, or with a face, the session held in the
 kernel's keyring until PAM, through jayos-hello's face service, says it is the
 person's, both through this package's second helper, `jayos-bitwarden-unlock`;
 the items listed without their secrets, their folders, their organisations'
-collections, the trash, and the files attached to them; a secret copied to
+collections, the trash, and the files attached to them; which of them belong
+to the window a person came from, by Bitwarden's own rules for an item's
+addresses, through its third helper, `jayos-bitwarden-suggest`, which is told
+no secret; a secret copied to
 the clipboard, marked so that clipboard history keeps it
 out, cleared after a while and scrubbed from cliphist where the mark was not
 there; one item shown without its secrets for an edit form, a secret the
@@ -45,8 +48,9 @@ and commit.
 
 - The Bitwarden CLI, `bw`, and wl-clipboard, which the recipe depends on with
   bash, jq, coreutils, sed, grep and gawk, glibc, gcc-libs and ca-certificates
-  for the helpers, and pam, whose libpam the unlock helper asks for a face;
-  cargo to build them.
+  for the helpers, pam, whose libpam the unlock helper asks for a face, and
+  publicsuffix-list, by which the suggestion helper tells one site from
+  another; cargo to build them.
 - Optionally cliphist, to take a copied secret back out of clipboard history;
   openssh, for `ssh-add`, `ssh-create` and `ssh-import`; systemd, whose user
   manager holds the session's SSH agent where the shell was started without
@@ -61,4 +65,5 @@ and commit.
 MIT, as `LICENSE` says. The Secrets Manager's helper, `sm/`, is built with
 Bitwarden's SDK crates, which it takes under the GNU GPL, version 3 alone, so
 the package is MIT and GPL-3.0-only (`sm/Cargo.toml` says which crates). The
-unlock helper, `sm/unlock/`, takes none of them, and is MIT alone.
+other two, `sm/unlock/` and `sm/suggest/`, take none of them, and are MIT
+alone.

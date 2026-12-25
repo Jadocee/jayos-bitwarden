@@ -12,6 +12,7 @@ pin-clear
 face-on
 face-off
 list
+suggest
 trash
 item
 copy

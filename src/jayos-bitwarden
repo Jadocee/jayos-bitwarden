@@ -51,6 +51,10 @@
 #   jayos-bitwarden face-off            later one, or no longer. JSON: the state
 #   jayos-bitwarden list                items as a JSON array -- no secrets; []
 #                                       with no session to list them with
+#   jayos-bitwarden suggest             the window in front, and the items' ids
+#                                       and addresses, as JSON on stdin. JSON:
+#                                       which of them belong to it, and how
+#                                       that is known. Below, SUGGESTIONS
 #   jayos-bitwarden item <id>           one item as JSON, for viewing and
 #                                       editing -- no secrets. Below, ONE ITEM,
 #                                       ITS SECRETS AND ITS EDITS
@@ -156,8 +160,8 @@
 # they say, since what happened is in the answer, which the shell parses
 # whatever the status -- all but item, totp-now, edit, create, ssh-create,
 # ssh-import, generate --copy, the sm- verbs but sm-status, and 1.4.0's
-# folders to send-receive and 1.5.0's offline-upload, which answer as the
-# others do. OFFLINE, below, says which verbs need the server, and what they
+# folders to send-receive, 1.5.0's offline-upload and 1.6.0's suggest, which
+# answer as the others do. OFFLINE, below, says which verbs need the server, and what they
 # answer when it cannot be reached.
 # The others exit 0 having done what they say, and otherwise non-zero with a
 # line saying why: on stderr, or on stdout for extension-server, whose one
@@ -165,7 +169,8 @@
 #
 # NO SECRET IN AN ARGUMENT, this command's or any program's it runs: /proc
 # shows every process's argv to every account on the machine. A secret comes
-# in on stdin, goes to bw, secret-tool and the two helpers on their stdin and
+# in on stdin, goes to bw, secret-tool and the two helpers that are given one
+# on their stdin and
 # to bw and bws in their own environment, and reaches jq and ssh-keygen
 # through a pipe or a file of the runtime directory's, never --arg. The one
 # argument that carries a key is send-receive's address, a link made to be
@@ -253,8 +258,8 @@
 #     again, and a snapshot or a backup of the home directory copies the file
 #     with the rest. JayOS's Vault locks row says what never costs.
 #
-# Every run but version settles where the key is before anything reads it
-# (settle_session): under never, a key the runtime directory holds is moved
+# Every run but version and suggest settles where the key is before anything
+# reads it (settle_session): under never, a key the runtime directory holds is moved
 # to the disk, so a vault unlocked before the change stays open; under the
 # other three, a key the disk holds is wiped, so a change away from never
 # locks the vault rather than leave its key on the disk, where a restart
@@ -391,11 +396,14 @@ FACE_SERVICE="${BW_FACE_SERVICE:-quickshell-lock-howdy}"
 FACE_SECONDS=0
 [[ "$LOCK_ON" == idle ]] && FACE_SECONDS="$IDLE_LOCK_SECONDS"
 
-# version answers without making anything. Every other verb keeps its state
-# under the runtime directory, made here as JayOS's paths.sh and bitwarden.sh
-# made it: the third step's directory with the caller's umask above it, and
-# everything this command makes from then on private to its user.
-if [[ "${1:-}" != version ]]; then
+# version and suggest answer without making anything, and without a session or
+# a bw. Every other verb keeps its state under the runtime directory, made
+# here as JayOS's paths.sh and bitwarden.sh made it: the third step's
+# directory with the caller's umask above it, and everything this command
+# makes from then on private to its user.
+NEEDS_STATE=1
+case "${1:-}" in version|suggest) NEEDS_STATE=0 ;; esac
+if (( NEEDS_STATE )); then
     if (( RUNTIME_ON_DISK )); then
         # The mode is for the last directory alone: ~/.local/state above it
         # keeps its own.
@@ -412,7 +420,7 @@ installed() { command -v bw >/dev/null 2>&1; }
 
 # LIB_DIR: ../lib/jayos-bitwarden/ from where this command really is, where
 # the package keeps the programs that are its own and no command of a
-# person's: the two helpers, and bw-ends.cjs. Never looked for on PATH, where
+# person's: the three helpers, and bw-ends.cjs. Never looked for on PATH, where
 # a program of one of those names could be anybody's. Worked out once a run,
 # the first time the run needs one of them.
 unset LIB_DIR
@@ -451,7 +459,7 @@ bw_ends() {
     file="${file//\"/\\\"}/bw-ends.cjs"
     export NODE_OPTIONS="--require=\"$file\" ${NODE_OPTIONS:-}"
 }
-[[ "${1:-}" == version ]] || bw_ends
+(( ! NEEDS_STATE )) || bw_ends
 
 # A string's JSON body: its backslashes and quotes escaped and its control
 # characters dropped. bw's own error lines reach the message, and one with a
@@ -1433,8 +1441,10 @@ place_file() { # place_file <file> <path>: moved there, or status 1 where it is 
 # lists: only what the popup needs to search, label and sort it, and no
 # secret, for list's reason; an SSH key's public half, whether the agent
 # holds it and whether it may log in here, from the two lists of keys given;
-# and from 1.4.0 where it is kept -- the organisation it is in, "" for a
-# personal item, its collections -- and how many files are attached.
+# from 1.4.0 where it is kept -- the organisation it is in, "" for a personal
+# item, its collections -- and how many files are attached; and from 1.6.0
+# every address it has, each with the way it is matched, a number, or null for
+# the default: what suggest is asked with, below, SUGGESTIONS.
 # tools/contract.sh reads its keys for contract/item-keys.txt.
 ITEM_ROW='
 def row($agent; $allowed): {
@@ -1458,8 +1468,30 @@ def row($agent; $allowed): {
     organizationId: (.organizationId // ""),
     collectionIds: [(.collectionIds // [])[] | strings],
     attachments: ((.attachments // []) | length),
-    pending: false
+    pending: false,
+    uris: [(.login.uris // [])[] | select((.uri // "") != "") | {uri: .uri, match: .match}]
 };'
+
+# ── suggestions ──────────────────────────────────────────────────────────────
+#
+# SUGGESTIONS: which of the items list printed belong to the window a person
+# came from, for the caller to put first. jayos-bitwarden-suggest, the
+# package's own, says so of what it is given on stdin, a window, the items'
+# ids and addresses and what was copied where before, and its source says how
+# (sm/suggest/src/lib.rs; docs/BITWARDEN.md, *Suggestions*). It is told no
+# secret, needs no unlock, and copies and opens nothing. What is on stdin goes
+# to it as it came: only bw's data file is named beside it, for the lists of
+# domains Bitwarden holds equal, which bw keeps there in the clear.
+unset SUGGEST_HELPER
+SUGGEST_HELPER=""
+suggest_helper() {
+    lib_dir && SUGGEST_HELPER="$LIB_DIR/jayos-bitwarden-suggest"
+    [[ -f "$SUGGEST_HELPER" && -x "$SUGGEST_HELPER" ]]
+}
+
+# bw's data file, where bw looks for it on Linux (service-container.ts in
+# bitwarden/clients' apps/cli, read).
+bw_data() { printf '%s/data.json' "${BITWARDENCLI_APPDATA_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/Bitwarden CLI}"; }
 
 # ── generating ───────────────────────────────────────────────────────────────
 #
@@ -2130,10 +2162,10 @@ upload_held() {
 
 # ── commands ─────────────────────────────────────────────────────────────────
 
-# Every verb but version, which makes nothing, finds the key where its
-# setting keeps it, and the sealed session and the face's key where theirs
+# Every verb but version and suggest, which make nothing, finds the key where
+# its setting keeps it, and the sealed session and the face's key where theirs
 # do.
-[[ "${1:-}" == version ]] || { settle_session; settle_unlocks; }
+(( ! NEEDS_STATE )) || { settle_session; settle_unlocks; }
 
 case "${1:-status}" in
     status)
@@ -2613,6 +2645,12 @@ case "${1:-status}" in
                 | if .[0] == null then []
                   else [ (.[0] + (.[1] // []) | unique_by(.id))[] | row($agent; $allowed) ] + $held end' \
                 2>/dev/null || echo '[]'
+        ;;
+
+    suggest)
+        # SUGGESTIONS, above.
+        suggest_helper || refuse "This package's suggestion helper, jayos-bitwarden-suggest, is missing, so install jayos-bitwarden again."
+        exec "$SUGGEST_HELPER" "$(bw_data)"
         ;;
 
     trash)
@@ -3889,7 +3927,7 @@ case "${1:-status}" in
         ;;
 
     *)
-        echo "usage: $(basename "$0") status|login|apikey|server|logout|unlock|lock|pin-set|pin-clear|face-on|face-off|list|trash|item|copy|reveal|totp|totp-now|sync|archive|unarchive|delete|restore|edit|create|move|folders|folder-create|folder-rename|folder-delete|organizations|collections|share|collections-set|attachment-add|attachment-save|attachment-delete|ssh-add|ssh-remove|ssh-create|ssh-import|ssh-discard|offline-upload|offline-key-forget|offline-key-rotate|generate|sends|send-create|send-edit|send-text|send-delete|send-remove-password|send-receive|sm-status|sm-token|sm-forget|sm-projects|sm-list|sm-copy|sm-reveal|sm-create|sm-edit|sm-delete|agent|extension-server|version" >&2
+        echo "usage: $(basename "$0") status|login|apikey|server|logout|unlock|lock|pin-set|pin-clear|face-on|face-off|list|suggest|trash|item|copy|reveal|totp|totp-now|sync|archive|unarchive|delete|restore|edit|create|move|folders|folder-create|folder-rename|folder-delete|organizations|collections|share|collections-set|attachment-add|attachment-save|attachment-delete|ssh-add|ssh-remove|ssh-create|ssh-import|ssh-discard|offline-upload|offline-key-forget|offline-key-rotate|generate|sends|send-create|send-edit|send-text|send-delete|send-remove-password|send-receive|sm-status|sm-token|sm-forget|sm-projects|sm-list|sm-copy|sm-reveal|sm-create|sm-edit|sm-delete|agent|extension-server|version" >&2
         exit 1
         ;;
 esac

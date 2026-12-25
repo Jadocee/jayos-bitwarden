@@ -56,7 +56,7 @@ CONTRACT="$ROOT/contract"
 [[ -r "$CLI" ]] || { echo "  test-cli not exercised: cannot read $CLI" >&2; exit 2; }
 for f in verbs.txt status-keys.txt item-keys.txt agent-keys.txt item-detail-keys.txt totp-keys.txt sm-status-keys.txt sm-item-keys.txt \
          folder-keys.txt organization-keys.txt collection-keys.txt send-keys.txt trash-keys.txt send-made-keys.txt \
-         send-received-keys.txt; do
+         send-received-keys.txt suggest-ask-keys.txt suggest-keys.txt suggest-words.txt; do
     [[ -r "$CONTRACT/$f" ]] || { echo "  test-cli not exercised: cannot read contract/$f" >&2; exit 2; }
 done
 if ! command -v jq >/dev/null 2>&1; then
@@ -84,7 +84,8 @@ KNOBS=(BW_STATUS BW_ERR BW_KEY BW_RC BW_ITEM BW_NOTES BW_VALUE BW_LIST BW_LIST_F
        BW_ORGS BW_COLLECTIONS BW_SENDS BW_SEND BW_SEND_ACCESS BW_SEND_PASSWORD_IS BW_SEND_PASSWORD
        XDG_DOWNLOAD_DIR UNLOCK_HELPER SAVE_DIR BW_OFFLINE_KEYS CURL_SAYS REACH UPLOAD_WHY UPLOADED LEFT
        http_proxy https_proxy HTTPS_PROXY ALL_PROXY no_proxy BW_VAULT BW_VAULT_UNREAD
-       NODE_OPTIONS BW_NODE BW_LEFT)
+       NODE_OPTIONS BW_NODE BW_LEFT XDG_CONFIG_HOME BITWARDENCLI_APPDATA_DIR SUGGEST_HELPER SUGGEST_RC
+       DBUS_SESSION_BUS_ADDRESS)
 unset "${KNOBS[@]}" SSH_AGENT_PID
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/jayos-bitwarden-cli.XXXXXX")" || exit 2
@@ -176,7 +177,7 @@ export BWS_LOG="$WORK/bws.log" KEYRING="$WORK/keyring" KEYGEN_LOG="$WORK/ssh-key
 # What the unlock helper was handed, and the stand-in keyring a face's key is
 # kept in; and every probe of a server, with its argv and the proxy its
 # environment held.
-export UNLOCK_LOG="$WORK/unlock.log" FACE_RING="$WORK/face-ring" CURL_LOG="$WORK/curl.log"
+export SUGGEST_LOG="$WORK/suggest.log" UNLOCK_LOG="$WORK/unlock.log" FACE_RING="$WORK/face-ring" CURL_LOG="$WORK/curl.log"
 : > "$ARGV_LOG"
 : > "$STDIN_LOG"
 
@@ -634,6 +635,16 @@ printf '%s\n' "$SM_STUB" > "$LAID/lib/jayos-bitwarden/jayos-bitwarden-sm"
 chmod 755 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-sm"
 printf '%s\n' "$UNLOCK_STUB" > "$LAID/lib/jayos-bitwarden/jayos-bitwarden-unlock"
 chmod 755 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-unlock"
+# suggest's helper, a stand-in that writes down what it is handed: its argv,
+# its stdin and whatever it was given of a session.
+cat > "$LAID/lib/jayos-bitwarden/jayos-bitwarden-suggest" <<'STUB'
+#!/usr/bin/env bash
+printf 'jayos-bitwarden-suggest %s\n' "$*" >> "$ARGV_LOG"
+{ printf 'argv: %s|%s\n' "$#" "$*"; printf 'session: %s\n' "${BW_SESSION-none}"; printf 'stdin: '; cat; printf '\n'; } > "$SUGGEST_LOG"
+[[ -n "${SUGGEST_RC:-}" ]] && { echo "What came on stdin is not a window and its items: line 1, column 2." >&2; exit "$SUGGEST_RC"; }
+echo '{"for":"site","name":"bank.example","source":"title","sure":false,"insecure":false,"titleNames":"","items":[{"id":"a-1","why":"address"}],"learn":""}'
+STUB
+chmod 755 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-suggest"
 # And what node loads into a bw that is a script for node, which the stand-in
 # above is not: BW ENDS's cases below run one that is.
 install -Dm644 "$ROOT/src/bw-ends.cjs" "$LAID/lib/jayos-bitwarden/bw-ends.cjs"
@@ -732,7 +743,7 @@ MARK="$KEPT_DIR/bw-unlocked"
 mkdir -p "$H" "$RT"
 chmod 700 "$RT"
 JSON_VERBS=" status login apikey server logout unlock lock pin-set pin-clear face-on face-off list agent "
-NEW_JSON_VERBS=" item totp-now edit create ssh-create ssh-import sm-status sm-token sm-forget sm-projects sm-list sm-copy sm-create sm-edit sm-delete folders folder-create folder-rename organizations collections collections-set trash attachment-add sends send-create send-edit send-remove-password send-receive "
+NEW_JSON_VERBS=" item totp-now edit create ssh-create ssh-import sm-status sm-token sm-forget sm-projects sm-list sm-copy sm-create sm-edit sm-delete folders folder-create folder-rename organizations collections collections-set trash attachment-add sends send-create send-edit send-remove-password send-receive suggest "
 : > "$WORK/corpus-new"
 
 # run <stdin> <verb> [<arg>...]: the command, in this suite's home and runtime
@@ -749,7 +760,7 @@ run() {
                    SSHADD_LOG="$SSHADD_LOG" SLEEP_LOG="$SLEEP_LOG" CLIP="$CLIP" HIST="$HIST"
                    STDIN_LOG="$STDIN_LOG" MADE="$MADE" EDITED="$EDITED" BWS_LOG="$BWS_LOG" KEYRING="$KEYRING"
                    KEYGEN_LOG="$KEYGEN_LOG" SMH_LOG="$SMH_LOG" UNLOCK_LOG="$UNLOCK_LOG" FACE_RING="$FACE_RING"
-                   CURL_LOG="$CURL_LOG")
+                   CURL_LOG="$CURL_LOG" SUGGEST_LOG="$SUGGEST_LOG")
     [[ -n "${NO_RUNTIME:-}" ]] || envs+=(XDG_RUNTIME_DIR="${RUNTIME_DIR:-$RT}")
     for k in "${KNOBS[@]}"; do
         [[ -n "${!k+set}" ]] && envs+=("$k=${!k}")
@@ -1817,10 +1828,10 @@ jq -nc '[range(0; 1200) | {id: "big-\(.)", type: 1, name: ("item \(.) " + ("x" *
 BW_LIST_FILE="$WORK/big.json" BW_ARCHIVED="$ARCHIVED" run "" list
 check "a vault of 1200 items, past one argument's 128 KiB, lists whole beside its archive" "1201" \
     "$(jq -r 'length' <<< "$OUT" 2>/dev/null)"
-FULL='[{"id":"f-1","type":1,"name":"Mail","favorite":true,"folderId":"fold-1","login":{"username":"me@example.org","password":"pa55","totp":"otpauth://totp/x?secret=ABC","uris":[{"uri":"https://mail.example.org"},{"uri":"https://other.example.org"}]},"notes":"the notes"}]'
+FULL='[{"id":"f-1","type":1,"name":"Mail","favorite":true,"folderId":"fold-1","login":{"username":"me@example.org","password":"pa55","totp":"otpauth://totp/x?secret=ABC","uris":[{"uri":"https://mail.example.org","match":null},{"uri":"https://other.example.org","match":3},{"uri":null,"match":0},{"uri":""}]},"notes":"the notes"}]'
 BW_LIST="$FULL" run "" list
-check "a login: its name, username, first address, a TOTP's presence, kind, star and folder" \
-    '{"id":"f-1","name":"Mail","username":"me@example.org","uri":"https://mail.example.org","totp":true,"type":1,"favorite":true,"archived":false,"folderId":"fold-1","publicKey":"","fingerprint":"","loaded":false,"allowed":false,"organizationId":"","collectionIds":[],"attachments":0,"pending":false}' \
+check "a login: its name, username, first address, a TOTP's presence, kind, star and folder, and every address with how it is matched" \
+    '{"id":"f-1","name":"Mail","username":"me@example.org","uri":"https://mail.example.org","totp":true,"type":1,"favorite":true,"archived":false,"folderId":"fold-1","publicKey":"","fingerprint":"","loaded":false,"allowed":false,"organizationId":"","collectionIds":[],"attachments":0,"pending":false,"uris":[{"uri":"https://mail.example.org","match":null},{"uri":"https://other.example.org","match":3}]}' \
     "$(jq -c '.[0]' <<< "$OUT" 2>&1)"
 check "  and none of its secrets: no password, no TOTP seed, no notes" "0|0|0" \
     "$(grep -c pa55 <<< "$OUT")|$(grep -c 'secret=ABC' <<< "$OUT")|$(grep -c 'the notes' <<< "$OUT")"
@@ -3356,7 +3367,7 @@ step "the trash"
 BW_TRASH='[{"id":"t-1","type":1,"name":"Old","login":{"username":"me","password":"gone-pa55"},"deletedDate":"2026-12-01T00:00:00.000Z","organizationId":"org-1","collectionIds":["col-1"]}]' \
     run "" trash
 check "trash: bw list items --trash, each as list's, with its deletedDate, and no secret" \
-    '0|list items --trash|{"id":"t-1","name":"Old","username":"me","uri":"","totp":false,"type":1,"favorite":false,"archived":false,"folderId":"","publicKey":"","fingerprint":"","loaded":false,"allowed":false,"organizationId":"org-1","collectionIds":["col-1"],"attachments":0,"pending":false,"deletedDate":"2026-12-01T00:00:00.000Z"}|0' \
+    '0|list items --trash|{"id":"t-1","name":"Old","username":"me","uri":"","totp":false,"type":1,"favorite":false,"archived":false,"folderId":"","publicKey":"","fingerprint":"","loaded":false,"allowed":false,"organizationId":"org-1","collectionIds":["col-1"],"attachments":0,"pending":false,"uris":[],"deletedDate":"2026-12-01T00:00:00.000Z"}|0' \
     "$ST|$(argv_of)|$(jq -c '.[0]' <<< "$OUT")|$(grep -c gone-pa55 <<< "$OUT")"
 check "  contract/trash-keys.txt's keys, in its order: list's, and deletedDate after them" \
     "$(contract_list trash-keys.txt | paste -sd' ' -)|$(contract_list item-keys.txt | paste -sd' ' -) deletedDate" \
@@ -3657,6 +3668,100 @@ RUN_PATH="$PLAIN_BW:$FAKE:$SYS" run "" status
 check "a bw that is no script for node: started as it always was" "unauthenticated|none" \
     "$(jq -r .state <<< "$OUT")|$(sed -n 's/^options: //p' "$BW_LOG")"
 
+# ── suggestions ──────────────────────────────────────────────────────────────
+#
+# SUGGESTIONS: the verb hands what it is given to the package's helper and
+# prints what that says. What the helper says of a window, a browser's files,
+# an address and a title is held by its own cases, in sm/suggest/src, over a
+# /proc, a profile and a bus made for them. Here it is run once for real, over
+# a process of this suite's.
+step "suggest: which items belong to the window in front"
+ASKED='{"window":{"pid":1,"title":"Bank: sign in"},"items":[{"id":"a-1","uris":[{"uri":"https://bank.example","match":null}]}],"learned":{}}'
+said_of() { sed -n "s/^$1: //p" "$SUGGEST_LOG"; }
+# A runtime directory with nothing in it: whatever the verb made would show.
+FRESH="$WORK/fresh-run"
+mkdir -m 700 "$FRESH"
+RUNTIME_DIR="$FRESH" run "$ASKED" suggest
+check "what is on stdin goes to the helper as it came, and its answer comes back" "0||bank.example title a-1:address" \
+    "$ST|$ERRS|$(jq -r '"\(.name) \(.source) \(.items[0].id):\(.items[0].why)"' <<< "$OUT")"
+check "  byte for byte, with bw's data file its one argument, and no session" \
+    "$ASKED|1|$H/.config/Bitwarden CLI/data.json|none" "$(said_of stdin)|$(said_of argv)|$(said_of session)"
+check "  no bw is run, no jq and no file made" "||" \
+    "$(argv_all)|$(grep '^jq ' "$ARGV_LOG" | tail -n1 | grep -F suggest)|$(find "$FRESH" -mindepth 1 | head -n1)"
+check "  and nothing asked of it is in an argument" "0" "$(grep -c 'bank.example' "$ARGV_LOG")"
+XDG_CONFIG_HOME="$WORK/config" run "$ASKED" suggest
+check "bw's data file is under XDG_CONFIG_HOME where there is one" "1|$WORK/config/Bitwarden CLI/data.json" "$(said_of argv)"
+XDG_CONFIG_HOME="$WORK/config" BITWARDENCLI_APPDATA_DIR="$WORK/a place" run "$ASKED" suggest
+check "  and where bw's own variable says, before it" "1|$WORK/a place/data.json" "$(said_of argv)"
+# Every other verb wipes a session past its time as it starts, and moves one
+# to where the setting keeps it: this one has no business with either.
+session_for -10
+BW_LOCK_ON=never run "$ASKED" suggest
+check "a session is neither read, wiped nor moved" "0|present|absent" "$ST|$(is_there "$SESSION")|$(is_there "$KEPT_DIR/session")"
+rm -f "$SESSION"
+SUGGEST_RC=2 run '{"window"' suggest
+check "a helper that refuses is a refusal, with its own reason" \
+    "2||What came on stdin is not a window and its items: line 1, column 2." "$ST|$OUT|$ERRS"
+mv "$LAID/lib/jayos-bitwarden/jayos-bitwarden-suggest" "$WORK/suggest.away"
+SUGGEST_GONE="1||This package's suggestion helper, jayos-bitwarden-suggest, is missing, so install jayos-bitwarden again."
+run "$ASKED" suggest
+check "with no helper: a sentence on stderr, and 1" "$SUGGEST_GONE" "$ST|$OUT|$ERRS"
+mv "$WORK/suggest.away" "$LAID/lib/jayos-bitwarden/jayos-bitwarden-suggest"
+chmod 644 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-suggest"
+run "$ASKED" suggest
+check "  and with one that is no program" "$SUGGEST_GONE" "$ST|$OUT|$ERRS"
+chmod 755 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-suggest"
+printf '#!/bin/sh\necho somebody else\n' > "$FAKE/jayos-bitwarden-suggest"
+chmod 755 "$FAKE/jayos-bitwarden-suggest"
+run "$ASKED" suggest
+check "  and one of its name on PATH is never run" "bank.example" "$(jq -r .name <<< "$OUT")"
+rm -f "$FAKE/jayos-bitwarden-suggest"
+
+step "suggest, with the real jayos-bitwarden-suggest"
+REAL_SUGGEST=""
+for b in "$ROOT/sm/target/release/jayos-bitwarden-suggest" "$ROOT/sm/target/debug/jayos-bitwarden-suggest"; do
+    [[ -x "$b" ]] && { REAL_SUGGEST=$b; break; }
+done
+if [[ -z "$REAL_SUGGEST" ]]; then
+    skip "the real suggestion helper not exercised: none is built under sm/target (cargo build --manifest-path sm/Cargo.toml)"
+else
+    KNOWS="$WORK/knows/usr"
+    install -Dm755 "$CLI" "$KNOWS/bin/jayos-bitwarden"
+    install -Dm755 "$REAL_SUGGEST" "$KNOWS/lib/jayos-bitwarden/jayos-bitwarden-suggest"
+    LAID_CLI=$CLI
+    CLI="$KNOWS/bin/jayos-bitwarden"
+    # A program of the machine's, whose window this could be: this shell's own
+    # sleep, named by the file it runs.
+    sleep 60 &
+    SLEEPER=$!
+    for _ in $(seq 100); do [[ "$(readlink "/proc/$SLEEPER/exe" 2>/dev/null)" == */sleep || "$(readlink "/proc/$SLEEPER/exe" 2>/dev/null)" == */coreutils ]] && break; sleep 0.05; done
+    THE_EXE=$(readlink "/proc/$SLEEPER/exe")
+    asked_of() { jq -nc --argjson pid "$1" --arg title "$2" --arg key "$3" \
+        '{window: {pid: $pid, title: $title}, items: [{id: "a-1", uris: []}, {id: "b-2", uris: [{uri: "https://bank.example", match: null}]}], learned: {($key): "b-2"}}'; }
+    run "$(asked_of "$SLEEPER" "bank.example: sign in" "exe:$THE_EXE")" suggest
+    if [[ "$(jq -r .for <<< "$OUT" 2>/dev/null)" == "" && "$(jq -r .learn <<< "$OUT" 2>/dev/null)" == "" && "$ST" == 0 ]]; then
+        # A machine whose sleep is a script's or a shell's, as busybox's is:
+        # a program that runs others is nobody's.
+        skip "a program's own window not exercised: ${THE_EXE:-sleep} is not a program with a name of its own here"
+    else
+        check "a program's window: the item last copied over that program, by the file it runs" \
+            "0||app|program|true|b-2:copied|exe:$THE_EXE" \
+            "$ST|$ERRS|$(jq -r '"\(.for)|\(.source)|\(.sure)|\(.items | map("\(.id):\(.why)") | join(" "))|\(.learn)"' <<< "$OUT")"
+        run "$(asked_of "$SLEEPER" "bank.example: sign in" "exe:/usr/bin/another")" suggest
+        check "  and what its title says of a site is nothing: nothing copied, nothing suggested" "app||" \
+            "$(jq -r '"\(.for)|\(.titleNames)|\(.items | map(.id) | join(" "))"' <<< "$OUT")"
+    fi
+    kill "$SLEEPER" 2>/dev/null; wait "$SLEEPER" 2>/dev/null
+    run "$(asked_of 4194399 "bank.example" "exe:/x")" suggest
+    check "a window whose process is gone: nothing said of it" \
+        '0|{"for":"","name":"","source":"","sure":false,"insecure":false,"titleNames":"","items":[],"learn":""}' "$ST|$OUT"
+    run '{"window":{"pid":1},"items":[{"id":7,"note":"https://secret-site.example"}]}' suggest
+    check "what is no such object: refused, where it went wrong said, and never what was there" "2||0" \
+        "$ST|$OUT|$(grep -c 'secret-site' <<< "$ERRS")"
+    check "  as a line and a column" "What came on stdin is not a window and its items: line 1, column 36." "$ERRS"
+    CLI=$LAID_CLI
+fi
+
 # ── with no bw ───────────────────────────────────────────────────────────────
 step "with no bw"
 MISSING='{"installed":false,"state":"missing","message":"The Bitwarden CLI (bw) is not installed."}'
@@ -3692,6 +3797,8 @@ RUN_PATH="$SYS" run "" ssh-remove id-1
 check "nor does ssh-remove" "1|The vault did not add that key." "$ST|$ERRS"
 RUN_PATH="$SYS" run "" version
 check "nor version" "0|$(sed -n 's/^VERSION_TEXT=//p' "$CLI")" "$ST|$OUT"
+RUN_PATH="$SYS" run "$ASKED" suggest
+check "nor suggest" "0|bank.example" "$ST|$(jq -r .name <<< "$OUT")"
 rm -f "$SESSION"
 
 # ── version and the usage ────────────────────────────────────────────────────
@@ -3724,7 +3831,7 @@ check "every answer of item, totp-now, edit, create, ssh-create, ssh-import, gen
 # ssh-create and ssh-import ran only with an ssh-keygen.
 WANT_NEW="create edit generate item sm-copy sm-create sm-delete sm-edit sm-forget sm-list sm-projects sm-status sm-token totp-now"
 WANT_NEW+=" attachment-add collections collections-set folder-create folder-rename folders organizations"
-WANT_NEW+=" send-create send-edit send-receive send-remove-password sends trash"
+WANT_NEW+=" send-create send-edit send-receive send-remove-password sends trash suggest"
 [[ -n "$REAL_SSH_KEYGEN" ]] && WANT_NEW+=" ssh-create ssh-import"
 check "  and there were answers of every one of them to read" "$(tr ' ' '\n' <<< "$WANT_NEW" | sort | paste -sd' ' -)" \
     "$(cut -f1 "$WORK/corpus-new" | sort -u | paste -sd' ' -)"
@@ -3788,6 +3895,14 @@ check "every key send-receive printed is one contract/send-received-keys.txt lis
     "$(grep -E $'^send-receive\t' "$WORK/corpus-new" | cut -f2- | jq -r 'keys_unsorted[]' 2>/dev/null | LC_ALL=C sort -u | paste -sd' ' -)"
 check "  its three answers, each with its own keys" '["needsPassword"]|["type","fileName","path"]|["type","text"]' \
     "$(grep -E $'^send-receive\t' "$WORK/corpus-new" | cut -f2- | jq -c 'keys_unsorted' 2>/dev/null | sort -u | paste -sd'|' -)"
+check "suggest's object has contract/suggest-keys.txt's, in its order" "$(contract_list suggest-keys.txt | paste -sd' ' -)" \
+    "$(grep -E $'^suggest\t' "$WORK/corpus-new" | cut -f2- | grep -m1 '"items":\[{' | path_keys | grep -vx items | paste -sd' ' -)"
+check "  and every word in it is one of contract/suggest-words.txt's, or empty" "" \
+    "$(grep -E $'^suggest\t' "$WORK/corpus-new" | cut -f2- \
+        | jq -r '"for \(.for)", "source \(.source)", (.items[] | "why \(.why)")' | grep -vE ' $' | sort -u \
+        | grep -vxF -f <(contract_list suggest-words.txt))"
+check "what these cases asked it has contract/suggest-ask-keys.txt's keys" "$(contract_list suggest-ask-keys.txt | paste -sd' ' -)" \
+    "$(path_keys <<< "$ASKED" | grep -vxE 'window|items|items\[\]\.uris' | paste -sd' ' -)"
 check "installed is false with missing alone" "false missing" \
     "$(grep -vE $'^(list|agent)\t' "$WORK/corpus" | cut -f2- | jq -r 'select(.installed == false) | "false \(.state)"' 2>/dev/null | sort -u | paste -sd'|' -)"
 

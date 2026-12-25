@@ -1,15 +1,16 @@
 # Every path the jayos-bitwarden package installs, relative to /, one a line.
 # Written by hand: the package's promise of where things are, which JayOS
 # reads to find its command, and the lock-on.txt beside the contract's other
-# files, which it reads of the package installed. The two helpers, the
-# Secrets Manager's and the PIN's and the face's, and from 1.6.0 bw-ends.cjs,
-# which has bw end once it has answered, are the command's alone, found
-# beside it, and no command of JayOS's. A test,
+# files, which it reads of the package installed. The helpers, the Secrets
+# Manager's, the PIN's and the face's and from 1.6.0 suggest's, and from 1.6.0
+# bw-ends.cjs, which has bw end once it has answered, are the command's alone,
+# found beside it, and no command of JayOS's. A test,
 # tests/shell/test-packaging.sh, runs packaging/steps.sh's package verb and
 # holds what it installs to this list exactly, both ways.
 usr/bin/jayos-bitwarden
 usr/lib/jayos-bitwarden/bw-ends.cjs
 usr/lib/jayos-bitwarden/jayos-bitwarden-sm
+usr/lib/jayos-bitwarden/jayos-bitwarden-suggest
 usr/lib/jayos-bitwarden/jayos-bitwarden-unlock
 usr/share/jayos-bitwarden/contract/README.md
 usr/share/jayos-bitwarden/contract/VERSION
@@ -29,6 +30,9 @@ usr/share/jayos-bitwarden/contract/sm-item-keys.txt
 usr/share/jayos-bitwarden/contract/sm-status-keys.txt
 usr/share/jayos-bitwarden/contract/status-keys.txt
 usr/share/jayos-bitwarden/contract/steps.txt
+usr/share/jayos-bitwarden/contract/suggest-ask-keys.txt
+usr/share/jayos-bitwarden/contract/suggest-keys.txt
+usr/share/jayos-bitwarden/contract/suggest-words.txt
 usr/share/jayos-bitwarden/contract/totp-keys.txt
 usr/share/jayos-bitwarden/contract/trash-keys.txt
 usr/share/jayos-bitwarden/contract/verbs.txt

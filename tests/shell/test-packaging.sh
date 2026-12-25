@@ -86,6 +86,8 @@ check "and the Secrets Manager helper's, in sm/Cargo.toml" "$VERSION" \
     "$(sed -n '/^\[package\]/,/^\[/{s/^version = "\(.*\)"$/\1/p;}' "$SM/Cargo.toml")"
 check "and the unlock helper's, in sm/unlock/Cargo.toml" "$VERSION" \
     "$(sed -n '/^\[package\]/,/^\[/{s/^version = "\(.*\)"$/\1/p;}' "$SM/unlock/Cargo.toml")"
+check "and the suggestion helper's, in sm/suggest/Cargo.toml" "$VERSION" \
+    "$(sed -n '/^\[package\]/,/^\[/{s/^version = "\(.*\)"$/\1/p;}' "$SM/suggest/Cargo.toml")"
 check "which \`jayos-bitwarden version\` prints" "$VERSION" \
     "$(env -i HOME="$WORK" PATH="/usr/bin:/bin" XDG_RUNTIME_DIR="$WORK" bash "$CLI" version 2>&1)"
 
@@ -105,6 +107,8 @@ cp "$SM/Cargo.toml" "$SM/Cargo.lock" "$TREE/sm/"
 cp -R "$SM/src" "$TREE/sm/"
 mkdir -p "$TREE/sm/unlock"
 cp -R "$SM/unlock/Cargo.toml" "$SM/unlock/src" "$TREE/sm/unlock/"
+mkdir -p "$TREE/sm/suggest"
+cp -R "$SM/suggest/Cargo.toml" "$SM/suggest/src" "$TREE/sm/suggest/"
 
 # path_without <command>...: a directory of links to every program on PATH
 # but those named, printed, for a PATH on which they are not found wherever
@@ -127,7 +131,7 @@ path_without() {
 # A cargo and a rustc that write down what they were asked and in what
 # environment, and a build that leaves a program where cargo would.
 # CARGO_FAIL makes cargo fail, CARGO_EMPTY build nothing, and CARGO_NO_UNLOCK
-# build the Secrets Manager's helper alone.
+# and CARGO_NO_SUGGEST build every helper but that one.
 CARGO_BIN="$WORK/cargo-bin"
 mkdir -p "$CARGO_BIN"
 cat > "$CARGO_BIN/cargo" <<STUB
@@ -142,6 +146,10 @@ if [[ "\$1" == build && -z "\${CARGO_EMPTY:-}" ]]; then
         printf '#!/bin/sh\\necho unlock\\n' > "\$CARGO_TARGET_DIR/release/jayos-bitwarden-unlock"
         chmod 755 "\$CARGO_TARGET_DIR/release/jayos-bitwarden-unlock"
     fi
+    if [[ -z "\${CARGO_NO_SUGGEST:-}" ]]; then
+        printf '#!/bin/sh\\necho suggest\\n' > "\$CARGO_TARGET_DIR/release/jayos-bitwarden-suggest"
+        chmod 755 "\$CARGO_TARGET_DIR/release/jayos-bitwarden-suggest"
+    fi
 fi
 exit 0
 STUB
@@ -149,11 +157,12 @@ printf '#!/usr/bin/env bash\nprintf "rustc 1.100.1\\nhost: x86_64-unknown-linux-
 chmod +x "$CARGO_BIN/cargo" "$CARGO_BIN/rustc"
 WITH_CARGO="$CARGO_BIN:$PATH"
 cargo_calls() { paste -sd'#' "$WORK/cargo.calls" 2>/dev/null; }
-# A helper as build leaves it, for the package cases before the build's.
+# The helpers as build leaves them, for the package cases before the build's.
 mkdir -p "$TREE/sm/target/release"
 printf '#!/bin/sh\necho built\n' > "$TREE/sm/target/release/jayos-bitwarden-sm"
 printf '#!/bin/sh\necho unlock built\n' > "$TREE/sm/target/release/jayos-bitwarden-unlock"
-chmod 755 "$TREE/sm/target/release/jayos-bitwarden-sm" "$TREE/sm/target/release/jayos-bitwarden-unlock"
+printf '#!/bin/sh\necho suggest built\n' > "$TREE/sm/target/release/jayos-bitwarden-suggest"
+chmod 755 "$TREE"/sm/target/release/jayos-bitwarden-{sm,unlock,suggest}
 
 PKG="$WORK/pkg"
 OUT=$(bash "$TREE/packaging/steps.sh" package "$PKG" 2>&1); ST=$?
@@ -165,7 +174,7 @@ EXTRA=$(comm -13 <(printf '%s\n' "$WANT") <(printf '%s\n' "$GOT"))
 MISSING=$(comm -23 <(printf '%s\n' "$WANT") <(printf '%s\n' "$GOT"))
 [[ -n "$EXTRA" ]] && printf '         installed, not listed: %s\n' "${EXTRA//$'\n'/ }"
 [[ -n "$MISSING" ]] && printf '         listed, not installed: %s\n' "${MISSING//$'\n'/ }"
-check "the command and the two helpers are 755, everything else 644" "755|755 755|" \
+check "the command and the three helpers are 755, everything else 644" "755|755 755 755|" \
     "$(stat -c %a "$PKG"/usr/bin/* | paste -sd' ' -)|$(stat -c %a "$PKG"/usr/lib/jayos-bitwarden/jayos-* | paste -sd' ' -)|$(cd "$PKG" && find . -type f ! -path './usr/bin/*' ! -path './usr/lib/jayos-bitwarden/jayos-*' ! -perm 644 | paste -sd' ' -)"
 check "bw-ends.cjs installed is the tree's, byte for byte, beside the helpers" "same" \
     "$(cmp -s "$ENDS" "$PKG/usr/lib/jayos-bitwarden/bw-ends.cjs" && echo same || echo changed)"
@@ -198,6 +207,13 @@ OUT=$(bash "$TREE/packaging/steps.sh" package "$WORK/pkg-nounlock" 2>&1); ST=$?
 check "package with no unlock helper built: refused" 1 "$ST"
 says "saying to build first" "no sm/target/release/jayos-bitwarden-unlock to install; run steps.sh build first" "$OUT"
 mv "$WORK/unlock.away" "$TREE/sm/target/release/jayos-bitwarden-unlock"
+check "and so is the suggestion helper" "same" \
+    "$(cmp -s "$TREE/sm/target/release/jayos-bitwarden-suggest" "$PKG/usr/lib/jayos-bitwarden/jayos-bitwarden-suggest" && echo same || echo changed)"
+mv "$TREE/sm/target/release/jayos-bitwarden-suggest" "$WORK/suggest.away"
+OUT=$(bash "$TREE/packaging/steps.sh" package "$WORK/pkg-nosuggest" 2>&1); ST=$?
+check "package with no suggestion helper built: refused" 1 "$ST"
+says "saying to build first" "no sm/target/release/jayos-bitwarden-suggest to install; run steps.sh build first" "$OUT"
+mv "$WORK/suggest.away" "$TREE/sm/target/release/jayos-bitwarden-suggest"
 check "the contract it installs lists itself: files.txt names every file in contract/" "" \
     "$(cd "$ROOT/contract" && for f in *; do grep -qxF "usr/share/jayos-bitwarden/contract/$f" "$FILES" || echo "$f"; done)"
 check "and the contract installed is the tree's, byte for byte" "" \
@@ -242,12 +258,16 @@ OUT=$(CARGO_TARGET_DIR="$WORK/elsewhere" RUSTUP_TOOLCHAIN=1.100.1 PATH="$WITH_CA
 check "build: the command parses and the helper builds, so exit 0" "0|" "$ST|$OUT"
 check "  cargo build --frozen --release, into the tree's sm/target whatever CARGO_TARGET_DIR the caller had, on the toolchain asked for" \
     "build --frozen --release --manifest-path $TREE/sm/Cargo.toml|$TREE/sm/target|1.100.1" "$(cargo_calls)"
-check "  leaving the two programs package installs" "yes|yes" \
-    "$([[ -x "$TREE/sm/target/release/jayos-bitwarden-sm" ]] && echo yes)|$([[ -x "$TREE/sm/target/release/jayos-bitwarden-unlock" ]] && echo yes)"
+check "  leaving the three programs package installs" "yes yes yes" \
+    "$(for f in sm unlock suggest; do [[ -x "$TREE/sm/target/release/jayos-bitwarden-$f" ]] && echo yes || echo no; done | paste -sd' ' -)"
 rm -f "$TREE/sm/target/release/jayos-bitwarden-unlock"
 OUT=$(CARGO_NO_UNLOCK=1 PATH="$WITH_CARGO" bash "$TREE/packaging/steps.sh" build 2>&1); ST=$?
 check "  a cargo that built the Secrets Manager's helper and not the unlock helper: refused" "1|1" \
     "$ST|$(grep -c 'cargo built no sm/target/release/jayos-bitwarden-unlock' <<< "$OUT")"
+rm -f "$TREE/sm/target/release/jayos-bitwarden-suggest"
+OUT=$(CARGO_NO_SUGGEST=1 PATH="$WITH_CARGO" bash "$TREE/packaging/steps.sh" build 2>&1); ST=$?
+check "  nor one that built those two and not the suggestion helper" "1|1" \
+    "$ST|$(grep -c 'cargo built no sm/target/release/jayos-bitwarden-suggest' <<< "$OUT")"
 OUT=$(CARGO_FAIL=1 PATH="$WITH_CARGO" bash "$TREE/packaging/steps.sh" build 2>&1); ST=$?
 check "a helper that does not build: refused" "1|1" "$ST|$(grep -c 'the Secrets Manager helper did not build' <<< "$OUT")"
 rm -f "$TREE/sm/target/release/jayos-bitwarden-sm"
@@ -360,13 +380,14 @@ echo
 echo "depends and optdepends, against what the command runs"
 # Each a list of words, so that " $DEPENDS " can be asked for " <package> ".
 DEPENDS=$(recipe_array depends | paste -sd' ' -)
-# The packages depends names for the helpers' libraries and the authorities
-# the Secrets Manager's trusts a server through, which no tour of the
-# command's verbs runs: tools/check.sh holds the programs built to linking
-# glibc's and gcc-libs' libraries, and the unlock helper pam's libpam.so.0
-# besides, through readelf, and sm/tests/server.rs runs the first with no
-# authorities.
-LINKED="glibc gcc-libs pam ca-certificates"
+# The packages depends names for the helpers' libraries, the authorities the
+# Secrets Manager's trusts a server through and the list of sites the
+# suggestion helper reads, which no tour of the command's verbs runs:
+# tools/check.sh holds the programs built to linking glibc's and gcc-libs'
+# libraries, and the unlock helper pam's libpam.so.0 besides, through readelf,
+# sm/tests/server.rs runs the first with no authorities, and
+# sm/suggest/src/suffix.rs names publicsuffix-list's one file.
+LINKED="glibc gcc-libs pam ca-certificates publicsuffix-list"
 OPTIONAL=$(recipe_array optdepends | sed 's/:.*//' | paste -sd' ' -)
 
 # The commands each package provides that a script might run, on Arch. Not
@@ -555,6 +576,9 @@ case "${1:-}" in
 esac
 EOF
 chmod 755 "$TOUR/usr/lib/jayos-bitwarden/jayos-bitwarden-unlock"
+# And suggest's, answering that nothing is known of the window.
+printf '#!/bin/bash\nIFS= read -r -d "" ask || true\necho "{\\"for\\":\\"\\",\\"items\\":[]}"\n' > "$TOUR/usr/lib/jayos-bitwarden/jayos-bitwarden-suggest"
+chmod 755 "$TOUR/usr/lib/jayos-bitwarden/jayos-bitwarden-suggest"
 tour() {
     local input="$1"
     shift
@@ -576,6 +600,7 @@ every_verb() {
     tour $'pw\n' unlock
     printf '%s\n' "$TOUR_PUB" > "$TOUR/home/.ssh/authorized_keys"
     tour "" list
+    tour '{"window":{"pid":1}}' suggest
     tour "" copy ssh-1 password
     tour "" copy ssh-1 publickey
     tour "" totp ssh-1
@@ -678,6 +703,7 @@ else
     check "  and each of 1.4.0's verbs: the PIN's, folders, organisations, the trash, attachments and Send" \
         "pin|folders|folder|collections|shared|restored|attached|saved|sends|send|text|received" \
         "$(tour_said pin out '\{"installed":true,"state":"unlocked","pinSet":true,"pin":true,.*')|$(tour_said folders out '\[\{"id":"fold-1","name":"Work"\}\]')|$(tour_said folder out '\{"id":"fold-2"\}')|$(tour_said collections out '\[\{"id":"col-1","name":"Ops","organizationId":"org-1"\}\]')|$(tour_said shared out 'shared')|$(tour_said restored out 'restored')|$(tour_said attached out '\{"id":"att-1"\}')|$(tour_said saved out 'saved')|$(tour_said sends out '\[\{"id":"s-1",.*"fileName":""\}\]')|$(tour_said send out '\{"id":"s-1","accessUrl":"https://send.example.org/#a/k"\}')|$(tour_said text out 't3xt')|$(tour_said received out '\{"type":"text","text":"r3ceived"\}')"
+    check "  and 1.6.0's suggest" "suggest" "$(tour_said suggest out '\{"for":"","items":\[\]\}')"
     if command -v ssh-keygen >/dev/null 2>&1; then
         check "  and ssh-create and ssh-import, through the machine's ssh-keygen" "2" \
             "$(grep -c '^{"id":"new-1","publicKey":"ssh-ed25519 ' "$TOUR/out")"
@@ -688,7 +714,7 @@ else
         "$(while IFS= read -r c; do
                [[ " $DEPENDS $OPTIONAL " == *" ${OWNER[$c]:-none} "* ]] || printf '%s ' "$c"
            done <<<"$RAN")"
-    check "the packages depends names that the command does not run are the helper's libraries and authorities alone" "$LINKED" \
+    check "the packages depends names that the command does not run are the helpers' libraries, authorities and list alone" "$LINKED" \
         "$(for p in $DEPENDS; do [[ -n "${PROVIDES[$p]:-}" ]] || printf '%s\n' "$p"; done | paste -sd' ' -)"
     check "and every other package depends names gave it a command it ran" "" \
         "$(for p in $DEPENDS; do

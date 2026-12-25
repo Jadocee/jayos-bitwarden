@@ -10,7 +10,7 @@
 # is missing, or jq, which runs ITEM_VIEW -- which is not the same answer as
 # "current".
 #
-# Eighteen files are made here, from the code and never by hand: a contract
+# Twenty-one files are made here, from the code and never by hand: a contract
 # written by hand beside the code would be a second description of it, and the
 # two would drift. verbs.txt from the dispatch of src/jayos-bitwarden;
 # status-keys.txt from the objects its JSON verbs print, status's own first,
@@ -35,7 +35,10 @@
 # socket, and from 1.4.0 the PIN's record, count and sealed session, the
 # mark that bw may hold the vault's key and the Downloads a Send is saved
 # into; lock-on.txt from the words the command takes for BW_LOCK_ON,
-# LOCK_ON_WORDS; and steps.txt from packaging/steps.sh's dispatch.
+# LOCK_ON_WORDS; steps.txt from packaging/steps.sh's dispatch; and
+# suggest-ask-keys.txt, suggest-keys.txt and suggest-words.txt from the types
+# of sm/suggest/src/rule.rs, the helper suggest hands its stdin to: what is
+# asked, what is answered, and the words an answer is made of.
 #
 # files.txt is the other kind: a promise, written by hand, of where the
 # package puts things, which JayOS reads to know where the command is.
@@ -52,9 +55,10 @@ set -uo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CLI="$ROOT/src/jayos-bitwarden"
 STEPS="$ROOT/packaging/steps.sh"
+RULE="$ROOT/sm/suggest/src/rule.rs"
 OUT="$ROOT/contract"
 
-for f in "$CLI" "$STEPS"; do
+for f in "$CLI" "$STEPS" "$RULE"; do
     [[ -r "$f" ]] || { echo "contract not exercised: cannot read ${f#"$ROOT"/}" >&2; exit 2; }
 done
 command -v jq >/dev/null 2>&1 || { echo "contract not exercised: jq is not installed" >&2; exit 2; }
@@ -274,9 +278,38 @@ lock_on_words() { # lock_on_words <code>
     sed -n -E 's/^LOCK_ON_WORDS=\(([a-z ]+)\)$/\1/p' <<<"$1" | tr ' ' '\n' | grep -v '^$'
 }
 
+# The keys of a Rust struct as serde reads or writes them, as paths, in its
+# own order: a field that is another struct of the file, or a list of one, as
+# the paths under it, items[].uris[].match.
+rust_paths() { # rust_paths <code> <struct> [<prefix>]
+    local text=$1 prefix=${3:-} name type of
+    while read -r name type; do
+        of=$(sed -E 's/^(Vec|Option)<(.*)>$/\2/' <<<"$type")
+        if grep -q "^pub struct $of {\$" <<<"$text"; then
+            [[ "$type" == Vec\<* ]] && name+='[]'
+            rust_paths "$text" "$of" "$prefix$name."
+        else
+            printf '%s%s\n' "$prefix" "$name"
+        fi
+    done < <(sed -n "/^pub struct $2 {\$/,/^}\$/p" <<<"$text" | awk '
+        match($0, /rename = "[^"]+"/) { name = substr($0, RSTART + 10, RLENGTH - 11) }
+        /^    pub [a-z_]+: .*,$/ {
+            field = $2; sub(/:$/, "", field)
+            type = $0; sub(/^    pub [a-z_]+: /, "", type); sub(/,$/, "", type); gsub(/ /, "", type)
+            print (name != "" ? name : field), type; name = ""
+        }')
+}
+
+# The words a Rust enum is written as, each after the key it is the value of;
+# the empty one, for nothing, left to the README.
+rust_words() { # rust_words <code> <enum> <key>
+    sed -n "/^pub enum $2 {\$/,/^}\$/p" <<<"$1" \
+        | sed -n -E "s/^    #\\[serde\\(rename = \"([a-z]+)\"\\)\\]\$/$3 \\1/p"
+}
+
 generate() { # generate <dir>
     local dir=$1 text verbs status item agent detail totp sm_status sm_item reads words steps
-    local folder organization collection send trash made received
+    local folder organization collection send trash made received rule ask_keys said words_said kind
     text=$(code "$CLI")
     verbs=$(dispatch "$text")
     [[ -n "$verbs" ]] || die "read no verbs from src/jayos-bitwarden's dispatch"
@@ -313,6 +346,15 @@ generate() { # generate <dir>
     [[ -n "$words" ]] || die "read no LOCK_ON_WORDS from src/jayos-bitwarden"
     steps=$(sed -n -E 's/^    ([a-z]+)\)[[:space:]]+step_[a-z]+.*;;$/\1/p' "$STEPS")
     [[ -n "$steps" ]] || die "read no verbs from packaging/steps.sh's dispatch"
+    rule=$(sed -E '/^[[:space:]]*\/\//d' "$RULE")
+    ask_keys=$(rust_paths "$rule" Ask)
+    [[ -n "$ask_keys" ]] || die "read no keys from Ask in sm/suggest/src/rule.rs"
+    said=$(rust_paths "$rule" Answer)
+    [[ -n "$said" ]] || die "read no keys from Answer in sm/suggest/src/rule.rs"
+    words_said=$(rust_words "$rule" For for; rust_words "$rule" Source source; rust_words "$rule" Why why)
+    for kind in for source why; do
+        grep -q "^$kind " <<<"$words_said" || die "read no words for $kind from sm/suggest/src/rule.rs"
+    done
 
     { header "The verbs of jayos-bitwarden, in /usr/bin, in its dispatch's order; with none it runs status." \
           "src/jayos-bitwarden's dispatch"
@@ -359,6 +401,15 @@ generate() { # generate <dir>
     { header "The keys of each secret in the array \`jayos-bitwarden sm-list\` prints, in the order it prints them: never a value." \
           "the jq program of sm-list's arm in src/jayos-bitwarden"
       printf '%s\n' "$sm_item"; } > "$dir/sm-item-keys.txt"
+    { header "The keys of the object \`jayos-bitwarden suggest\` reads on stdin, as paths: the window in front, the items as list prints them, by their id and uris, and learned, an item's id for each key an answer's learn gave before." \
+          "Ask in sm/suggest/src/rule.rs"
+      printf '%s\n' "$ask_keys"; } > "$dir/suggest-ask-keys.txt"
+    { header "The keys of the object \`jayos-bitwarden suggest\` prints, as paths, in the order it prints them." \
+          "Answer in sm/suggest/src/rule.rs"
+      printf '%s\n' "$said"; } > "$dir/suggest-keys.txt"
+    { header "The words in what \`jayos-bitwarden suggest\` prints, one a line after the key it is the value of. for and source are empty where nothing is known." \
+          "For, Source and Why in sm/suggest/src/rule.rs"
+      printf '%s\n' "$words_said"; } > "$dir/suggest-words.txt"
     { header "What jayos-bitwarden reads and writes, one a line as <kind> <what>: env, a variable it reads; writes, a file or directory of its own, which it reads back too; reads, one it only reads." \
           "src/jayos-bitwarden"
       printf '%s\n' "# \$RUN is \$XDG_RUNTIME_DIR/quickshell, the runtime directory found in JayOS's paths.sh's three"
@@ -401,7 +452,14 @@ generate() { # generate <dir>
       printf '%s\n' "# an offline key where there is none. Whether the server can be reached is asked of curl,"
       printf '%s\n' "# which reads its proxy from the environment as it always does; it reads no ~/.curlrc."
       printf '%s\n' "# From 1.6.0: NODE_OPTIONS, where bw is a script for node, is handed on to it with"
-      printf '%s\n' "# --require of the package's own bw-ends.cjs ahead of what it held."
+      printf '%s\n' "# --require of the package's own bw-ends.cjs ahead of what it held. suggest makes no file"
+      printf '%s\n' "# and no directory, and its helper reads: bw's data file, data.json in"
+      printf '%s\n' "# \$BITWARDENCLI_APPDATA_DIR, or in Bitwarden CLI/ under \$XDG_CONFIG_HOME, or ~/.config, and"
+      printf '%s\n' "# of it the domains held equal alone; publicsuffix-list's list; the /proc entry of the"
+      printf '%s\n' "# process it is given; where that is a Firefox, or one built from it, two files of the"
+      printf '%s\n' "# profile it holds open, sessionstore-backups/recovery.jsonlz4 and places.sqlite, with the"
+      printf '%s\n' "# latter's log; and where accessibility is on already, the accessibility bus, whose address"
+      printf '%s\n' "# it asks of the bus DBUS_SESSION_BUS_ADDRESS names."
       printf '%s\n' "$reads"; } > "$dir/runtime.txt"
     { header "The words jayos-bitwarden takes for BW_LOCK_ON, when the vault locks by itself, the first the default, which any other word is read as." \
           "LOCK_ON_WORDS in src/jayos-bitwarden"
@@ -419,7 +477,7 @@ generate "$WORK/new"
 
 if [[ "${1:-}" == --write ]]; then
     cp "$WORK/new"/*.txt "$OUT/" || die "could not write contract/"
-    echo "  contract/: verbs.txt, status-keys.txt, item-keys.txt, agent-keys.txt, item-detail-keys.txt, folder-keys.txt, organization-keys.txt, collection-keys.txt, send-keys.txt, trash-keys.txt, send-made-keys.txt, send-received-keys.txt, totp-keys.txt, sm-status-keys.txt, sm-item-keys.txt, runtime.txt, lock-on.txt and steps.txt rewritten"
+    echo "  contract/: verbs.txt, status-keys.txt, item-keys.txt, agent-keys.txt, item-detail-keys.txt, folder-keys.txt, organization-keys.txt, collection-keys.txt, send-keys.txt, trash-keys.txt, send-made-keys.txt, send-received-keys.txt, totp-keys.txt, sm-status-keys.txt, sm-item-keys.txt, runtime.txt, lock-on.txt, suggest-ask-keys.txt, suggest-keys.txt, suggest-words.txt and steps.txt rewritten"
     exit 0
 fi
 [[ -z "${1:-}" ]] || { echo "usage: tools/contract.sh [--write]" >&2; exit 2; }

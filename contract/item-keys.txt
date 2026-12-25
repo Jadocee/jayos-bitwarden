@@ -17,3 +17,4 @@ organizationId
 collectionIds
 attachments
 pending
+uris

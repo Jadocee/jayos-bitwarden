@@ -18,7 +18,7 @@
 # tools/check.sh, whose shape this is.
 #
 # What runs: every script's syntax, ShellCheck over every script, the contract
-# against the code, the two helpers' format, lints, tests,
+# against the code, the three helpers' format, lints, tests,
 # licences and libraries, and then every tests/shell/test-*.sh over this
 # tree's command. tools/release.sh runs this over a
 # worktree of the commit it is asked to tag, and the release workflow runs it
@@ -170,11 +170,11 @@ run "contract" bash tools/contract.sh
 
 # ── the helpers ──────────────────────────────────────────────────────────────
 #
-# sm/, the one compiled part, a workspace of two programs -- the Secrets
-# Manager's helper and, in sm/unlock/, the PIN's and the face's -- whose
-# default members are both, so that each cargo command below covers the two:
-# formatted as its rustfmt.toml says, clean under
-# Clippy with every warning an error, its tests passing in both profiles --
+# sm/, the one compiled part, a workspace of three programs -- the Secrets
+# Manager's helper and, in sm/unlock/, the PIN's and the face's, and in
+# sm/suggest/, suggest's -- whose default members are all three, so that each
+# cargo command below covers every one: formatted as its rustfmt.toml says,
+# clean under Clippy with every warning an error, its tests passing in both profiles --
 # the debug build's against a server of the tests' own over http, which a
 # release build refuses, and the release build's that refusal -- and two
 # things the
@@ -214,7 +214,7 @@ sm_helper() {
         return 0
     fi
     local allowed='libc\.so\.6|libm\.so\.6|libgcc_s\.so\.1|ld-linux-[a-z0-9-]+\.so\.[0-9]+'
-    for bin in sm/target/release/jayos-bitwarden-sm sm/target/release/jayos-bitwarden-unlock; do
+    for bin in sm/target/release/jayos-bitwarden-{sm,unlock,suggest}; do
         needed=$(readelf -d "$bin" | sed -n 's/.*(NEEDED).*\[\(.*\)\]$/\1/p' | sort | paste -sd' ' -)
         [[ -n "$needed" ]] || { echo "  readelf found no library $bin links; nothing was examined"; return 2; }
         if [[ "$bin" == *-unlock ]]; then

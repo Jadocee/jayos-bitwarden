@@ -17,4 +17,5 @@ organizationId
 collectionIds
 attachments
 pending
+uris
 deletedDate
