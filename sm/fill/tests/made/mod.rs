@@ -33,6 +33,9 @@ pub const NAME: &str = "somebody-4e7a";
 pub const LOGIN: &str = "11111111-2222-4333-8444-555555555555";
 pub const OTHER: &str = "99999999-2222-4333-8444-555555555555";
 
+/// The margin of a tiled window's, as Firefox and Zen both have it.
+pub const TILED: [i32; 2] = [20, 20];
+
 pub const SEEN: u64 = 1 << 7 | 1 << 8 | 1 << 11 | 1 << 25 | 1 << 30;
 pub const FOCUSED: u64 = 1 << 12;
 const ROOT: &str = "/org/a11y/atspi/accessible/root";
@@ -82,6 +85,9 @@ pub struct Page {
     pub hung: bool,
     /// How long going through a page takes it.
     pub slow: Duration,
+    /// How far before its window what it draws on begins, which it counts
+    /// every place from.
+    pub margin: [i32; 2],
     /// What the browser was told it is called.
     pub me: String,
 }
@@ -89,7 +95,7 @@ pub struct Page {
 impl Page {
     /// A sign-in at `address` in a window titled `title`.
     pub fn signin(title: &str, address: &str) -> Self {
-        let mut page = Self::default();
+        let mut page = Self { margin: TILED, ..Self::default() };
         page.window("w", title);
         page.document("d", "w", address);
         page.form("d");
@@ -105,7 +111,9 @@ impl Page {
     }
 
     pub fn window(&mut self, path: &str, title: &str) {
-        self.add(path, "root", 23).name = title.into();
+        let window = self.add(path, "root", 23);
+        window.name = title.into();
+        window.place = [0, 0, 800, 600];
     }
 
     pub fn document(&mut self, path: &str, within: &str, address: &str) {
@@ -195,7 +203,10 @@ impl Page {
             ("GetState", _) => {
                 Values::default().numbers(&[one.states as u32, (one.states >> 32) as u32])
             }
-            ("GetExtents", _) => Values::default().place(one.place),
+            ("GetExtents", _) => {
+                let ([x, y, wide, high], [left, top]) = (one.place, self.margin);
+                Values::default().place([x + left, y + top, wide, high])
+            }
             ("GetText", _) => {
                 let bullets = "\u{2022}".repeat(one.text.chars().count());
                 Values::default().text(if one.kind == 40 { &bullets } else { &one.text })

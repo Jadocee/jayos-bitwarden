@@ -5,7 +5,7 @@ mod made;
 
 use std::time::Duration;
 
-use made::{LOGIN, Made, OTHER, Page, SEEN, login, open, show};
+use made::{LOGIN, Made, OTHER, Page, SEEN, TILED, login, open, show};
 use serde_json::json;
 
 const BANK: &str = "https://bank.test/login";
@@ -323,6 +323,42 @@ fn an_offer_outlasts_the_focus_and_says_so() {
     let last = made.offer();
     assert_eq!((&last["number"], &last["focus"]), (&first["number"], &json!(true)));
     assert_eq!(last["field"], json!([1100, 250, 300, 30]));
+}
+
+/// What a browser draws on begins before its window does, by as much as it
+/// keeps around that one, and it counts every place from there: a tiled one,
+/// a floating one with its shadow, and one that fills the screen.
+#[test]
+fn a_field_is_where_it_is_drawn_whatever_is_kept_around_the_window() {
+    for margin in [TILED, [26, 23], [0, 0]] {
+        let mut made = Made::new();
+        made.begin();
+        let mut page = Page::signin(FIREFOX, BANK);
+        page.margin = margin;
+        let browser = show(&made, FIREFOX, page);
+        let offer = made.offer();
+        assert_eq!(offer["field"], json!([1100, 310, 300, 30]), "{margin:?}");
+        assert_eq!(offer["window"], json!([1000, 50, 800, 600]), "{margin:?}");
+        // At the window's very edge it is whole within it, and past it is not.
+        browser.change(|page| page.at("x").place = [500, 570, 300, 30]);
+        assert_eq!(made.offer()["field"], json!([1500, 620, 300, 30]), "{margin:?}");
+        browser.change(|page| page.at("x").place = [500, 571, 300, 30]);
+        assert!(made.no_offer(), "{margin:?}: {:?}", made.said);
+    }
+}
+
+/// A window that does not say yet where it is has nothing in it that a pill
+/// could be put beside.
+#[test]
+fn a_window_with_no_place_yet_is_waited_for() {
+    let mut made = Made::new();
+    made.begin();
+    let mut page = Page::signin(FIREFOX, BANK);
+    page.at("w").place = [-21, -21, -1, -1];
+    let browser = show(&made, FIREFOX, page);
+    assert!(made.no_offer(), "{:?}", made.said);
+    browser.change(|page| page.at("w").place = [0, 0, 800, 600]);
+    assert_eq!(made.offer()["field"], json!([1100, 310, 300, 30]));
 }
 
 /// While a page is still being put together its field is here and then there,

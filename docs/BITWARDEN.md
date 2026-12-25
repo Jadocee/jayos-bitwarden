@@ -923,7 +923,11 @@ waiting: the fill is a second press, once there is an offer with a login in it.
 
 **An offer says as much as is drawn**: a number, the browser, the page's host,
 which logins and whether each has saved that very host, and where the field and
-its window are.
+its window are. A browser counts a field's place from the corner of what it
+draws on, which begins before its window does by the margin it keeps around that
+one, so its window is asked for its own place by the same count and the field's
+is taken from there. **Run**, in Firefox and Zen: a margin of 20 by 20 tiled, 26
+by 23 floating and none in full screen, the same at a scale of 1, 1.5 and 2.
 
 ### Whose page it is
 

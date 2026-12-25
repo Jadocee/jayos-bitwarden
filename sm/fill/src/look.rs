@@ -86,7 +86,7 @@ impl SignIn {
 pub struct Field {
     pub kind: u64,
     pub states: u64,
-    /// Where it is in its window, and how large.
+    /// Where it is in its window as that is drawn, and how large.
     pub place: [i32; 4],
     /// How many characters it holds.
     pub long: i32,
@@ -392,6 +392,7 @@ pub fn breath(browser: &Browser, signin: &SignIn, leave: Leave, by: Instant) -> 
     }
     let page = ask.len();
     ask.push(property(signin.window(), OBJECT, "Name"));
+    ask.push(extents(signin.window()));
     ask.extend(signin.documents.iter().map(|at| address(at)));
     let fields = ask.len();
     if let Some(name) = &signin.name {
@@ -408,36 +409,59 @@ pub fn breath(browser: &Browser, signin: &SignIn, leave: Leave, by: Instant) -> 
         seen.others = objects(browser, others)?;
         seen.within = within.iter().map(|at| browser.own(first(at)?)).collect::<Option<_>>()?;
     }
-    seen.pages = said[page + 1..fields].iter().map(text).collect::<Option<_>>()?;
+    let window = four(&said[page + 1])?;
+    seen.pages = said[page + 2..fields].iter().map(text).collect::<Option<_>>()?;
     let mut fields = &said[fields..];
     if signin.name.is_some() {
-        seen.name = Some(field(&fields[..ABOUT])?);
+        seen.name = Some(field(&fields[..ABOUT], window)?);
         seen.named = text(&fields[ABOUT])?;
         fields = &fields[ABOUT + 1..];
     }
-    seen.password = field(fields)?;
+    seen.password = field(fields, window)?;
     Some(seen)
 }
 
 /// How many questions there are about a field.
 const ABOUT: usize = 4;
 
-fn about(ask: &mut Vec<Question>, path: &str) {
+fn extents(path: &str) -> Question {
     let of_the_window = Values::default().number(1);
+    question(path, PLACE, "GetExtents", of_the_window)
+}
+
+fn about(ask: &mut Vec<Question>, path: &str) {
     ask.push(property(path, TEXT, "CharacterCount"));
-    ask.push(question(path, PLACE, "GetExtents", of_the_window));
+    ask.push(extents(path));
     ask.push(question(path, OBJECT, "GetState", Values::default()));
     ask.push(question(path, OBJECT, "GetRole", Values::default()));
 }
 
-fn field(said: &[Said]) -> Option<Field> {
+fn four(place: &Said) -> Option<[i32; 4]> {
+    let four: Vec<i32> = first(place)?.items().iter().map(whole).collect::<Option<_>>()?;
+    four.try_into().ok()
+}
+
+/// Where something is in `window` as the window is drawn, and how large.
+///
+/// A browser counts from the corner of what it draws on, and that begins
+/// before its window does: a tiled one keeps 20 to each side for the pointer
+/// to resize it by, and a floating one has its shadow there. The window says
+/// where it begins itself, by the same count. Where it does not yet, nothing
+/// in it has a place.
+fn drawn([x, y, wide, high]: [i32; 4], window: [i32; 4]) -> [i32; 4] {
+    if window[2] < 1 || window[3] < 1 {
+        return [0; 4];
+    }
+    [x - window[0], y - window[1], wide, high]
+}
+
+fn field(said: &[Said], window: [i32; 4]) -> Option<Field> {
     let [long, place, states, kind] = said else { return None };
-    let place: Vec<i32> = first(place)?.items().iter().map(whole).collect::<Option<_>>()?;
     let [low, high] = first(states)?.items() else { return None };
     Some(Field {
         kind: first(kind)?.number()?,
         states: low.number()? | high.number()? << 32,
-        place: place.try_into().ok()?,
+        place: drawn(four(place)?, window),
         long: whole(first(long)?)?,
     })
 }
