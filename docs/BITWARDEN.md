@@ -918,7 +918,9 @@ through a page sooner than a hundred times as long as it last took, so on no
 page has it more than a hundredth of the browser's time for that. It asks
 nothing while another program is in front, while the vault holds nothing for the
 page's domain, or while the shell has said that nothing is to be offered: with
-the screen locked, shared or recorded.
+the screen locked, shared or recorded. An answer of more than a mebibyte is let
+go as it comes and counts as none, since a page can make its title as long as it
+likes, and the browser stays.
 
 **A browser opens no window until its accessibility bus has answered it**, so a
 helper that hung would be a browser that does not start. The thread that answers

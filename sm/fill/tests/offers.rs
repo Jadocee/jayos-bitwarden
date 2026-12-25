@@ -261,6 +261,25 @@ fn the_browsers_other_windows_are_let_be() {
     made.offer();
 }
 
+/// How long a window's name is, is for the page in it to say: one of a length
+/// that nothing here would keep, in another window, ends nothing.
+#[test]
+fn a_name_too_long_to_read_is_no_name_and_the_browser_stays() {
+    let mut made = Made::new();
+    made.begin();
+    let mut page = Page::signin(FIREFOX, BANK);
+    page.window("other", &"a".repeat(2 * 1024 * 1024));
+    let browser = show(&made, FIREFOX, page);
+    made.offer();
+    // And once there is an offer, an answer about the very field that is.
+    browser.change(|page| page.at("w").name = "a".repeat(2 * 1024 * 1024));
+    let over = made.wait_for(|said| said.get("offer").is_some());
+    assert!(over["offer"].is_null());
+    browser.change(|page| page.at("w").name = FIREFOX.into());
+    made.offer();
+    assert!(!made.said.iter().any(|said| said["browsers"] == json!([])), "{:?}", made.said);
+}
+
 #[test]
 fn while_the_shell_is_quiet_nothing_is_asked_and_nothing_offered() {
     let mut made = Made::new();

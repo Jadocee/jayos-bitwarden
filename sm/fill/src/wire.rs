@@ -20,8 +20,11 @@ pub const SIGNAL: u8 = 4;
 
 /// The flag on a call that wants no answer.
 const NO_ANSWER: u8 = 1;
-/// The most one message may be. The longest asked for is the fields of a page.
+/// The most of one message that is kept. The longest asked for is the fields of
+/// a page.
 const MOST: usize = 1024 * 1024;
+/// The most a message may be at all, by D-Bus.
+const LONGEST: usize = 128 * 1024 * 1024;
 /// The longest line of the signing in, and the most of them.
 const LINE: usize = 512;
 const LINES: usize = 32;
@@ -297,13 +300,21 @@ pub struct Message {
 }
 
 impl Message {
-    /// Its values, or None where they are not what it says they are.
+    /// Its values, or None where they are not what it says they are, as those
+    /// of a body that was too long to keep are not.
     pub fn values(&self) -> Option<Vec<Value>> {
         Reading { bytes: &self.body, at: 0, big: self.big }.all(&self.signature)
     }
 }
 
 /// The next message of `from`.
+///
+/// ONE THAT IS TOO LONG IS STILL ONE, and the next begins after it. How long
+/// an answer is can be a page's to say, whose title is its window's name, and
+/// a connection given up for that would be the last this browser makes until it
+/// is started again: any page in any window could end filling in all of them.
+/// So its body is passed over, and whoever asked is told that there was no
+/// answer.
 pub fn read(from: &mut impl Read) -> Result<Message, Gone> {
     let mut start = [0; 16];
     from.read_exact(&mut start)?;
@@ -317,12 +328,19 @@ pub fn read(from: &mut impl Read) -> Result<Message, Gone> {
         if big { u32::from_be_bytes(four) } else { u32::from_le_bytes(four) }
     };
     let (body, fields) = (number(4) as usize, number(12) as usize);
-    if body > MOST || fields > MOST {
+    // What is in the fields is the browser's own, and never long.
+    if fields > MOST || start.len() + fields.next_multiple_of(8) + body > LONGEST {
         return Err(Gone);
     }
-    let mut rest = vec![0; fields.next_multiple_of(8) + body];
+    let mut rest = vec![0; fields.next_multiple_of(8)];
     from.read_exact(&mut rest)?;
-    let body = rest.split_off(fields.next_multiple_of(8));
+    let mut kept = Vec::new();
+    if body > MOST {
+        pass_over(from, body as u64)?;
+    } else {
+        kept.resize(body, 0);
+        from.read_exact(&mut kept)?;
+    }
     // The fields are read with the sixteen bytes before them, from which
     // their alignment is counted: `(yv)` each, from the list's length on.
     let mut head = start.to_vec();
@@ -332,7 +350,7 @@ pub fn read(from: &mut impl Read) -> Result<Message, Gone> {
         kind: start[1],
         serial: number(8),
         waits: start[1] == CALL && start[2] & NO_ANSWER == 0,
-        body,
+        body: kept,
         big,
         ..Message::default()
     };
@@ -347,6 +365,12 @@ pub fn read(from: &mut impl Read) -> Result<Message, Gone> {
         }
     }
     Ok(came)
+}
+
+/// Reads as many bytes as this and keeps none of them.
+fn pass_over(from: &mut impl Read, long: u64) -> Result<(), Gone> {
+    let passed = std::io::copy(&mut from.take(long), &mut std::io::sink())?;
+    if passed == long { Ok(()) } else { Err(Gone) }
 }
 
 /// Signs in whoever is at the other end, whom the kernel has named already,
@@ -501,12 +525,61 @@ mod tests {
                 }
             }
         }
-        let long = |at: usize| {
-            let mut other = bytes(NAMED);
-            other[at..at + 4].copy_from_slice(&(MOST as u32 + 1).to_le_bytes());
-            read(&mut other.as_slice()).err()
+        // Fields that are long, however well they are written.
+        let long = call(7, &"/a".repeat(MOST), "a.b", "C", &Values::default());
+        assert_eq!(read(&mut long.as_slice()).err(), Some(Gone));
+        // And a body that is longer than D-Bus has any message be, all of it
+        // there.
+        let named = bytes(NAMED);
+        let fields = u32::from_le_bytes(named[12..16].try_into().unwrap()) as usize;
+        let room = LONGEST - 16 - fields.next_multiple_of(8);
+        for (body, passed) in [(room, true), (room + 1, false), (u32::MAX as usize, false)] {
+            let mut other = named.clone();
+            other[4..8].copy_from_slice(&(body as u32).to_le_bytes());
+            let came = read(&mut other.chain(std::io::repeat(0)));
+            assert_eq!(came.is_ok_and(|came| came.values().is_none()), passed, "{body}");
+        }
+    }
+
+    /// What there is to read, and the most of it that was asked for at once.
+    struct Pieces<'a>(&'a [u8], usize);
+
+    impl Read for Pieces<'_> {
+        fn read(&mut self, into: &mut [u8]) -> std::io::Result<usize> {
+            self.1 = self.1.max(into.len());
+            self.0.read(into)
+        }
+    }
+
+    /// The whole of it is read, so that the next is read where it begins, and
+    /// none of it is kept.
+    #[test]
+    fn a_message_too_long_to_keep_is_passed_over() {
+        let named = |long: usize| {
+            let text = Values::default().boxed(|inside| inside.text(&"a".repeat(long)));
+            answer(5, 258, &text)
         };
-        assert_eq!((long(4), long(12)), (Some(Gone), Some(Gone)));
+        // The text's four bytes of length and its nought, and the three before
+        // it that say what is in the box.
+        let around = Values::default().boxed(|inside| inside.text("")).body.len();
+        for (long, kept) in [(MOST - around, true), (MOST - around + 1, false), (3 * MOST, false)] {
+            let mut two = named(long);
+            two.extend(bytes(NAMED));
+            let mut from = Pieces(&two, 0);
+            let first = read(&mut from).unwrap();
+            assert_eq!((first.kind, first.serial, first.to), (ANSWER, 5, Some(258)), "{long}");
+            assert_eq!(first.values().is_some(), kept, "{long}");
+            assert_eq!(first.body.is_empty(), !kept, "{long}");
+            assert!(from.1 <= MOST, "{long}: {} at once", from.1);
+            let next = read(&mut from).unwrap();
+            assert_eq!(next.values().unwrap(), [Value::Text("Sign in".into())], "{long}");
+            assert!(from.0.is_empty(), "{long}");
+        }
+        // Cut short, it is none, however much of it there was.
+        let whole = named(MOST);
+        for end in [whole.len() - 1, whole.len() / 2, 200] {
+            assert_eq!(read(&mut &whole[..end]).err(), Some(Gone), "{end}");
+        }
     }
 
     /// The other end, as it signs in: read whole, and what was said to it.
