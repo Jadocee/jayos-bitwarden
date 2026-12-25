@@ -132,7 +132,35 @@ answers as they were but for the keys added at their ends, a lock that skips
 `bw lock` where a PIN or a face is armed, and `delete` refusing a word after
 the id other than `--permanent`. JayOS reads the installed package's
 `contract/verbs.txt` to know what it may offer, so that a 1.3.0 still
-installed hides the new verbs rather than failing them.
+installed hides the new verbs rather than failing them. 1.5.0 works
+offline: a verb that needs the server says at once where it cannot be
+reached, before `bw` changes anything, `status` says so in `offline`,
+`pendingKeys` and `offlineKey` after its `server`, and an SSH key made
+offline is held sealed until it is uploaded, through `ssh-discard`,
+`offline-upload`, `offline-key-forget` and `offline-key-rotate`, with
+`pending` at the end of `list`'s and `trash`'s rows, `BW_OFFLINE_KEYS`, and
+curl in depends. A minor release, the schema the same.
+
+1.6.0 adds `suggest`, which says which items belong to the window a person
+came from: a site by what the browser says of its tab, or by the browser's
+own files, or last by a title that is the page's own words, and an item by
+Bitwarden's own rules for its addresses, or by where it was copied before.
+It is a third helper of the package's own, `jayos-bitwarden-suggest`, Rust in
+`sm/suggest/` beside the others, reached with everything it is told on its
+stdin, with `contract/suggest-ask-keys.txt`, `suggest-keys.txt` and
+`suggest-words.txt` for what it is asked and answers, and
+`publicsuffix-list` joins depends for the list that says which part of a host
+is a site of its own. `list`'s and `trash`'s rows end in `uris`, every address
+an item has and how each is to be matched, with a name and password somebody
+wrote into one left out. `status --early` prints a line before `bw` is
+started, whether the vault is open and which ways in there are, told from
+its answer by `early`. And every `bw` ends with its answer, which it waited
+up to two seconds past, by `bw-ends.cjs`, one file handed to node in
+`NODE_OPTIONS`. A minor release: a verb, a line that only `--early` prints,
+a key at the end of a row, and the variables `runtime.txt` names, with the
+schema the same and 1.5.0's answers as they were but for `uris`. JayOS asks
+`suggest` only where the installed package's `contract/verbs.txt` names it,
+and asks every package with `--early`, which an older one reads past.
 
 ## What has run, and what has only been read
 
@@ -160,7 +188,21 @@ For 1.5.0, again on Ubuntu 24.04, with Rust 1.100.1: `cargo test`,
 the real unlock helper, `tests/shell/test-packaging.sh`,
 `tests/shell/test-check.sh` and `tests/shell/test-release.sh`, and
 `tools/contract.sh`; ShellCheck 0.11.0 at warning over every script, in an
-Arch container. Not tagged: nothing has published it.
+Arch container.
+
+For 1.6.0, again on Ubuntu 24.04, with Rust 1.100.1: `tools/check.sh` over the
+whole, its helpers' tests in the debug and the release profile among it;
+ShellCheck 0.11.0 at warning over every script, and
+`tests/shell/test-check.sh` with it, in an Arch container. `suggest` was run
+there too, over the accessibility bus and over the browsers' own files,
+against Firefox 161.0.1, Zen 1.28 and Chromium 158 under a compositor with no
+screen, on sites made up for it; and its rule for an address was held to
+`bw list items --url` from bw 2026.2.0, over 2,706 pairs of a host and a saved
+address, of which it answered 2,691 as `bw` did: thirteen are a saved `https`
+address on an `http` page and two a host in its own script, both refused here
+on purpose. `bw-ends.cjs` was run under that `bw` and node 22, signed in to a
+server written for the test, on this machine and with no network. None of it
+was sent to a Bitwarden server. Not tagged: nothing has published it.
 
 Read, not run: makepkg over either recipe; pacman installing what it makes;
 and the workflow over any tag since v1.1.0.

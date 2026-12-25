@@ -18,7 +18,7 @@
 # that `cargo update` cannot move them.
 [package]
 name = "jayos-bitwarden-sm"
-version = "1.5.0"
+version = "1.6.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"

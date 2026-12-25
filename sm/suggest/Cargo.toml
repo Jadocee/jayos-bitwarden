@@ -21,7 +21,7 @@
 # or need a copy of the whole of it, at each asking.
 [package]
 name = "jayos-bitwarden-suggest"
-version = "1.5.0"
+version = "1.6.0"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT"
