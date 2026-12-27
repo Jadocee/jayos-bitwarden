@@ -177,16 +177,14 @@ fn a_greeting_says_whether_a_browser_would_be_answered() {
     assert!(!answers(&made.socket));
     assert!(began.elapsed() >= Duration::from_millis(150), "it did not wait at all");
     // With more waiting there than the kernel keeps, the same and at once.
-    let mut waiting = Vec::new();
-    for _ in 0..5000 {
-        match connect(&made.socket) {
-            Some(stream) => waiting.push(stream),
-            None => break,
-        }
+    let most = 100 + kept_waiting();
+    if made::may_open() >= most + 500 {
+        let waiting: Vec<_> = (0..most).map_while(|_| connect(&made.socket)).collect();
+        assert!(waiting.len() < most, "the kernel keeps {most} waiting");
+        assert!(!answers(&made.socket));
+    } else {
+        made::skip("a queue that is full not exercised: this account may not open enough files");
     }
-    assert!(waiting.len() < 5000, "the kernel keeps {} waiting", waiting.len());
-    assert!(!answers(&made.socket));
-    drop(waiting);
 
     made.signal(libc::SIGCONT);
     wait_until("it goes on", || answers(&made.socket));
@@ -560,7 +558,10 @@ fn a_helper_goes_with_the_shell_that_started_it() {
         *command = shell;
     });
     made.begin();
-    let pid: u32 = made.file("helper").trim().parse().unwrap();
+    // The shell may write it after the helper has begun.
+    let written = || made.file("helper").trim().parse::<u32>();
+    wait_until("the shell does not say which process it is", || written().is_ok());
+    let pid = written().unwrap();
     // SAFETY: signals to a process the test started, by way of the shell.
     unsafe { libc::kill(pid as i32, libc::SIGSTOP) };
     wait_until("it is stopped", || state(pid) == 'T');
@@ -710,6 +711,12 @@ fn a_helper_that_is_killed_takes_the_vaults_command_with_it() {
     made.signal(libc::SIGKILL);
     assert_eq!(made.end(), None);
     wait_until("the vault's command goes on", || !made.vault_runs());
+}
+
+/// How many the kernel keeps waiting at a socket, at most.
+fn kept_waiting() -> usize {
+    let most = fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap();
+    most.trim().parse().unwrap()
 }
 
 /// A connection, or none where whoever listens has as many as are kept for it.

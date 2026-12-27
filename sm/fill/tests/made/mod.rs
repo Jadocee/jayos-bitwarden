@@ -458,8 +458,23 @@ pub fn login(id: &str, uri: &str) -> Json {
     json!({ "id": id, "uris": [{ "uri": uri, "match": null }] })
 }
 
+/// How many files this process may have open, once it is let have as many as
+/// it may ask for: a login's own limit is 1024, fewer than all the tests of a
+/// program take at a time on a machine with many processors.
+pub fn may_open() -> usize {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: a limit of this process's read into one of ours, and set from it.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+        limit.rlim_cur = limit.rlim_max;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+    }
+    usize::try_from(limit.rlim_cur).unwrap_or(usize::MAX)
+}
+
 /// A directory of a test's own, gone with its box.
 pub fn directory() -> PathBuf {
+    may_open();
     let mut boxes = BOXES.lock().unwrap();
     *boxes += 1;
     let dir = std::env::temp_dir().join(format!("jayos-fill-{}-{boxes}", std::process::id()));
@@ -470,7 +485,9 @@ pub fn directory() -> PathBuf {
 
 /// The vault's command: it says what it was asked for in `asked`, waits for
 /// `go` where there is a `wait`, with a program of `its-own` meanwhile, gives what is in `given` and `password`, says
-/// in `over` that it did, and ends with what `ends` has where there is one.
+/// in `over` that it did, puts `another` in the browser's place where there is
+/// one, which it may be ended for at once, and ends with what `ends` has where
+/// there is one.
 const VAULT: &str = r#"#!/usr/bin/env bash
 d="${0%/*}"
 printf '%s\n' "$$" > "$d/pid"
@@ -481,8 +498,8 @@ while [ -e "$d/wait" ] && [ ! -e "$d/go" ]; do sleep 0.02; done
 if [ -e "$d/its-own" ]; then kill "$(cat "$d/its-own")"; fi
 if [ -e "$d/status" ]; then cat "$d/says" >&2; exit "$(cat "$d/status")"; fi
 cat "$d/given" "$d/password"
-if [ -e "$d/browser" ] && [ -e "$d/another" ]; then rm "$d/browser"; ln -s another "$d/browser"; fi
 : > "$d/over"
+if [ -e "$d/browser" ] && [ -e "$d/another" ]; then rm "$d/browser"; ln -s another "$d/browser"; fi
 if [ -e "$d/ends" ]; then exit "$(cat "$d/ends")"; fi
 "#;
 

@@ -133,13 +133,15 @@ fn run(socket: &Path, command: &Path, data: &Path) -> Result<(), String> {
         let (tell, chosen, ringer) = (tell.clone(), chosen.clone(), ringer.clone());
         thread("hear", move || {
             while let Some((mut line, typed)) = lines.hear() {
-                if let Some(ping) = line.ping {
-                    let _ = ring.send(Bell::Ping(ping));
-                    ringer.ring();
-                }
                 if let Some(kinds) = line.browsers.take() {
                     chosen.set(kinds);
                     let _ = choose.send(());
+                }
+                // After who may come is set: a pong says that the browsers this
+                // very line chose would be answered.
+                if let Some(ping) = line.ping {
+                    let _ = ring.send(Bell::Ping(ping));
+                    ringer.ring();
                 }
                 let _ = tell.send(Event::Said(line, typed));
             }

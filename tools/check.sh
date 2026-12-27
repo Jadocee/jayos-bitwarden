@@ -187,7 +187,7 @@ run "contract" bash tools/contract.sh
 # Without cargo it says so and counts it, as ShellCheck's step does.
 step "the helpers (sm/)"
 sm_helper() {
-    local manifest=sm/Cargo.toml bin needed foreign licences
+    local manifest=sm/Cargo.toml bin needed foreign licences failed=0
     if ! command -v cargo >/dev/null 2>&1; then
         echo "  skip the helpers not exercised: cargo is not installed (pacman -S rust)"
         return 0
@@ -195,8 +195,10 @@ sm_helper() {
     [[ -f "$manifest" ]] || { echo "  no sm/Cargo.toml; this step examined nothing"; return 2; }
     cargo fmt --manifest-path "$manifest" --check || { echo "  sm/ is not formatted; cargo fmt --manifest-path sm/Cargo.toml"; return 1; }
     cargo clippy --manifest-path "$manifest" --all-targets --locked -- -D warnings || return 1
-    cargo test --manifest-path "$manifest" --locked || return 1
-    cargo test --manifest-path "$manifest" --locked --release || return 1
+    # Every program's tests, though one's fail, so that one run names them all.
+    cargo test --manifest-path "$manifest" --locked --no-fail-fast || failed=1
+    cargo test --manifest-path "$manifest" --locked --release --no-fail-fast || failed=1
+    (( failed == 0 )) || return 1
     licences=$(cargo metadata --manifest-path "$manifest" --locked --format-version 1 2>/dev/null \
         | jq -r '.packages[] | select(.name | startswith("bitwarden")) | "\(.name) \(.version) \(.license)"') \
         || { echo "  cargo metadata could not be read"; return 1; }
