@@ -56,7 +56,7 @@ CONTRACT="$ROOT/contract"
 [[ -r "$CLI" ]] || { echo "  test-cli not exercised: cannot read $CLI" >&2; exit 2; }
 for f in verbs.txt status-keys.txt item-keys.txt agent-keys.txt item-detail-keys.txt totp-keys.txt sm-status-keys.txt sm-item-keys.txt \
          folder-keys.txt organization-keys.txt collection-keys.txt send-keys.txt trash-keys.txt send-made-keys.txt \
-         send-received-keys.txt; do
+         send-received-keys.txt suggest-ask-keys.txt suggest-keys.txt suggest-words.txt; do
     [[ -r "$CONTRACT/$f" ]] || { echo "  test-cli not exercised: cannot read contract/$f" >&2; exit 2; }
 done
 if ! command -v jq >/dev/null 2>&1; then
@@ -83,7 +83,11 @@ KNOBS=(BW_STATUS BW_ERR BW_KEY BW_RC BW_ITEM BW_NOTES BW_VALUE BW_LIST BW_LIST_F
        BW_LIVE_KEY BW_PIN_AFTER_RESTART BW_FACE BW_FACE_SERVICE FACE_SAYS FACE_RING_DENY BW_TRASH BW_FOLDERS
        BW_ORGS BW_COLLECTIONS BW_SENDS BW_SEND BW_SEND_ACCESS BW_SEND_PASSWORD_IS BW_SEND_PASSWORD
        XDG_DOWNLOAD_DIR UNLOCK_HELPER SAVE_DIR BW_OFFLINE_KEYS CURL_SAYS REACH UPLOAD_WHY UPLOADED LEFT
-       http_proxy https_proxy HTTPS_PROXY ALL_PROXY no_proxy BW_VAULT BW_VAULT_UNREAD)
+       http_proxy https_proxy HTTPS_PROXY ALL_PROXY no_proxy BW_VAULT BW_VAULT_UNREAD
+       NODE_OPTIONS BW_NODE BW_LEFT XDG_CONFIG_HOME BITWARDENCLI_APPDATA_DIR SUGGEST_HELPER SUGGEST_RC
+       DBUS_SESSION_BUS_ADDRESS BW_MASTER_IS BW_SESSION AGAIN AGAIN_DIR CODE PERIOD DIGITS MASTER_GIVEN
+       NODE_REQUIRE BW_ITEM_REFUSED FILL_HELPER FILL_SOCKET FILL_GREETS BW_SYNC_FAILS
+       BW_CLEANEXIT BW_QUIET BW_RESPONSE BW_PRETTY BW_RAW BW_SERVE BITWARDENCLI_DEBUG)
 unset "${KNOBS[@]}" SSH_AGENT_PID
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/jayos-bitwarden-cli.XXXXXX")" || exit 2
@@ -175,23 +179,46 @@ export BWS_LOG="$WORK/bws.log" KEYRING="$WORK/keyring" KEYGEN_LOG="$WORK/ssh-key
 # What the unlock helper was handed, and the stand-in keyring a face's key is
 # kept in; and every probe of a server, with its argv and the proxy its
 # environment held.
-export UNLOCK_LOG="$WORK/unlock.log" FACE_RING="$WORK/face-ring" CURL_LOG="$WORK/curl.log"
+export SUGGEST_LOG="$WORK/suggest.log" FILL_LOG="$WORK/fill.log" UNLOCK_LOG="$WORK/unlock.log" FACE_RING="$WORK/face-ring" CURL_LOG="$WORK/curl.log"
 : > "$ARGV_LOG"
 : > "$STDIN_LOG"
 
 # bw: writes down its argv, and whether its environment held BW_NOINTERACTION,
-# the master password, the API key and a session, then answers what the case
+# a master password, the API key and a session, then answers what the case
 # says, as bw answers under BW_NOINTERACTION (login.command.ts and
-# unlock.command.ts in bitwarden/clients, read).
+# unlock.command.ts in bitwarden/clients, read). The file --passwordfile names
+# is read for its first line, as NodeUtils.readFirstLine reads it, and written
+# down with whether it was a pipe. BW_MASTER_IS, where a case names it, is the
+# account's master password, which an unlock then holds what it read to, and
+# says what the data directory it was given holds: a copy, where a master
+# password is asked for again. With BW_CLEANEXIT it ends with 0 whatever it
+# refused, as bw does (processResponse in bw's bundle at 2026.2.0, read), and
+# it writes down which of bw's switches it was started with.
 #
 # The entry is written in one write: list and totp-now run two bw at once,
 # and an entry written a piece at a time was interleaved with the other's,
 # so that neither line read as an argv.
 cat > "$FAKE/bw" <<'STUB'
 #!/usr/bin/env bash
+trap '[[ -z "${BW_CLEANEXIT:-}" ]] || exit 0' EXIT
+switches=""
+for word in BW_CLEANEXIT BW_QUIET BW_RESPONSE BW_PRETTY BW_RAW BW_SERVE BITWARDENCLI_DEBUG; do
+    [[ -z "${!word+set}" ]] || switches+=" $word"
+done
+typed="" before=""
+for word in "$@"; do
+    if [[ "$before" == --passwordfile ]]; then
+        kind=file; [[ -p "$word" ]] && kind=pipe
+        IFS= read -r typed < "$word"
+        typed="$kind $typed"
+    fi
+    before="$word"
+done
 entry=$(printf 'argv:'; printf ' %s' "$@"; printf '\n'
         printf 'env: nointeraction=%s master=%s id=%s secret=%s\n' \
             "${BW_NOINTERACTION:-}" "${BW_MASTER:-}" "${BW_CLIENTID:-}" "${BW_CLIENTSECRET:-}"
+        [[ -z "$typed" ]] || printf 'typed: %s\n' "$typed"
+        [[ -z "$switches" ]] || printf 'switches:%s\n' "$switches"
         printf 'session: %s' "${BW_SESSION:-}")
 printf '%s\n' "$entry" >> "$BW_LOG"
 printf 'bw %s\n' "$*" >> "$ARGV_LOG"
@@ -237,6 +264,20 @@ case "$1 ${2:-}" in
                           && { echo "Vault is unlocked!"; exit 0; }
                       echo "Vault is locked." >&2; exit 1 ;;
     "login "*|"unlock "*)
+                      if [[ -n "${BW_MASTER_IS:-}" ]]; then
+                          at=${BITWARDENCLI_APPDATA_DIR:-none}
+                          { printf 'alone: %s %s %s\n' "$(stat -c %a "$at")" "$(stat -c %a "$at/data.json")" \
+                                "$(jq -c 'keys' "$at/data.json")"
+                            printf 'alone at: %s\n' "$at"
+                            printf 'alone proxies: %s %s\n' "${http_proxy:-none}" "${https_proxy:-none}"; } >> "$BW_LOG" 2>&1
+                          [[ -z "${BW_ERR:-}" ]] || { printf '%s\n' "$BW_ERR" >&2; exit 1; }
+                          if [[ "$typed" != "pipe $BW_MASTER_IS" ]]; then
+                              printf '%s\n\n%s\n' "ERROR bitwarden_crypto::keys::master_key: error=The decryption operation failed" \
+                                  "The provided key is not the expected type" >&2
+                              exit 1
+                          fi
+                          printf 'A-NEW-KEY'; exit 0
+                      fi
                       [[ -n "${BW_ERR:-}" ]] && printf '%s\n' "$BW_ERR" >&2
                       printf '%s' "${BW_KEY:-}"; exit "${BW_RC:-0}" ;;
     "lock "*)         if [[ -n "${BW_LOCK_SEES:-}" ]]; then
@@ -244,7 +285,9 @@ case "$1 ${2:-}" in
                       fi
                       exit 0 ;;
     "logout "*)       exit 0 ;;
-    "sync "*)         [[ -n "${BW_ERR:-}" ]] && printf '%s\n' "$BW_ERR" >&2; exit "${BW_RC:-0}" ;;
+    "sync "*)         # BW_SYNC_FAILS, for a sync after a sign-in that did not fail.
+                      [[ -z "${BW_SYNC_FAILS:-}" ]] || { echo "Syncing failed: no answer."; echo "no answer" >&2; exit 1; }
+                      [[ -n "${BW_ERR:-}" ]] && printf '%s\n' "$BW_ERR" >&2; exit "${BW_RC:-0}" ;;
     "config server")  # With no address, the server bw is set to, as getOrSetServer
                       # says it: bitwarden.com where none is set.
                       [[ -z "${3:-}" ]] && { printf '%s\n' "${BW_SERVER:-https://bitwarden.com}"; exit 0; }
@@ -284,8 +327,16 @@ case "$1 ${2:-}" in
                       exit 0 ;;
     "generate"*)      [[ -n "${BW_ERR:-}" ]] && printf '%s\n' "$BW_ERR" >&2
                       printf '%s\n' "${BW_GENERATED-Gen3rated-Pa55word}"; exit "${BW_RC:-0}" ;;
-    "get item")       # No item and a reason: bw's "Not found.", as bw says it.
+    "get item")       [[ -z "${BW_ITEM_REFUSED:-}" ]] || { echo "Not found." >&2; exit 1; }
+                      # No item and a reason: bw's "Not found.", as bw says it.
                       [[ -z "${BW_ITEM:-}" && -n "${BW_ERR:-}" ]] && { printf '%s\n' "$BW_ERR" >&2; exit 1; }
+                      # A case that gives a value and no item means the login,
+                      # or the note, that holds it.
+                      if [[ -z "${BW_ITEM:-}" && -n "${BW_VALUE:-}${BW_NOTES:-}" ]]; then
+                          printf '%s\n%s' "${BW_NOTES:-}" "${BW_VALUE:-}" | jq -Rsc 'split("\n")
+                              | {id: "id", type: 1, notes: .[0], login: {username: .[1], password: .[1], totp: "JBSWY3DPEHPK3PXP"}, reprompt: 0}'
+                          exit 0
+                      fi
                       printf '%s' "${BW_ITEM:-}"; exit 0 ;;
     "get notes")      printf '%s' "${BW_NOTES:-}"; exit 0 ;;
     "get password"|"get username"|"get totp")
@@ -633,6 +684,32 @@ printf '%s\n' "$SM_STUB" > "$LAID/lib/jayos-bitwarden/jayos-bitwarden-sm"
 chmod 755 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-sm"
 printf '%s\n' "$UNLOCK_STUB" > "$LAID/lib/jayos-bitwarden/jayos-bitwarden-unlock"
 chmod 755 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-unlock"
+# suggest's helper, a stand-in that writes down what it is handed: its argv,
+# its stdin and whatever it was given of a session.
+cat > "$LAID/lib/jayos-bitwarden/jayos-bitwarden-suggest" <<'STUB'
+#!/usr/bin/env bash
+printf 'jayos-bitwarden-suggest %s\n' "$*" >> "$ARGV_LOG"
+{ printf 'argv: %s|%s\n' "$#" "$*"; printf 'session: %s\n' "${BW_SESSION-none}"; printf 'stdin: '; cat; printf '\n'; } > "$SUGGEST_LOG"
+[[ -n "${SUGGEST_RC:-}" ]] && { echo "What came on stdin is not a window and its items: line 1, column 2." >&2; exit "$SUGGEST_RC"; }
+echo '{"for":"site","name":"bank.example","source":"title","sure":false,"insecure":false,"titleNames":"","items":[{"id":"a-1","why":"address"}],"learn":""}'
+STUB
+chmod 755 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-suggest"
+# The helper that fills, a stand-in that writes down each word it was given,
+# who started it and, where it is to stay, what comes on its stdin.
+cat > "$LAID/lib/jayos-bitwarden/jayos-bitwarden-fill" <<'STUB'
+#!/usr/bin/env bash
+printf 'jayos-bitwarden-fill %s\n' "$*" >> "$ARGV_LOG"
+{ printf 'words:'; printf ' <%s>' "$@"; printf '\n'; printf 'session: %s\n' "${BW_SESSION-none}"; printf 'started by: %s\n' "$PPID"; } > "$FILL_LOG"
+case "$1" in
+    run) { printf 'stdin: '; cat; printf '\n'; } >> "$FILL_LOG"; echo '{"listening":true}'; exit 7 ;;
+    greet) [[ -n "${FILL_GREETS:-}" ]] || exit 1; echo "$FILL_GREETS" ;;
+esac
+STUB
+chmod 755 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-fill"
+# And what node loads into a bw that is a script for node, which the stand-in
+# above is not: BW ENDS's cases below run one that is.
+install -Dm644 "$ROOT/src/bw-ends.cjs" "$LAID/lib/jayos-bitwarden/bw-ends.cjs"
+install -Dm644 "$ROOT/src/bw-alone.cjs" "$LAID/lib/jayos-bitwarden/bw-alone.cjs"
 CLI="$LAID/bin/jayos-bitwarden"
 
 # secret-tool, as libsecret's tool/secret-tool.c answers (read): store reads
@@ -728,7 +805,7 @@ MARK="$KEPT_DIR/bw-unlocked"
 mkdir -p "$H" "$RT"
 chmod 700 "$RT"
 JSON_VERBS=" status login apikey server logout unlock lock pin-set pin-clear face-on face-off list agent "
-NEW_JSON_VERBS=" item totp-now edit create ssh-create ssh-import sm-status sm-token sm-forget sm-projects sm-list sm-copy sm-create sm-edit sm-delete folders folder-create folder-rename organizations collections collections-set trash attachment-add sends send-create send-edit send-remove-password send-receive "
+NEW_JSON_VERBS=" item totp-now edit create ssh-create ssh-import sm-status sm-token sm-forget sm-projects sm-list sm-copy sm-create sm-edit sm-delete folders folder-create folder-rename organizations collections collections-set trash attachment-add sends send-create send-edit send-remove-password send-receive suggest "
 : > "$WORK/corpus-new"
 
 # run <stdin> <verb> [<arg>...]: the command, in this suite's home and runtime
@@ -745,7 +822,7 @@ run() {
                    SSHADD_LOG="$SSHADD_LOG" SLEEP_LOG="$SLEEP_LOG" CLIP="$CLIP" HIST="$HIST"
                    STDIN_LOG="$STDIN_LOG" MADE="$MADE" EDITED="$EDITED" BWS_LOG="$BWS_LOG" KEYRING="$KEYRING"
                    KEYGEN_LOG="$KEYGEN_LOG" SMH_LOG="$SMH_LOG" UNLOCK_LOG="$UNLOCK_LOG" FACE_RING="$FACE_RING"
-                   CURL_LOG="$CURL_LOG")
+                   CURL_LOG="$CURL_LOG" SUGGEST_LOG="$SUGGEST_LOG" FILL_LOG="$FILL_LOG")
     [[ -n "${NO_RUNTIME:-}" ]] || envs+=(XDG_RUNTIME_DIR="${RUNTIME_DIR:-$RT}")
     for k in "${KNOBS[@]}"; do
         [[ -n "${!k+set}" ]] && envs+=("$k=${!k}")
@@ -775,6 +852,8 @@ argv_of() { sed -n 's/^argv: //p' "$BW_LOG" | grep -vx 'config server' | paste -
 argv_sorted() { sed -n 's/^argv: //p' "$BW_LOG" | grep -vx 'config server' | LC_ALL=C sort | paste -sd '|' -; }
 # The session of the first bw that is not the probe's.
 session_of() { awk '/^argv: / { probe = ($0 == "argv: config server") } /^session: / && !probe { sub(/^session: ?/, ""); print; exit }' "$BW_LOG"; }
+# What the file --passwordfile named held, after what kind of file it was.
+typed_of() { sed -n 's/^typed: //p' "$BW_LOG" | head -n 1; }
 # The environment of the first bw that is not the probe's.
 env_of()  { awk '/^argv: / { probe = ($0 == "argv: config server") } /^env: / && !probe { sub(/^env: /, ""); print; exit }' "$BW_LOG"; }
 # A session the command takes as live, an expiry the seconds given from now.
@@ -996,7 +1075,7 @@ fresh_history
 reset_clip
 : > "$ARGV_LOG"
 BW_VALUE="$SECRET" BW_CLIPBOARD_SECONDS=1 run "" copy id-1 password
-check "a password: bw get password, said copied, and exit 0" "password copied|0|get password id-1" \
+check "a password: read out of bw get item, said copied, and exit 0" "password copied|0|get item id-1" \
     "$OUT|$ST|$(argv_of)"
 check "on the clipboard, marked sensitive" "$SECRET|present" \
     "$(cat "$CLIP/text__plain" 2>/dev/null)|$(is_there "$CLIP/.sensitive")"
@@ -1032,7 +1111,7 @@ check "a field the item does not have: said, and exit 1" "1|That item has no pas
 run "" copy
 check "no id: the usage, and exit 1" "1|usage: $(basename "$CLI") copy <id> <field>" "$ST|$ERRS"
 BW_VALUE=me run "" copy id-1
-check "and no field is the password" "password copied|get password id-1" "$OUT|$(argv_of)"
+check "and no field is the password" "password copied|get item id-1" "$OUT|$(argv_of)"
 rm -f "$SESSION"
 BW_VALUE="$SECRET" run "" copy id-1 password
 check "a locked vault copies nothing, and says to unlock it" \
@@ -1217,8 +1296,9 @@ check "the session 0600 and its directories 0700, which JayOS's doctor checks" "
     "$(mode_of "$VRT/quickshell/bitwarden/session") $(mode_of "$VRT/quickshell/bitwarden") $(mode_of "$VRT/quickshell")"
 check "and its first line the expiry, a time in seconds, the idle lock's from the unlock" "yes" \
     "$(expiry_is 900 "$VRT/quickshell/bitwarden/session" "$BEFORE" "$AFTER")"
-check "with the master password in bw's environment and in no argv" "unlock --passwordenv BW_MASTER --raw|hunter2" \
-    "$(argv_of)|$(env_of | sed -n 's/.* master=\(.*\) id=.*/\1/p')"
+check "with the master password down a pipe, and in no argv and no environment" \
+    "unlock --passwordfile /dev/stdin --raw|pipe hunter2|0|0" \
+    "$(argv_of)|$(typed_of)|$(grep -c '^argv: .*hunter2' "$BW_LOG")|$(grep -c '^env: .*hunter2' "$BW_LOG")"
 
 # ── status ───────────────────────────────────────────────────────────────────
 #
@@ -1274,6 +1354,14 @@ check "a word this does not know goes through as bw said it" "migrating" "$(jq -
 BW_STATUS='{"status":"locked","userEmail":"\"a\\\\b\"@c.d"}' run "" status
 check "an address with a quote and a backslash in it comes out as JSON that parses, as it was" \
     '"a\\b"@c.d' "$(jq -r .email <<< "$OUT" 2>&1)"
+# Every part of the answer is read a line each, so a line's end in one of them
+# must not push the rest along.
+BW_STATUS='{"status":"odd\n\"state\\","userEmail":"a\n@c.d","lastSync":"2026-10-01T00:00:00.000Z\n","serverUrl":"https://vault\n.example.org"}' run "" status
+check "a line's end, a quote or a backslash in any of them moves nothing along" \
+    '["oddstate","a\n@c.d","2026-10-01T00:00:00.000Z","https://vault\n.example.org"]' \
+    "$(jq -c '[.state, .email, .lastSync, .server]' <<< "$OUT" 2>&1)"
+BW_STATUS='{"status":["locked"],"userEmail":"a@b.c"}' run "" status
+check "a state that is no word is none" "$(unknown "bw status named no state")" "$OUT"
 BW_STATUS='{"status":"unauthenticated","serverUrl":"https://vault.example.org"}' run "" status
 check "the server bw names, JSON-encoded as the email is" "https://vault.example.org" "$(jq -r .server <<< "$OUT" 2>&1)"
 BW_STATUS='{"status":"unauthenticated","serverUrl":null}' run "" status
@@ -1281,6 +1369,50 @@ check "and the cloud's null is no server" '""' "$(jq -c .server <<< "$OUT" 2>&1)
 BW_STATUS='{"status":"locked","userEmail":"a@b.c"}' run ""
 check "and status is what no verb at all runs" "locked|a@b.c|status" \
     "$(jq -r .state <<< "$OUT")|$(jq -r .email <<< "$OUT")|$(argv_of)"
+
+# --early: whether the vault is open, said before bw has been asked. The bw
+# here waits until the first line has been read, so a line that waited for bw
+# would never come.
+step "status --early says whether the vault is open before bw has answered"
+mkdir -p "$WORK/waits"
+printf '#!/usr/bin/env bash\nfor _ in $(seq 500); do [[ -e %q ]] && break; sleep 0.02; done\nexec %q "$@"\n' \
+    "$WORK/go" "$FAKE/bw" > "$WORK/waits/bw"
+chmod +x "$WORK/waits/bw"
+FIRST=""
+early() { # early: status --early's first line in $FIRST, read with bw still waiting, and all it said in $OUT
+    rm -f "$WORK/go"
+    : > "$WORK/out"
+    RUN_PATH="$WORK/waits:$FAKE:$SYS" run "" status --early &
+    for _ in $(seq 250); do
+        [[ -s "$WORK/out" ]] && break
+        sleep 0.02
+    done
+    FIRST=$(cat "$WORK/out")
+    : > "$WORK/go"
+    wait "$!"
+    OUT=$(cat "$WORK/out")
+}
+LOCKED_SAID='{"installed":true,"state":"locked","email":"a@b.c","lastSync":"","server":""'"$REACHED$HELD"'}'
+BW_STATUS='{"status":"locked","userEmail":"a@b.c"}' early
+check "no session: not open, with the ways in, while bw has said nothing" \
+    '{"installed":true,"early":true,"open":false'"$HELD"'}' "$FIRST"
+check "then the answer proper, on a line of its own, as status gives it" "$FIRST"$'\n'"$LOCKED_SAID" "$OUT"
+session_for 3600
+BW_STATUS='{"status":"locked","userEmail":"a@b.c"}' early
+check "a live session: open" '{"installed":true,"early":true,"open":true'"$HELD"'}' "$FIRST"
+check "and the key in neither line" "0" "$(grep -c KEY <<< "$OUT")"
+session_for -5
+BW_STATUS='{"status":"locked","userEmail":"a@b.c"}' early
+check "one past its idle time: not open, and the session gone" "false|absent" "$(jq -r .open <<< "$FIRST")|$(is_there "$SESSION")"
+rm -f "$SESSION"
+BW_STATUS='{"status":"locked","userEmail":"a@b.c"}' run "" status
+check "without it, the answer alone" "$LOCKED_SAID" "$OUT"
+BW_STATUS='{"status":"locked","userEmail":"a@b.c"}' run "" status --sooner
+check "and so with any other word" "$LOCKED_SAID" "$OUT"
+RUN_PATH="$(fake_without bw):$SYS" run "" status --early
+check "with no bw: missing, and nothing before it" "1|missing" "$(wc -l <<< "$OUT")|$(jq -r .state <<< "$OUT")"
+RUN_PATH="$(fake_without jq):$SYS_NOJQ" BW_STATUS='{"status":"locked"}' run "" status --early
+check "and with no jq" "$(unknown "jq is not installed")" "$OUT"
 
 # ── the sign-in ──────────────────────────────────────────────────────────────
 #
@@ -1291,22 +1423,22 @@ check "and status is what no verb at all runs" "locked|a@b.c|status" \
 step "what the sign-in hands bw"
 rm -f "$SESSION"
 BW_ERR="Login failed. No provider selected." BW_RC=1 run $'a@b.c\nm4ster pass\n\n\n' login
-check "no method named: bw login with the password in its environment and none in argv" \
-    "login a@b.c --passwordenv BW_MASTER --raw" "$(argv_of)"
-check "and BW_NOINTERACTION set, so a prompt nobody can see is never waited on" \
-    "nointeraction=true master=m4ster pass id= secret=" "$(env_of)"
+check "no method named: bw login with the password down a pipe and none in argv" \
+    "login a@b.c --passwordfile /dev/stdin --raw|pipe m4ster pass" "$(argv_of)|$(typed_of)"
+check "and BW_NOINTERACTION set, so a prompt nobody can see is never waited on, and no password in its environment" \
+    "nointeraction=true master= id= secret=" "$(env_of)"
 check "several methods and none named: the reason is a choice of them" \
     "choose|Choose a two-step method." "$(jq -r .reason <<< "$OUT")|$(jq -r .message <<< "$OUT")"
 
 BW_ERR="Code is required." BW_RC=1 run $'a@b.c\npw\n1\n\n' login
 check "email named with no code: --method 1 and no --code, which has bw send it" \
-    "login a@b.c --passwordenv BW_MASTER --raw --method 1" "$(argv_of)"
+    "login a@b.c --passwordfile /dev/stdin --raw --method 1" "$(argv_of)"
 check "and the reason is a code to ask for" "twofactor|A two-step login code is needed." \
     "$(jq -r .reason <<< "$OUT")|$(jq -r .message <<< "$OUT")"
 
 BW_ERR="Two-step token is invalid. Try again." BW_RC=1 run $'a@b.c\npw\n0\n123456\n' login
 check "a code refused is two-step still, not a failure of the account" \
-    "login a@b.c --passwordenv BW_MASTER --raw --method 0 --code 123456|twofactor" \
+    "login a@b.c --passwordfile /dev/stdin --raw --method 0 --code 123456|twofactor" \
     "$(argv_of)|$(jq -r .reason <<< "$OUT")"
 
 BW_KEY="SESSIONKEY" run $'a@b.c\npw\n3\ncccjgjgkhcbbirdrfdnlnghhfgrtnnlgedjlftrbdeut\n' login
@@ -1340,7 +1472,7 @@ check "and none at all is Login failed." "unauthenticated|Login failed." \
 
 BW_STATUS='{"status":"locked"}' BW_KEY="APIKEYSESSION" run $'user.1234\ns3cret\npw\n' apikey
 check "an API key: bw login --apikey, the key in bw's own variables and in no argv" \
-    "login --apikey|status|unlock --passwordenv BW_MASTER --raw" "$(argv_of)"
+    "login --apikey|status|unlock --passwordfile /dev/stdin --raw|pipe pw" "$(argv_of)|$(typed_of)"
 check "and the key in its environment" "nointeraction=true master= id=user.1234 secret=s3cret" "$(env_of)"
 check "signed in past two-step, and unlocked with the master password" \
     "unlocked|APIKEYSESSION" "$(jq -r .state <<< "$OUT")|$(sed -n 2p "$SESSION" 2>/dev/null)"
@@ -1358,15 +1490,71 @@ run $'user.1234\n\npw\n' apikey
 check "a client id with no secret: refused before bw" "The client ID and secret are both needed.|" \
     "$(jq -r .message <<< "$OUT")|$(argv_of)"
 
+# A SIGN-IN THAT FETCHED NOTHING, which bw 2026.2.0 leaves now and then: when
+# the account last synced is not in its data file, and it is synced before the
+# answer. The files are laid out as that bw lays its own out.
+step "a sign-in that bw left without the vault is synced"
+SIGNED="$WORK/bwdata-signed"
+mkdir -p "$SIGNED"
+signed_in() { # signed_in <what the data file says beside the account>
+    printf '{"global_account_activeAccountId":"u-1","user_u-1_token_accessToken":"t"%s}' "$1" > "$SIGNED/data.json"
+    rm -f "$SESSION" "$MARK"
+}
+# The session the sync was run with.
+synced_with() { awk '/^argv: / { on = ($0 == "argv: sync") } /^session: / && on { print $2 }' "$BW_LOG"; }
+SIGNS="login a@b.c --passwordfile /dev/stdin --raw"
+export BITWARDENCLI_APPDATA_DIR="$SIGNED"
+signed_in ""
+BW_KEY="SESSIONKEY" run $'a@b.c\npw\n\n\n' login
+check "never synced: a sync after it, with the new key, and the answer as it was" \
+    "$SIGNS|sync|SESSIONKEY|unlocked" "$(argv_of)|$(synced_with)|$(jq -r .state <<< "$OUT")"
+signed_in ',"user_u-1_sync_lastSync":null'
+BW_KEY="SESSIONKEY" run $'a@b.c\npw\n\n\n' login
+check "  and so where it says null" "$SIGNS|sync" "$(argv_of)"
+signed_in ',"user_u-2_sync_lastSync":"2026-12-25T18:33:49.560Z"'
+BW_KEY="SESSIONKEY" run $'a@b.c\npw\n\n\n' login
+check "  and where another account's is the one that is there" "$SIGNS|sync" "$(argv_of)"
+signed_in ',"user_u-1_sync_lastSync":"2026-12-25T18:33:49.560Z"'
+BW_KEY="SESSIONKEY" run $'a@b.c\npw\n\n\n' login
+check "synced as it signed in: no second one" "$SIGNS" "$(argv_of)"
+for DATA_SAYS in '' '{' '[]' '{"activeUserId":"u-1"}' '{"global_account_activeAccountId":null}'; do
+    signed_in ""
+    printf '%s' "$DATA_SAYS" > "$SIGNED/data.json"
+    BW_KEY="SESSIONKEY" run $'a@b.c\npw\n\n\n' login
+    check "a data file that says nothing of it, '$DATA_SAYS': left at that" "$SIGNS|unlocked" "$(argv_of)|$(jq -r .state <<< "$OUT")"
+done
+signed_in ""
+BW_ERR="Login failed." BW_RC=1 run $'a@b.c\npw\n\n\n' login
+check "a sign-in refused: no sync" "$SIGNS|unauthenticated" "$(argv_of)|$(jq -r .state <<< "$OUT")"
+signed_in ""
+BW_STATUS='{"status":"locked"}' BW_KEY="APIKEYSESSION" run $'user.1234\ns3cret\npw\n' apikey
+check "an API key's sign-in: synced once it is unlocked, with the new key" \
+    "login --apikey|status|unlock --passwordfile /dev/stdin --raw|sync|APIKEYSESSION|unlocked" \
+    "$(argv_of)|$(synced_with)|$(jq -r .state <<< "$OUT")"
+signed_in ""
+BW_SYNC_FAILS=1 BW_KEY="SESSIONKEY" run $'a@b.c\npw\n\n\n' login
+check "a sync that fails takes nothing from the sign-in: open, and none of its words in the answer" \
+    "$SIGNS|sync|unlocked|null||SESSIONKEY" \
+    "$(argv_of)|$(jq -r '"\(.state)|\(.message)"' <<< "$OUT")|$ERRS|$(sed -n 2p "$SESSION" 2>/dev/null)"
+unset BITWARDENCLI_APPDATA_DIR
+rm -f "$SESSION" "$MARK"
+
 # UNLOCK'S REASONS. bw's own line, read apart from the key, where every
 # failure said "wrong password, or the vault is not logged in" -- a guess
-# between two causes. The words are bw's, from unlock.command.ts in
-# bitwarden/clients, read.
+# between two causes. The words are bw's: the first from before bw 2026.2.0,
+# from unlock.command.ts in bitwarden/clients, read, and the two lines after it
+# what 2026.2.0 says of a wrong password, run.
 step "what unlock says when bw will not unlock"
 unlock_says() { BW_ERR="$1" BW_RC=1 run $'pw\n' unlock; }
 unlock_says "Invalid master password."
 check "a wrong password is said to be one, the vault still locked" \
     "locked|That is not the master password for this account." "$(jq -r .state <<< "$OUT")|$(jq -r .message <<< "$OUT")"
+unlock_says $'ERROR bitwarden_crypto::keys::master_key: error=The decryption operation failed\n\nThe provided key is not the expected type'
+check "  and so in the words bw 2026.2.0 has for one" \
+    "locked|That is not the master password for this account." "$(jq -r .state <<< "$OUT")|$(jq -r .message <<< "$OUT")"
+unlock_says "The provided key is not the expected type"
+check "  its second line alone, as a bw that logs nothing would say it" \
+    "That is not the master password for this account." "$(jq -r .message <<< "$OUT")"
 unlock_says "You are not logged in."
 check "a vault signed out is said to be, and the popup moves to its sign-in" \
     "unauthenticated|This computer is signed out of the vault, so sign in again." \
@@ -1698,7 +1886,7 @@ check "a login has no card number" "That item has no number saved." "$(copy_says
 check "an identity's email is found" "$NOCLIP" \
     "$(copy_says '{"type":4,"identity":{"email":"jay@example.org"}}' id-3 email)"
 RUN_PATH="$NOWL" BW_NOTES="the router's password is on the fridge" run "" copy id-4 notes
-check "a note's text through bw get notes" "get notes id-4" "$(argv_of)"
+check "a note's text, read out of the item and found" "$NOCLIP|get item id-4" "$ERRS|$(argv_of)"
 check "and a field it does not know is refused" \
     "The field must be password, username, totp, notes, number, code, email, publickey, fingerprint or field:<name>." \
     "$(copy_says '{}' id-5 cvv)"
@@ -1708,7 +1896,8 @@ check "a username through bw get username, copied and said" "username copied|get
 
 step "totp"
 BW_VALUE=123456 run "" totp id-7
-check "the code printed for display, from bw get totp, and exit 0" "123456|0|get totp id-7" "$OUT|$ST|$(argv_of)"
+check "the code printed for display, from bw get totp, the item read beside it, and exit 0" \
+    "123456|0|get item id-7|get totp id-7" "$OUT|$ST|$(argv_sorted)"
 BW_VALUE="" run "" totp id-8
 check "an item with none: bw's status, and nothing said" "1||" "$ST|$OUT|$ERRS"
 rm -f "$SESSION"
@@ -1743,19 +1932,37 @@ check "a bw that does not know --archived still lists the vault" "a-1:false" \
     "$(jq -r '[.[] | "\(.id):\(.archived)"] | join(" ")' <<< "$OUT")"
 BW_LIST="not json" BW_ARCHIVED="$ARCHIVED" run "" list
 check "a vault list that does not parse is no list, whatever the archive says" "[]" "$OUT"
+BW_LIST='[{"id":"a-1"' BW_ARCHIVED="$ARCHIVED" run "" list
+check "  nor one cut short" "[]" "$OUT"
+BW_LIST='{"id":"a-1"}' BW_ARCHIVED="$ARCHIVED" run "" list
+check "  nor one that is no array" "[]" "$OUT"
+BW_LIST="$ACTIVE" BW_ARCHIVED='{"id":"z-9"}' run "" list
+check "and an archive that is no array is no archive" "a-1:false" \
+    "$(jq -r '[.[] | "\(.id):\(.archived)"] | join(" ")' <<< "$OUT")"
+# The two lists' texts are told apart by a record separator, which JSON never
+# holds as itself: a name that has one says it as an escape.
+BW_LIST="$(jq -nc '[{id: "a-1", type: 1, name: "One\u001e[]\u001eTwo"}]')" BW_ARCHIVED="$ARCHIVED" run "" list
+check "a name with the lists' own separator in it: whole, and the archive beside it" '"One\u001e[]\u001eTwo"|2' \
+    "$(jq -c '.[0].name' <<< "$OUT")|$(jq -r length <<< "$OUT")"
 # A vault past 128 KiB, the most Linux takes as one argument: the two lists
 # are joined on stdin, so a large vault lists whole.
 jq -nc '[range(0; 1200) | {id: "big-\(.)", type: 1, name: ("item \(.) " + ("x" * 100))}]' > "$WORK/big.json"
 BW_LIST_FILE="$WORK/big.json" BW_ARCHIVED="$ARCHIVED" run "" list
 check "a vault of 1200 items, past one argument's 128 KiB, lists whole beside its archive" "1201" \
     "$(jq -r 'length' <<< "$OUT" 2>/dev/null)"
-FULL='[{"id":"f-1","type":1,"name":"Mail","favorite":true,"folderId":"fold-1","login":{"username":"me@example.org","password":"pa55","totp":"otpauth://totp/x?secret=ABC","uris":[{"uri":"https://mail.example.org"},{"uri":"https://other.example.org"}]},"notes":"the notes"}]'
+FULL='[{"id":"f-1","type":1,"name":"Mail","favorite":true,"folderId":"fold-1","login":{"username":"me@example.org","password":"pa55","totp":"otpauth://totp/x?secret=ABC","uris":[{"uri":"https://mail.example.org","match":null},{"uri":"https://other.example.org","match":3},{"uri":null,"match":0},{"uri":""}]},"notes":"the notes"}]'
 BW_LIST="$FULL" run "" list
-check "a login: its name, username, first address, a TOTP's presence, kind, star and folder" \
-    '{"id":"f-1","name":"Mail","username":"me@example.org","uri":"https://mail.example.org","totp":true,"type":1,"favorite":true,"archived":false,"folderId":"fold-1","publicKey":"","fingerprint":"","loaded":false,"allowed":false,"organizationId":"","collectionIds":[],"attachments":0,"pending":false}' \
+check "a login: its name, username, first address, a TOTP's presence, kind, star and folder, and every address with how it is matched" \
+    '{"id":"f-1","name":"Mail","username":"me@example.org","uri":"https://mail.example.org","totp":true,"type":1,"favorite":true,"archived":false,"folderId":"fold-1","publicKey":"","fingerprint":"","loaded":false,"allowed":false,"organizationId":"","collectionIds":[],"attachments":0,"pending":false,"uris":[{"uri":"https://mail.example.org","match":null},{"uri":"https://other.example.org","match":3}],"reprompt":false}' \
     "$(jq -c '.[0]' <<< "$OUT" 2>&1)"
 check "  and none of its secrets: no password, no TOTP seed, no notes" "0|0|0" \
     "$(grep -c pa55 <<< "$OUT")|$(grep -c 'secret=ABC' <<< "$OUT")|$(grep -c 'the notes' <<< "$OUT")"
+# A name and password some write into an address, before its host: no part of
+# whose site it is, and nothing the caller is to be handed with a list.
+BW_LIST='[{"id":"f-2","type":1,"name":"Router","login":{"uris":[{"uri":"https://home.example/a@b","match":null},{"uri":"http://admin:pa55@router.example:8080/x?u=a@b","match":1},{"uri":"https://me@mail.example","match":0},{"uri":"ftp://a:pa55@pa55@files.example/","match":2},{"uri":"https://[a-z]+@x\\.example/","match":4},{"uri":"me@example.org","match":3}]}}]' run "" list
+check "a name and password written into an address left out of its addresses, an @ anywhere else kept" \
+    '["https://home.example/a@b","http://router.example:8080/x?u=a@b","https://mail.example","ftp://files.example/","https://[a-z]+@x\\.example/","me@example.org"]|0' \
+    "$(jq -c '[.[0].uris[].uri]' <<< "$OUT" 2>&1)|$(grep -c pa55 <<< "$OUT")"
 
 run "" archive a-1
 check "archive is bw archive item, under BW_NOINTERACTION, and says archived" \
@@ -1979,6 +2186,25 @@ else
         "1|ssh-add is not installed, and it comes with openssh (pacman -S openssh)." "$ST|$ERRS"
     BW_ITEM='{"id":"ssh-2","type":1,"login":{}}' run "" ssh-add ssh-2
     check "a login is not an SSH key" "That item is not an SSH key." "$ERRS"
+    # THE MASTER PASSWORD, ASKED FOR AGAIN, below, for a key whose item asks.
+    # The cases with no agent are there, with the other verbs'.
+    AGAIN_KEY=$(jq -c '. + {id: "ssh-3", reprompt: 1}' <<< "$SSH_ITEM")
+    SSH_AUTH_SOCK="$AGENT" "$REAL_SSH_ADD" -q -d "$WORK/keys/vault.pub" 2>/dev/null
+    : > "$SSHADD_LOG"
+    BW_ITEM="$AGAIN_KEY" run "" ssh-add ssh-3
+    check "a key whose item asks for the master password again: refused with 3, and the agent handed nothing" \
+        "3|This item asks for your master password again.||mine@example.org" \
+        "$ST|$ERRS|$OUT$(grep '^ssh-add -q' "$SSHADD_LOG")|$(in_agent)"
+    mkdir -p "$WORK/bwdata"
+    printf '{"user_u_token_accessToken":"t"}' > "$WORK/bwdata/data.json"
+    BW_MASTER_IS=hunter2 BITWARDENCLI_APPDATA_DIR="$WORK/bwdata" BW_ITEM="$AGAIN_KEY" run $'hunter3\n' ssh-add ssh-3 --master
+    check "  with a wrong one: 4, and neither the item asked for nor the agent" \
+        "4|That is not the master password for this account.|unlock --passwordfile /dev/stdin --raw|mine@example.org" \
+        "$ST|$ERRS|$(argv_of)|$(in_agent)"
+    BW_MASTER_IS=hunter2 BITWARDENCLI_APPDATA_DIR="$WORK/bwdata" BW_ITEM="$AGAIN_KEY" run $'hunter2\n' ssh-add ssh-3 --master
+    check "  with the right one: in the agent" "0|added|mine@example.org vault@example.org" "$ST|$OUT|$(in_agent)"
+    run "" ssh-remove ssh-3
+
     # A key the agent will not take: ssh-add's own reason, which the popup
     # once said nothing of, after what failed -- and none of the key.
     BW_ITEM="$(jq -c '.sshKey.privateKey = "-----BEGIN OPENSSH PRIVATE KEY-----\nbm90IGEga2V5\n-----END OPENSSH PRIVATE KEY-----\n"' <<< "$SSH_ITEM")" \
@@ -2017,7 +2243,7 @@ LOGIN_SHARED=$(jq -c '. + {organizationId: "org-1", collectionIds: ["col-1"],
     attachments: [{id: "att-1", fileName: "scan.pdf", size: "2048", sizeName: "2 KB", url: "https://files.example.org/att-1"}]}' <<< "$LOGIN")
 BW_ITEM="$LOGIN_SHARED" run "" item i-1
 check "a login: bw get item, and one line of JSON with every field but its secrets" \
-    '0|get item i-1|{"id":"i-1","type":1,"name":"Mail","notes":"the notes","favorite":true,"folderId":"fold-1","archived":false,"organizationId":"org-1","collectionIds":["col-1"],"attachments":[{"id":"att-1","fileName":"scan.pdf","size":2048,"sizeName":"2 KB"}],"login":{"username":"me@example.org","uris":["https://mail.example.org","https://other.example.org"],"hasPassword":true,"hasTotp":true},"fields":[{"name":"PIN","type":1,"value":null},{"name":"PIN","type":1,"value":null},{"name":"Recovery","type":0,"value":"recovery words"},{"name":"Admin","type":2,"value":"true"},{"name":"Who","type":3,"value":null}]}' \
+    '0|get item i-1|{"id":"i-1","type":1,"name":"Mail","notes":"the notes","favorite":true,"folderId":"fold-1","archived":false,"organizationId":"org-1","collectionIds":["col-1"],"attachments":[{"id":"att-1","fileName":"scan.pdf","size":2048,"sizeName":"2 KB"}],"reprompt":false,"login":{"username":"me@example.org","uris":["https://mail.example.org","https://other.example.org"],"hasPassword":true,"hasTotp":true},"fields":[{"name":"PIN","type":1,"value":null},{"name":"PIN","type":1,"value":null},{"name":"Recovery","type":0,"value":"recovery words"},{"name":"Admin","type":2,"value":"true"},{"name":"Who","type":3,"value":null}]}' \
     "$ST|$(argv_of)|$OUT"
 check "  no password, no TOTP key and no hidden field's value in it" "0|0|0|0" \
     "$(grep -c 'Old-pa55word' <<< "$OUT")|$(grep -c JBSWY3DPEHPK3PXP <<< "$OUT")|$(grep -c 4321 <<< "$OUT")|$(grep -c 8765 <<< "$OUT")"
@@ -2035,7 +2261,7 @@ check "an SSH key: its public half and fingerprint, and not its private one" \
     "$(jq -c .sshKey <<< "$OUT")|$(grep -c 'PRIVATE KEY' <<< "$OUT")"
 BW_ITEM='{"id":"n-1","type":2,"name":"Router","notes":"on the fridge","secureNote":{"type":0},"archivedDate":"2026-11-01T00:00:00.000Z"}' run "" item n-1
 check "a note: its text, archived, and no kind's keys at all, with fields an empty list" \
-    'on the fridge|true|id type name notes favorite folderId archived organizationId collectionIds attachments fields|[]' \
+    'on the fridge|true|id type name notes favorite folderId archived organizationId collectionIds attachments reprompt fields|[]' \
     "$(jq -r .notes <<< "$OUT")|$(jq -r .archived <<< "$OUT")|$(jq -r 'keys_unsorted | join(" ")' <<< "$OUT")|$(jq -c .fields <<< "$OUT")"
 BW_ITEM="" BW_ERR="Not found." run "" item i-9
 check "an item bw does not have: bw's reason, and exit 1" "1|Not found.|" "$ST|$ERRS|$OUT"
@@ -2143,6 +2369,245 @@ check "an id that is not one: the usage, and bw not run" "1|usage: $(basename "$
 rm -f "$SESSION"
 BW_ITEM="$LOGIN" BW_VALUE=12345678 run "" totp-now i-1
 check "a locked vault gives no code, and bw is not run" "1|$LOCKED_SAYS||" "$ST|$ERRS|$OUT|$(argv_of)"
+
+# THE MASTER PASSWORD, ASKED FOR AGAIN, in the command: an item marked in any
+# of Bitwarden's apps, which bw hands out like any other.
+#
+# HANDS_OUT holds a row for each verb that hands out something of an item: its
+# words, the item it is run on, what it prints once it is answered, and which
+# of bw's commands must not have been run where it is not. contract/reprompt.txt
+# is held to the rows both ways, so a verb that joins the list is run here, and
+# one that hands something out and is not on it has to be put there by hand:
+# nothing here can know that.
+step "an item that asks for the master password again"
+session_for 3600
+ASKS_SAYS="This item asks for your master password again."
+WRONG_SAYS="That is not the master password for this account."
+UNLOCKS="unlock --passwordfile /dev/stdin --raw"
+DATA="$WORK/bwdata"
+mkdir -p "$DATA"
+cat > "$DATA/data.json" <<'JSON'
+{"stateVersion":73,"global_account_activeAccountId":"u","__PROTECTED__u_user_auto":"SEALED-KEY",
+ "user_u_ciphers_ciphers":{"i-1":{"name":"VAULT-ITEM"}},"user_u_folder_folders":{},"user_u_collection_collections":{},
+ "user_u_encryptedSend_sendUserEncrypted":{},"user_u_masterPassword_masterKeyEncryptedUserKey":"USER-KEY",
+ "user_u_token_accessToken":"ACCESS","user_u_token_refreshToken":"REFRESH"}
+JSON
+DATA_WAS=$(cat "$DATA/data.json"; stat -c %Y.%i "$DATA/data.json")
+export BITWARDENCLI_APPDATA_DIR="$DATA"
+LOGIN_ASKS=$(jq -c '. + {reprompt: 1}' <<< "$LOGIN")
+# Read by name, from the table's rows.
+# shellcheck disable=SC2034
+CARD_ASKS='{"id":"i-1","type":3,"name":"Card","card":{"number":"4111111111111111","code":"123"},"reprompt":1}'
+# shellcheck disable=SC2034
+WHO_ASKS='{"id":"i-1","type":4,"name":"Me","identity":{"email":"me@example.org"},"reprompt":1}'
+KEY_ASKS='{"id":"i-1","type":5,"name":"Key","sshKey":{"privateKey":"-----BEGIN OPENSSH PRIVATE KEY-----\nPRIV\n-----END OPENSSH PRIVATE KEY-----","publicKey":"ssh-ed25519 PUB me","keyFingerprint":"SHA256:FP"},"reprompt":1}'
+SAVED="$WORK/again-saved.txt"
+clip_is() { cat "$CLIP/text__plain" 2>/dev/null; }
+no_trace() { # what a check of the password could have left behind it
+    printf '%s%s' "$(find "$RT/quickshell/bitwarden" -name 'again.*' -o -name 'why.*' | sed 's|.*/||' | paste -sd' ' -)" \
+        "$([[ "$(cat "$DATA/data.json"; stat -c %Y.%i "$DATA/data.json")" == "$DATA_WAS" ]] || echo " bw's data file changed")"
+}
+HANDS_OUT=(
+    "item i-1|LOGIN_ASKS|{\"id\":\"i-1\"|-"
+    "copy i-1|LOGIN_ASKS|password copied|-"
+    "copy i-1 password|LOGIN_ASKS|password copied|-"
+    "copy i-1 totp|LOGIN_ASKS|totp copied|-"
+    "copy i-1 notes|LOGIN_ASKS|notes copied|-"
+    "copy i-1 field:PIN|LOGIN_ASKS|field:PIN copied|-"
+    "copy i-1 number|CARD_ASKS|number copied|-"
+    "copy i-1 code|CARD_ASKS|code copied|-"
+    "copy i-1 email|WHO_ASKS|email copied|-"
+    "reveal i-1 password|LOGIN_ASKS|Old-pa55word|-"
+    "reveal i-1 totp|LOGIN_ASKS|otpauth://totp/Mail?secret=JBSWY3DPEHPK3PXP&period=60&digits=8|-"
+    "reveal i-1 field:PIN|LOGIN_ASKS|4321|-"
+    "reveal i-1 number|CARD_ASKS|4111111111111111|-"
+    "reveal i-1 code|CARD_ASKS|123|-"
+    "reveal i-1 privatekey|KEY_ASKS|-----BEGIN OPENSSH PRIVATE KEY-----|-"
+    "totp i-1|LOGIN_ASKS|12345678|-"
+    "totp-now i-1|LOGIN_ASKS|{\"code\":\"12345678\"|-"
+    "share i-1 org-1 col-1|LOGIN_ASKS|shared|move"
+    "collections-set i-1 col-3|LOGIN_ASKS|{\"id\":\"i-1\"|edit"
+    "attachment-save i-1 att-1 $SAVED|LOGIN_ASKS|saved|get attachment"
+    "fill-login i-1|LOGIN_ASKS|{\"uris\":[{\"uri\":\"https://mail.example.org\"|-"
+)
+check "every verb contract/reprompt.txt names has a row here, or its cases with the agent, and no other verb has" \
+    "$(contract_list reprompt.txt | LC_ALL=C sort | paste -sd' ' -)" \
+    "$({ printf '%s\n' "${HANDS_OUT[@]}" | cut -d' ' -f1; echo ssh-add; } | LC_ALL=C sort -u | paste -sd' ' -)"
+for row in "${HANDS_OUT[@]}"; do
+    IFS='|' read -r verb which says never <<< "$row"
+    read -ra words <<< "$verb"
+    # shellcheck disable=SC2154 # $which names it, a variable of this section.
+    item=${!which}
+    reset_clip
+    rm -f "${SAVED:?}"
+    : > "$STDIN_LOG"
+    BW_ITEM="$item" BW_VALUE=12345678 BW_COLLECTIONS='[]' run "" "${words[@]}"
+    check "${verb/$WORK\//}: refused with 3, in words, and nothing let out" \
+        "3|$ASKS_SAYS|||absent|0|" \
+        "$ST|$ERRS|$OUT|$(clip_is)|$(is_there "$SAVED")|$( [[ "$never" == - ]] && echo 0 || grep -c "^argv: $never" "$BW_LOG")|$(no_trace)"
+    BW_ITEM="$item" BW_VALUE=12345678 BW_MASTER_IS="hunter2 \$x" run $'hunter2 $y\n' "${words[@]}" --master
+    check "  with a wrong password: 4, and bw never asked for the item" "4|$WRONG_SAYS|||absent|$UNLOCKS|" \
+        "$ST|$ERRS|$OUT|$(clip_is)|$(is_there "$SAVED")|$(argv_of)|$(no_trace)"
+    BW_ITEM="$item" BW_VALUE=12345678 BW_MASTER_IS="hunter2 \$x" run $'hunter2 $x\n' "${words[@]}" --master
+    check "  with the right one: its answer, the password checked first" "0||yes|$UNLOCKS|" \
+        "$ST|$ERRS|$([[ "$OUT" == "$says"* ]] && echo yes || echo "$OUT")|$(argv_of | cut -d'|' -f1)|$(no_trace)"
+done
+
+BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run $'\n' reveal i-1 password --master
+check "an empty line for a password: 3, as with none, and bw not run at all" "3|$ASKS_SAYS||" "$ST|$ERRS|$OUT|$(argv_of)"
+BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run "" reveal i-1 password --master
+check "  and so is no line" "3|$ASKS_SAYS||" "$ST|$ERRS|$OUT|$(argv_of)"
+BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run "hunter2" reveal i-1 password --master
+check "  a line with no newline after it is a password still" "0|Old-pa55word" "$ST|$OUT"
+AGAIN=1 MASTER_GIVEN=1 CODE=99999999 BW_ITEM="$LOGIN_ASKS" BW_VALUE=12345678 run "" totp i-1
+check "an environment that says it was answered already is not believed" "3|$ASKS_SAYS|" "$ST|$ERRS|$OUT"
+MASTER_GIVEN=1 BW_ITEM="$LOGIN" run "" reveal i-1 password
+check "  nor one that says a password was given, for an item that asks for none" "0|Old-pa55word" "$ST|$OUT"
+BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run $'hunter2\n' item i-1 --master
+check "the item, once it was answered, says that it asks, as one that does not says so" "true false" \
+    "$(jq -r .reprompt <<< "$OUT") $(BW_ITEM="$LOGIN" run "" item i-1; jq -r .reprompt <<< "$OUT")"
+
+BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run $'hunter2\n' reveal i-1 password --master
+check "the password goes to bw down a pipe, in no argv and no environment" "pipe hunter2|0|0" \
+    "$(typed_of)|$(grep -c '^argv: .*hunter2' "$BW_LOG")|$(grep -c '^env: .*hunter2' "$BW_LOG")"
+check "  which unlocks a copy of its data file, 0600 in a directory 0700, with what an unlock reads and no more" \
+    'alone: 700 600 ["global_account_activeAccountId","stateVersion","user_u_masterPassword_masterKeyEncryptedUserKey","user_u_token_accessToken"]' \
+    "$(grep '^alone: ' "$BW_LOG")"
+check "  made in the runtime directory and gone with the answer, in no session of the vault's, with no proxy to go out by" \
+    "$RT/quickshell/bitwarden/again.|absent||http://127.0.0.1:0 http://127.0.0.1:0" \
+    "$(sed -n 's/^alone at: \(.*again\.\).*/\1/p' "$BW_LOG")|$(is_there "$(sed -n 's/^alone at: //p' "$BW_LOG")")|$(session_of)|$(sed -n 's/^alone proxies: //p' "$BW_LOG")"
+check "  the session as it was, and the key that unlock made in it nowhere" "KEY|0" \
+    "$(sed -n 2p "$SESSION")|$(cat "$WORK/out" "$WORK/err" "$SESSION" | grep -c A-NEW-KEY)"
+check "  and nothing of it on the clipboard's log, or any stand-in's" "0" "$(cat "$ARGV_LOG" "$STDIN_LOG" | grep -c hunter2)"
+
+BW_ERR="Something else went wrong." BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run $'hunter2\n' reveal i-1 password --master
+check "bw refusing for another reason is not a wrong password: 1, with its words" \
+    "1|Your master password could not be checked: Something else went wrong.|$UNLOCKS|" "$ST|$ERRS|$(argv_of)|$OUT$(no_trace)"
+BW_ITEM="$LOGIN_ASKS" BW_KEY="" run $'hunter2\n' reveal i-1 password --master
+check "bw ending as if all were well and giving no key: no more is it a right one" \
+    "1|Your master password could not be checked|$UNLOCKS|" "$ST|$ERRS|$(argv_of)|$OUT$(no_trace)"
+for words in "reveal i-1 password" "copy i-1" "fill-login i-1"; do
+    read -ra words <<< "$words"
+    reset_clip
+    BW_CLEANEXIT=1 BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run $'hunter3\n' "${words[@]}" --master
+    check "BW_CLEANEXIT, by which bw ends so whatever it refused: ${words[0]} with a wrong password is wrong still" \
+        "4|$WRONG_SAYS|||$UNLOCKS|" "$ST|$ERRS|$OUT|$(clip_is)|$(argv_of)|$(no_trace)"
+done
+rm -f "$SESSION"
+BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run $'hunter2\n' reveal i-1 password --master
+check "a locked vault says so, and checks nothing: a password typed for one item does not open the vault" \
+    "1|$LOCKED_SAYS|||absent" "$ST|$ERRS|$OUT|$(argv_of)|$(is_there "$SESSION")"
+session_for 3600
+
+mkdir -p "$WORK/bwdata-late" "$WORK/bwdata-none"
+printf '{"user_u_token' > "$WORK/bwdata-late/data.json"
+( sleep 0.4; printf '%s' '{"user_u_token_accessToken":"t"}' > "$WORK/bwdata-late/data.json" ) &
+LATE=$!
+BITWARDENCLI_APPDATA_DIR="$WORK/bwdata-late" BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run $'hunter2\n' reveal i-1 password --master
+check "bw's data file caught half written: copied once it is whole" "0|Old-pa55word" "$ST|$OUT"
+wait "$LATE"
+BITWARDENCLI_APPDATA_DIR="$WORK/bwdata-none" BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run $'hunter2\n' reveal i-1 password --master
+check "  and none there at all: 1, saying so, and bw not run" \
+    "1|Your master password could not be checked, since bw's data file could not be read.||" "$ST|$ERRS|$OUT|$(argv_of)$(no_trace)"
+
+LEFT_OLD="$RT/quickshell/bitwarden/again.oldone" LEFT_NEW="$RT/quickshell/bitwarden/again.newone"
+leave_copies() {
+    mkdir -p "$LEFT_OLD" "$LEFT_NEW"
+    echo '{}' > "$LEFT_OLD/data.json"
+    echo '{}' > "$LEFT_NEW/data.json"
+    touch -d '2 minutes ago' "$LEFT_OLD"
+}
+leave_copies
+BW_ITEM="$LOGIN_ASKS" BW_MASTER_IS=hunter2 run $'hunter2\n' reveal i-1 password --master
+check "a copy that a killed check left is taken away by the next, and one still being made is not" "absent|present" \
+    "$(is_there "$LEFT_OLD")|$(is_there "$LEFT_NEW")"
+leave_copies
+run "" lock
+check "  and both by a lock" "absent|absent" "$(is_there "$LEFT_OLD")|$(is_there "$LEFT_NEW")"
+session_for 3600
+leave_copies
+run "" logout
+check "  and by a sign-out" "absent|absent" "$(is_there "$LEFT_OLD")|$(is_there "$LEFT_NEW")"
+session_for 3600
+
+step "  and what it does not ask for"
+BW_ITEM="$LOGIN_ASKS" BW_VALUE=me@example.org run "" copy i-1 username
+check "a user name, as Bitwarden's apps have it" "0|username copied|me@example.org" "$ST|$OUT|$(clip_is)"
+BW_ITEM="$KEY_ASKS" run "" copy i-1 publickey
+check "an SSH key's public half" "0|publickey copied|ssh-ed25519 PUB me" "$ST|$OUT|$(clip_is)"
+BW_ITEM="$KEY_ASKS" run "" copy i-1 fingerprint
+check "  and its fingerprint" "0|fingerprint copied|SHA256:FP" "$ST|$OUT|$(clip_is)"
+BW_ITEM="$KEY_ASKS" BW_MASTER_IS=hunter2 run "" copy i-1 publickey --master
+check "  given --master with nothing on stdin, it is copied all the same: there is nothing to check" "0|publickey copied|get item i-1" \
+    "$ST|$OUT|$(argv_of)"
+BW_LIST="[$LOGIN_ASKS,$(jq -c '. + {id: "i-2"}' <<< "$LOGIN")]" run "" list
+check "the list, which says which items ask and nothing more of them" "0|true false|0" \
+    "$ST|$(jq -r 'map(.reprompt) | join(" ")' <<< "$OUT")|$(grep -c 'Old-pa55word\|recovery words\|the notes' <<< "$OUT")"
+BW_ITEM="$LOGIN_ASKS" run '{"name":"New name"}' edit i-1
+check "an edit, which hands nothing out, and leaves the mark as it was" "0|1" "$ST|$(jq -r .reprompt "$EDITED")"
+BW_ITEM="$LOGIN_ASKS" run "" delete i-1
+check "a delete" "0|deleted" "$ST|$OUT"
+BW_ITEM="$LOGIN_ASKS" run "" archive i-1
+check "an archive" "0|archived" "$ST|$OUT"
+BW_ITEM="$LOGIN_ASKS" run "" delete i-1 --master
+check "and --master is no word of a verb that never asks: the usage" "1|usage: $(basename "$CLI") delete <id> [--permanent]" "$ST|$ERRS"
+
+step "  and which items ask"
+for mark in 0 null missing; do
+    if [[ "$mark" == missing ]]; then item="$LOGIN"; else item=$(jq -c --argjson m "$mark" '. + {reprompt: $m}' <<< "$LOGIN"); fi
+    BW_ITEM="$item" run "" reveal i-1 password
+    check "reprompt $mark: does not" "0|Old-pa55word" "$ST|$OUT"
+done
+for mark in 1 2 true; do
+    BW_ITEM=$(jq -c --argjson m "$mark" '. + {reprompt: $m}' <<< "$LOGIN") run "" reveal i-1 password
+    check "reprompt $mark: does, a kind this command does not know among them" "3|" "$ST|$OUT"
+done
+for words in "share i-1 org-1 col-1" "collections-set i-1 col-3" "attachment-save i-1 att-1 $SAVED" "totp i-1" "totp-now i-1" "reveal i-1 password" "copy i-1 password" "fill-login i-1"; do
+    read -ra words <<< "$words"
+    rm -f "${SAVED:?}"
+    BW_ERR="Not found." BW_VALUE="" run "" "${words[@]}"
+    check "${words[0]}: an item bw will not give, so nobody knows whether it asks, is refused" "1||absent|0" \
+        "$ST|$OUT|$(is_there "$SAVED")|$(grep -c '^argv: \(move\|edit\|get attachment\)' "$BW_LOG")"
+done
+for words in "totp i-1" "totp-now i-1" "copy i-1 totp"; do
+    read -ra words <<< "$words"
+    reset_clip
+    BW_ITEM_REFUSED=1 BW_VALUE=12345678 run "" "${words[@]}"
+    check "${words[*]}: a code bw gives for an item it did not is kept back, the item's mark being unread" "1|||0" \
+        "$ST|$OUT|$(clip_is)|$(grep -c 12345678 <<< "$ERRS")"
+done
+unset BITWARDENCLI_APPDATA_DIR
+
+# HOW bw ANSWERS IS NOT THE ENVIRONMENT'S TO CHOOSE. bw reads switches from it
+# that change what it says and the status it ends with, and a terminal can hold
+# any of them, and a session key of bw's own beside this command's. A verb of
+# each kind is run without and with all of them: its answer, its status and
+# what it asks of bw are one and the same, and no bw was given one.
+step "bw's own switches, where the environment holds them"
+switched() {
+    BW_CLEANEXIT=1 BW_QUIET=true BW_RESPONSE=true BW_PRETTY=true BW_RAW=true BW_SERVE=true \
+        BITWARDENCLI_DEBUG=true BW_SESSION=STRAY run "$@"
+}
+: > "$BW_LOG"
+BW_LOG="$BW_LOG" ARGV_LOG="$ARGV_LOG" BW_RAW=true BW_QUIET="" "$FAKE/bw" lock
+check "the stand-in writes down each one it was given, an empty one as well" " BW_QUIET BW_RAW" "$(sed -n 's/^switches://p' "$BW_LOG")"
+for row in "status|" "list|" "item i-1|" "reveal i-1 password|" "copy i-1|" "totp-now i-1|" "fill-login i-1|" \
+    'edit i-1|{"name":"New name"}' "generate|" "sync|" "unlock|hunter2" "lock|"; do
+    IFS='|' read -r verb typed <<< "$row"
+    read -ra words <<< "$verb"
+    said=()
+    for how in run switched; do
+        session_for 3600
+        reset_clip
+        BW_STATUS='{"status":"locked","userEmail":"a@b.c"}' BW_ITEM="$LOGIN" BW_LIST="[$LOGIN]" BW_VALUE=12345678 BW_KEY=NEWKEY \
+            "$how" "$typed"$'\n' "${words[@]}"
+        # The seconds a code has left are fewer by the second run.
+        said+=("$ST|$(sed -E 's/"remaining":[0-9]+/"remaining":N/' <<< "$OUT")|$ERRS|$(argv_sorted)|$(clip_is)")
+    done
+    check "$verb: answered as without them, by a bw that was given none" "${said[0]}|yes|0|0" \
+        "${said[1]}|$([[ -n "$(argv_of)" ]] && echo yes)|$(grep -c '^switches:' "$BW_LOG")|$(grep -c '^session: STRAY' "$BW_LOG")"
+done
+rm -f "$SESSION"
 
 step "edit: a patch merged with the item bw has"
 session_for 3600
@@ -2712,7 +3177,9 @@ check "the master password re-arms it, sealing its new key with no PIN asked: fi
     "unlocked|seal $PIN_REC $SEALED_T $PIN_COUNT: NEWKEY|true true 5 false|present" \
     "$(jq -r .state <<< "$OUT")|$(grep '^seal ' "$UNLOCK_LOG")|$(held)|$(is_there "$MARK")"
 rm -f "$SESSION"
-BW_LIVE_KEY=OTHER run $'2468\n' unlock --pin
+# With BW_CLEANEXIT in the environment besides, by which bw would say of any
+# key that it opens the vault.
+BW_CLEANEXIT=1 BW_LIVE_KEY=OTHER run $'2468\n' unlock --pin
 check "a sealed key bw no longer takes -- locked in a terminal since -- is wiped, and bw locked" \
     "locked|absent|absent|1" \
     "$(jq -r .state <<< "$OUT")|$(is_there "$SEALED_T")|$(is_there "$SESSION")|$(bw_locks)"
@@ -3005,7 +3472,7 @@ CURL_SAYS=offline BW_ITEM="$READ_ITEM" run "" item i-1
 check "item" "0|Mail" "$ST|$(jq -r .name <<< "$OUT" 2>&1)"
 CURL_SAYS=offline BW_ITEM="$READ_ITEM" run "" reveal i-1 password
 check "reveal" "0|pw" "$ST|$OUT"
-CURL_SAYS=offline BW_VALUE=123456 run "" totp i-1
+CURL_SAYS=offline BW_ITEM="$READ_ITEM" BW_VALUE=123456 run "" totp i-1
 check "totp" "0|123456" "$ST|$OUT"
 check "  and no probe was asked for any of them" "" "$(cat "$CURL_LOG")"
 CURL_SAYS=offline BW_KEY=KEY2 run $'hunter2\n' unlock
@@ -3057,6 +3524,13 @@ else
         "$(grep -cF "$OFF_PRIV" "$ARGV_LOG")|$(jq -c .login "$NOTE")"
     BW_OFFLINE_KEYS=1 BW_KEY=KEY run $'hunter2\n' unlock
     check "  a second unlock makes no second" "1" "$(vault_count)"
+    # The note is looked for only once the vault has been fetched: over one
+    # that lists nothing yet, the key file would be let go of and a second made.
+    mkdir -p "$WORK/bwdata-signed"
+    printf '{"global_account_activeAccountId":"u-1"}' > "$WORK/bwdata-signed/data.json"
+    BITWARDENCLI_APPDATA_DIR="$WORK/bwdata-signed" BW_OFFLINE_KEYS=1 BW_KEY=KEY run $'a@b.c\nhunter2\n\n\n' login
+    check "  a sign-in bw left without the vault: synced before the note is read" "sync|get item made-1|1" \
+        "$(sed -n 's/^argv: //p' "$BW_LOG" | grep -x 'sync\|get item made-1' | head -n 2 | paste -sd '|' -)|$(vault_count)"
     BW_STATUS='{"status":"locked"}' run "" status
     check "status: ready" "false 0 ready" "$(reach_of)"
 
@@ -3269,8 +3743,8 @@ run "" collections -x
 check "  an id that is not one: the usage" "1|" "$ST|$(argv_of)"
 : > "$STDIN_LOG"
 BW_ITEM="$LOGIN" run "" share i-1 org-1 col-1 col-2
-check "share: bw move, the collections an encoded array on its stdin, shared" \
-    '0|encode|move i-1 org-1|shared|["col-1","col-2"]' "$ST|$(argv_sorted)|$OUT|$(sed -n 's/^move i-1: //p' "$STDIN_LOG")"
+check "share: the item read for its mark, then bw move, the collections an encoded array on its stdin, shared" \
+    '0|encode|get item i-1|move i-1 org-1|shared|["col-1","col-2"]' "$ST|$(argv_sorted)|$OUT|$(sed -n 's/^move i-1: //p' "$STDIN_LOG")"
 run "" share i-1 org-1
 check "  with no collection: the usage, and bw not run" "1|usage: $(basename "$CLI") share <id> <organization id> <collection id>...|" \
     "$ST|$ERRS|$(argv_of)"
@@ -3278,8 +3752,8 @@ BW_ERR="This item already belongs to an organization." run "" share i-1 org-1 co
 check "  bw refusing: its reason" "1|This item already belongs to an organization." "$ST|$ERRS"
 : > "$STDIN_LOG"
 BW_ITEM="$LOGIN" run "" collections-set i-1 col-3
-check "collections-set: bw edit item-collections, the array on its stdin, and the item's id" \
-    '0|edit item-collections i-1|encode|{"id":"i-1"}|["col-3"]' \
+check "collections-set: the same, then bw edit item-collections, the array on its stdin, and the item's id" \
+    '0|edit item-collections i-1|encode|get item i-1|{"id":"i-1"}|["col-3"]' \
     "$ST|$(argv_sorted)|$OUT|$(sed -n 's/^edit item-collections: //p' "$STDIN_LOG")"
 run "" collections-set i-1 col-3 '../col'
 check "  a collection id that is not one: the usage" "1|" "$ST|$(argv_of)"
@@ -3288,7 +3762,7 @@ step "the trash"
 BW_TRASH='[{"id":"t-1","type":1,"name":"Old","login":{"username":"me","password":"gone-pa55"},"deletedDate":"2026-12-01T00:00:00.000Z","organizationId":"org-1","collectionIds":["col-1"]}]' \
     run "" trash
 check "trash: bw list items --trash, each as list's, with its deletedDate, and no secret" \
-    '0|list items --trash|{"id":"t-1","name":"Old","username":"me","uri":"","totp":false,"type":1,"favorite":false,"archived":false,"folderId":"","publicKey":"","fingerprint":"","loaded":false,"allowed":false,"organizationId":"org-1","collectionIds":["col-1"],"attachments":0,"pending":false,"deletedDate":"2026-12-01T00:00:00.000Z"}|0' \
+    '0|list items --trash|{"id":"t-1","name":"Old","username":"me","uri":"","totp":false,"type":1,"favorite":false,"archived":false,"folderId":"","publicKey":"","fingerprint":"","loaded":false,"allowed":false,"organizationId":"org-1","collectionIds":["col-1"],"attachments":0,"pending":false,"uris":[],"reprompt":false,"deletedDate":"2026-12-01T00:00:00.000Z"}|0' \
     "$ST|$(argv_of)|$(jq -c '.[0]' <<< "$OUT")|$(grep -c gone-pa55 <<< "$OUT")"
 check "  contract/trash-keys.txt's keys, in its order: list's, and deletedDate after them" \
     "$(contract_list trash-keys.txt | paste -sd' ' -)|$(contract_list item-keys.txt | paste -sd' ' -) deletedDate" \
@@ -3318,19 +3792,19 @@ check "  no file there: said, and bw not run" "1|There is no file to attach at $
 BW_ITEM="$LOGIN_SHARED" BW_ERR="Premium status is required to use this feature." run "" attachment-add i-1 "$WORK/new.txt"
 check "  bw refusing: its reason" "1|Premium status is required to use this feature." "$ST|$ERRS"
 mkdir -p "$WORK/saves"
-run "" attachment-save i-1 att-1 "$WORK/saves/scan.pdf"
+BW_ITEM="$LOGIN" run "" attachment-save i-1 att-1 "$WORK/saves/scan.pdf"
 check "attachment-save: bw get attachment into a directory of the run's own, then the file moved to the path" \
     "0|saved|ATTACHED-BYTES|600|" \
     "$ST|$OUT|$(cat "$WORK/saves/scan.pdf")|$(mode_of "$WORK/saves/scan.pdf")|$(find "$WORK/saves" -name '.jayos-bitwarden.*')"
-check "  through --itemid and --output" "get attachment att-1 --itemid i-1 --output" \
-    "$(argv_of | sed 's| /.*||')"
+check "  through --itemid and --output, once the item is read for its mark" \
+    "get item i-1|get attachment att-1 --itemid i-1 --output" "$(argv_of | sed 's| /.*||')"
 run "" attachment-save i-1 att-1 "$WORK/saves/scan.pdf"
 check "  never over a file there: refused, the file as it was, and bw not run" \
     "1|There is a file at $WORK/saves/scan.pdf already, so nothing was saved.|ATTACHED-BYTES|" \
     "$ST|$ERRS|$(cat "$WORK/saves/scan.pdf")|$(argv_of)"
 run "" attachment-save i-1 att-1 "$WORK/no-dir/scan.pdf"
 check "  into a directory that is not there: refused" "1|There is no directory $WORK/no-dir to save into." "$ST|$ERRS"
-BW_ERR="Attachment \`att-9\` was not found." run "" attachment-save i-1 att-9 "$WORK/saves/other.pdf"
+BW_ITEM="$LOGIN" BW_ERR="Attachment \`att-9\` was not found." run "" attachment-save i-1 att-9 "$WORK/saves/other.pdf"
 check "  bw refusing: its reason, nothing at the path, and no directory left behind" \
     "1|Attachment \`att-9\` was not found.|absent|" \
     "$ST|$ERRS|$(is_there "$WORK/saves/other.pdf")|$(find "$WORK/saves" -name '.jayos-bitwarden.*')"
@@ -3450,6 +3924,496 @@ check "an address that is not one: the usage, and bw not run" "1|usage: $(basena
 run "" send-receive "$URL"
 check "no such Send: bw's reason" "1|Not found." "$ST|$ERRS"
 
+# ── bw ends once it has answered ─────────────────────────────────────────────
+#
+# BW ENDS in the command, run: a bw that is a script for node, as
+# bitwarden-cli's is, which answers, sets the status it will exit with, and
+# then has something left, as BW_NODE says:
+#
+#   timer     two intervals nothing will clear, one from before the answer and
+#             one from after it, which is what bw's own code leaves
+#   late      something still to write, 1300 ms after the answer, on a
+#             setTimeout, as a write that waits for the lock on bw's data file
+#   reply     a request whose answer comes 500 ms after bw's own, written down
+#   silent    a request to a server that never says a thing
+#   slow      its answer still to give: three parts of it, on an interval,
+#             and the status only after the last
+#
+# It writes down the NODE_OPTIONS it was started with, and that it was held up
+# where it is still there after six seconds, which is when it gives up: a real
+# one would be there for as long as what it waits on.
+step "bw ends once it has answered"
+if ! PATH="$SYS" command -v node >/dev/null 2>&1; then
+    skip "a bw that ends once it has answered not exercised: node is not installed"
+else
+    NODE_BW="$WORK/node-bw"
+    mkdir -p "$NODE_BW"
+    cat > "$NODE_BW/bw" <<'STUB'
+#!/usr/bin/env node
+const { appendFileSync, writeFileSync } = require("node:fs");
+const net = require("node:net");
+const mode = process.env.BW_NODE ?? "";
+const said = JSON.stringify({ status: "unauthenticated", userEmail: "a@example.org", serverUrl: "https://vault.example.org" });
+const log = (line) => appendFileSync(process.env.BW_LOG, `${line}\n`);
+log(`argv: ${process.argv.slice(2).join(" ")}`);
+log(`options: ${process.env.NODE_OPTIONS ?? "none"}`);
+if (process.argv[2] === "config") {
+  process.exit(0);
+}
+if (process.argv[2] === "get") {
+  process.stdout.write(JSON.stringify({ id: "i-1", type: 1, login: { password: "Old-pa55word" }, reprompt: 1 }));
+  process.exit(0);
+}
+if (process.argv[2] === "unlock") {
+  // Every way bw has out, tried, and what came of each written down in one
+  // line. An address nobody listens on would refuse with a word of its own,
+  // so the word says that nothing was tried.
+  const word = (why) => why?.code ?? why?.cause?.code ?? String(why);
+  const asked = (get, at) => new Promise((done) => get(at, () => done("answered")).on("error", (why) => done(word(why))));
+  Promise.all([
+    new Promise((done) => net.connect(4999, "127.0.0.1", () => done("answered")).on("error", (why) => done(word(why)))),
+    asked(require("node:http").get, "http://127.0.0.1:4999/"),
+    asked(require("node:https").get, "https://127.0.0.1:4999/"),
+    fetch("http://127.0.0.1:4999/").then(() => "answered", word),
+    new Promise((done) => net.connect(4999, "a.name.example", () => done("answered")).on("error", (why) => done(word(why)))),
+  ]).then((came) => {
+    const ways = ["socket", "http", "https", "fetch", "name"];
+    writeFileSync(process.env.BW_LEFT, came.map((what, at) => `${ways[at]} ${what}`).join(", "));
+    process.stdout.write("A-NEW-KEY");
+    process.exitCode = 0;
+  });
+  return;
+}
+setTimeout(() => {
+  log("held up");
+  process.exit(9);
+}, 6000).unref();
+const answer = () => {
+  if (process.env.BW_RC) {
+    process.stderr.write("The server says no.\n");
+  } else {
+    process.stdout.write(said);
+  }
+  process.exitCode = Number(process.env.BW_RC ?? 0);
+};
+if (mode === "timer") {
+  setInterval(() => {}, 1000);
+  setTimeout(answer, 50);
+  setTimeout(() => setInterval(() => {}, 1000), 100);
+} else if (mode === "late") {
+  answer();
+  setTimeout(() => writeFileSync(process.env.BW_LEFT, "written"), 1300);
+} else if (mode === "reply" || mode === "silent") {
+  // Both ends of the request are in this one process. The server's own timer
+  // is let go of, so that what is left is the request, as a real one's is.
+  const server = net.createServer((peer) => {
+    if (mode === "reply") {
+      setTimeout(() => peer.end("replied"), 500).unref();
+    }
+  });
+  server.listen(0, "127.0.0.1", () => {
+    const socket = net.connect(server.address().port, "127.0.0.1");
+    server.unref();
+    socket.on("data", (what) => writeFileSync(process.env.BW_LEFT, what));
+    socket.on("connect", answer);
+  });
+} else if (mode === "slow") {
+  const parts = [said.slice(0, 20), said.slice(20, 40), said.slice(40)];
+  const next = setInterval(() => {
+    process.stdout.write(parts.shift());
+    if (parts.length === 0) {
+      clearInterval(next);
+      process.exitCode = 0;
+    }
+  }, 100);
+} else {
+  answer();
+}
+STUB
+    chmod +x "$NODE_BW/bw"
+    # node_run <verb> [<arg>...]: the command, over that bw.
+    LEFT_FILE="$WORK/left"
+    node_run() { rm -f "$LEFT_FILE"; BW_LEFT="$LEFT_FILE" RUN_PATH="$NODE_BW:$FAKE:$SYS" run "" "$@"; }
+    held_up() { grep -c '^held up$' "$BW_LOG"; }
+    options_of() { sed -n 's/^options: //p' "$BW_LOG" | sort -u | paste -sd'|' -; }
+    REQUIRED="--require=\"$LAID/lib/jayos-bitwarden/bw-ends.cjs\" "
+
+    node_run status
+    check "the answer comes through, from a bw started with bw-ends.cjs" "unauthenticated|a@example.org|$REQUIRED" \
+        "$(jq -r '"\(.state)|\(.email)"' <<< "$OUT")|$(options_of)"
+    BW_NODE=timer node_run status
+    check "a bw with its own timers left: gone with its answer, and not held up by them" "unauthenticated|0" \
+        "$(jq -r .state <<< "$OUT")|$(held_up)"
+    BW_NODE=late node_run status
+    check "one with something still to write: let write it, however long it waits" "unauthenticated|0|written" \
+        "$(jq -r .state <<< "$OUT")|$(held_up)|$(cat "$LEFT_FILE" 2>/dev/null)"
+    BW_NODE=reply node_run status
+    check "one with a request under way: let have its answer, for a second" "unauthenticated|0|replied" \
+        "$(jq -r .state <<< "$OUT")|$(held_up)|$(cat "$LEFT_FILE" 2>/dev/null)"
+    BW_NODE=silent node_run status
+    check "one whose request is never answered: ended once that second is over, not kept for ever" "unauthenticated|0" \
+        "$(jq -r .state <<< "$OUT")|$(held_up)"
+    BW_NODE=slow node_run status
+    check "one that has not answered yet is let finish: every part of it" "unauthenticated|a@example.org|0" \
+        "$(jq -r '"\(.state)|\(.email)"' <<< "$OUT")|$(held_up)"
+    session_for 3600
+    BW_NODE=silent BW_RC=1 node_run sync
+    check "and one that failed fails still, with its reason, when it is ended so" "1|The server did not answer the sync: The server says no.|0" "$ST|$ERRS|$(held_up)"
+    rm -f "$SESSION"
+    # THE MASTER PASSWORD, ASKED FOR AGAIN: the bw that checks one has
+    # bw-alone.cjs ahead of bw-ends.cjs, and no other does.
+    session_for 3600
+    mkdir -p "$WORK/bwdata"
+    printf '{"user_u_token_accessToken":"t"}' > "$WORK/bwdata/data.json"
+    ALONE="--require=\"$LAID/lib/jayos-bitwarden/bw-alone.cjs\" "
+    rm -f "$LEFT_FILE"
+    printf 'hunter2\n' > "$WORK/typed"
+    BW_LEFT="$LEFT_FILE" BITWARDENCLI_APPDATA_DIR="$WORK/bwdata" RUN_PATH="$NODE_BW:$FAKE:$SYS" run $'hunter2\n' reveal i-1 password --master
+    check "a bw that checks a master password reaches nobody: not a socket, a request, a fetch or a name" \
+        "0|Old-pa55word|socket ENETUNREACH, http ENETUNREACH, https ENETUNREACH, fetch ENETUNREACH, name ENETUNREACH|0" \
+        "$ST|$OUT|$(cat "$LEFT_FILE" 2>/dev/null)|$(held_up)"
+    check "  and the one that gives the item is as any other" "unlock: $ALONE$REQUIRED|get: $REQUIRED" \
+        "$(awk '/^argv: / { verb = $2 } /^options: / { sub(/^options: /, ""); print verb ": " $0 }' "$BW_LOG" | paste -sd'|' -)"
+    rm -f "$SESSION"
+    NODE_OPTIONS="--max-old-space-size=512" node_run status
+    check "a NODE_OPTIONS the caller had is kept, after it" "unauthenticated|$REQUIRED--max-old-space-size=512" \
+        "$(jq -r .state <<< "$OUT")|$(options_of)"
+    # A place with a space, a quote and a backslash in its name, each of which
+    # NODE_OPTIONS would take for something else.
+    ODD="$WORK/a \"quoted\" \\ place/usr"
+    install -Dm755 "$CLI" "$ODD/bin/jayos-bitwarden"
+    install -Dm644 "$ROOT/src/bw-ends.cjs" "$ODD/lib/jayos-bitwarden/bw-ends.cjs"
+    LAID_CLI=$CLI
+    CLI="$ODD/bin/jayos-bitwarden"
+    BW_NODE=timer node_run status
+    check "found by its whole path, whatever is in the path" "unauthenticated|0" "$(jq -r .state <<< "$OUT")|$(held_up)"
+    rm -f "$ODD/lib/jayos-bitwarden/bw-ends.cjs"
+    node_run status
+    check "not there: bw is started as it always was, and answers" "unauthenticated|none" "$(jq -r .state <<< "$OUT")|$(options_of)"
+    CLI=$LAID_CLI
+fi
+# A bw built as one program, with its own node in it, is no script: it is told
+# nothing, since it need not know the option.
+PLAIN_BW="$WORK/plain-bw"
+mkdir -p "$PLAIN_BW"
+printf '#!/usr/bin/env bash\nprintf "options: %%s\\n" "${NODE_OPTIONS-none}" >> "$BW_LOG"\nprintf "%%s" "{\\"status\\":\\"unauthenticated\\"}"\n' > "$PLAIN_BW/bw"
+chmod +x "$PLAIN_BW/bw"
+RUN_PATH="$PLAIN_BW:$FAKE:$SYS" run "" status
+check "a bw that is no script for node: started as it always was" "unauthenticated|none" \
+    "$(jq -r .state <<< "$OUT")|$(sed -n 's/^options: //p' "$BW_LOG")"
+
+# ── suggestions ──────────────────────────────────────────────────────────────
+#
+# SUGGESTIONS: the verb hands what it is given to the package's helper and
+# prints what that says. What the helper says of a window, a browser's files,
+# an address and a title is held by its own cases, in sm/suggest/src, over a
+# /proc, a profile and a bus made for them. Here it is run once for real, over
+# a process of this suite's.
+step "suggest: which items belong to the window in front"
+ASKED='{"window":{"pid":1,"title":"Bank: sign in"},"items":[{"id":"a-1","uris":[{"uri":"https://bank.example","match":null}]}],"learned":{}}'
+said_of() { sed -n "s/^$1: //p" "$SUGGEST_LOG"; }
+# A runtime directory with nothing in it: whatever the verb made would show.
+FRESH="$WORK/fresh-run"
+mkdir -m 700 "$FRESH"
+RUNTIME_DIR="$FRESH" run "$ASKED" suggest
+check "what is on stdin goes to the helper as it came, and its answer comes back" "0||bank.example title a-1:address" \
+    "$ST|$ERRS|$(jq -r '"\(.name) \(.source) \(.items[0].id):\(.items[0].why)"' <<< "$OUT")"
+check "  byte for byte, with bw's data file its one argument, and no session" \
+    "$ASKED|1|$H/.config/Bitwarden CLI/data.json|none" "$(said_of stdin)|$(said_of argv)|$(said_of session)"
+check "  no bw is run, no jq and no file made" "||" \
+    "$(argv_all)|$(grep '^jq ' "$ARGV_LOG" | tail -n1 | grep -F suggest)|$(find "$FRESH" -mindepth 1 | head -n1)"
+check "  and nothing asked of it is in an argument" "0" "$(grep -c 'bank.example' "$ARGV_LOG")"
+XDG_CONFIG_HOME="$WORK/config" run "$ASKED" suggest
+check "bw's data file is under XDG_CONFIG_HOME where there is one" "1|$WORK/config/Bitwarden CLI/data.json" "$(said_of argv)"
+XDG_CONFIG_HOME="$WORK/config" BITWARDENCLI_APPDATA_DIR="$WORK/a place" run "$ASKED" suggest
+check "  and where bw's own variable says, before it" "1|$WORK/a place/data.json" "$(said_of argv)"
+# Every other verb wipes a session past its time as it starts, and moves one
+# to where the setting keeps it: this one has no business with either.
+session_for -10
+BW_LOCK_ON=never run "$ASKED" suggest
+check "a session is neither read, wiped nor moved" "0|present|absent" "$ST|$(is_there "$SESSION")|$(is_there "$KEPT_DIR/session")"
+rm -f "$SESSION"
+SUGGEST_RC=2 run '{"window"' suggest
+check "a helper that refuses is a refusal, with its own reason" \
+    "2||What came on stdin is not a window and its items: line 1, column 2." "$ST|$OUT|$ERRS"
+mv "$LAID/lib/jayos-bitwarden/jayos-bitwarden-suggest" "$WORK/suggest.away"
+SUGGEST_GONE="1||This package's suggestion helper, jayos-bitwarden-suggest, is missing, so install jayos-bitwarden again."
+run "$ASKED" suggest
+check "with no helper: a sentence on stderr, and 1" "$SUGGEST_GONE" "$ST|$OUT|$ERRS"
+mv "$WORK/suggest.away" "$LAID/lib/jayos-bitwarden/jayos-bitwarden-suggest"
+chmod 644 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-suggest"
+run "$ASKED" suggest
+check "  and with one that is no program" "$SUGGEST_GONE" "$ST|$OUT|$ERRS"
+chmod 755 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-suggest"
+printf '#!/bin/sh\necho somebody else\n' > "$FAKE/jayos-bitwarden-suggest"
+chmod 755 "$FAKE/jayos-bitwarden-suggest"
+run "$ASKED" suggest
+check "  and one of its name on PATH is never run" "bank.example" "$(jq -r .name <<< "$OUT")"
+rm -f "$FAKE/jayos-bitwarden-suggest"
+
+step "suggest, with the real jayos-bitwarden-suggest"
+REAL_SUGGEST=""
+for b in "$ROOT/sm/target/release/jayos-bitwarden-suggest" "$ROOT/sm/target/debug/jayos-bitwarden-suggest"; do
+    [[ -x "$b" ]] && { REAL_SUGGEST=$b; break; }
+done
+if [[ -z "$REAL_SUGGEST" ]]; then
+    skip "the real suggestion helper not exercised: none is built under sm/target (cargo build --manifest-path sm/Cargo.toml)"
+else
+    KNOWS="$WORK/knows/usr"
+    install -Dm755 "$CLI" "$KNOWS/bin/jayos-bitwarden"
+    install -Dm755 "$REAL_SUGGEST" "$KNOWS/lib/jayos-bitwarden/jayos-bitwarden-suggest"
+    LAID_CLI=$CLI
+    CLI="$KNOWS/bin/jayos-bitwarden"
+    # A program of the machine's, whose window this could be: this shell's own
+    # sleep, named by the file it runs.
+    sleep 60 &
+    SLEEPER=$!
+    for _ in $(seq 100); do [[ "$(readlink "/proc/$SLEEPER/exe" 2>/dev/null)" == */sleep || "$(readlink "/proc/$SLEEPER/exe" 2>/dev/null)" == */coreutils ]] && break; sleep 0.05; done
+    THE_EXE=$(readlink "/proc/$SLEEPER/exe")
+    asked_of() { jq -nc --argjson pid "$1" --arg title "$2" --arg key "$3" \
+        '{window: {pid: $pid, title: $title}, items: [{id: "a-1", uris: []}, {id: "b-2", uris: [{uri: "https://bank.example", match: null}]}], learned: {($key): "b-2"}}'; }
+    run "$(asked_of "$SLEEPER" "bank.example: sign in" "exe:$THE_EXE")" suggest
+    if [[ "$(jq -r .for <<< "$OUT" 2>/dev/null)" == "" && "$(jq -r .learn <<< "$OUT" 2>/dev/null)" == "" && "$ST" == 0 ]]; then
+        # A machine whose sleep is a script's or a shell's, as busybox's is:
+        # a program that runs others is nobody's.
+        skip "a program's own window not exercised: ${THE_EXE:-sleep} is not a program with a name of its own here"
+    else
+        check "a program's window: the item last copied over that program, by the file it runs" \
+            "0||app|program|true|b-2:copied|exe:$THE_EXE" \
+            "$ST|$ERRS|$(jq -r '"\(.for)|\(.source)|\(.sure)|\(.items | map("\(.id):\(.why)") | join(" "))|\(.learn)"' <<< "$OUT")"
+        run "$(asked_of "$SLEEPER" "bank.example: sign in" "exe:/usr/bin/another")" suggest
+        check "  and what its title says of a site is nothing: nothing copied, nothing suggested" "app||" \
+            "$(jq -r '"\(.for)|\(.titleNames)|\(.items | map(.id) | join(" "))"' <<< "$OUT")"
+    fi
+    kill "$SLEEPER" 2>/dev/null; wait "$SLEEPER" 2>/dev/null
+    run "$(asked_of 4194399 "bank.example" "exe:/x")" suggest
+    check "a window whose process is gone: nothing said of it" \
+        '0|{"for":"","name":"","source":"","sure":false,"insecure":false,"titleNames":"","items":[],"learn":""}' "$ST|$OUT"
+    run '{"window":{"pid":1},"items":[{"id":7,"note":"https://secret-site.example"}]}' suggest
+    check "what is no such object: refused, where it went wrong said, and never what was there" "2||0" \
+        "$ST|$OUT|$(grep -c 'secret-site' <<< "$ERRS")"
+    check "  as a line and a column" "What came on stdin is not a window and its items: line 1, column 36." "$ERRS"
+    CLI=$LAID_CLI
+fi
+
+# ── filling ──────────────────────────────────────────────────────────────────
+#
+# FILLING: the verb that gives way to the package's helper, the one that asks
+# whether it answers, and the one the helper runs at a press. What the helper
+# does with a browser, a page and a press is held by its own cases, in
+# sm/fill, over a browser made for them; one of those runs this command.
+step "fill-helper: the helper, in the command's own place"
+filled_of() { sed -n "s/^$1: //p" "$FILL_LOG"; }
+RAN="$RT/quickshell/bitwarden/fill"
+THIS=$(realpath "$CLI")
+session_for 3600
+: > "$ARGV_LOG"
+run '{"locked":true}' fill-helper
+check "it is run with where to listen, this command and bw's data file" \
+    "<run> <$RAN> <$THIS> <$H/.config/Bitwarden CLI/data.json>" "$(filled_of words)"
+check "  in the command's place, with its stdin, its stdout and its status, and no session" \
+    "$$|{\"locked\":true}|{\"listening\":true}|7|none" \
+    "$(filled_of 'started by')|$(filled_of stdin)|$OUT|$ST|$(filled_of session)"
+check "  with no bw run, and nothing said of the key in an argument" "|0" "$(argv_all)|$(grep -cw KEY "$ARGV_LOG")"
+rm -f "$SESSION"
+FRESH="$WORK/fresh-fill"
+mkdir -m 700 "$FRESH"
+RUNTIME_DIR="$FRESH" run "" fill-helper
+check "the directory it is to listen in is made for it, and nobody else's to look into" "700 700" \
+    "$(mode_of "$FRESH/quickshell/bitwarden") $(mode_of "$FRESH")"
+FILL_SOCKET=/tmp/elsewhere FILL_HELPER=/bin/true run "" fill-helper
+check "  whatever the environment says of either" "$RAN" "$(filled_of words | sed -E 's/^<run> <([^>]*)>.*/\1/')"
+# It is started with none of the person's settings, since it would hold them
+# for as long as it runs, and a run that settles the vault does it by the
+# default's where it was given none: status, after it, is one.
+clean_unlocks
+mkdir -p "$KEPT_DIR"
+printf '0\nNEVERKEY\n' > "$KEPT"
+printf 'sealed:NEVERKEY' > "$SEALED_DISK"
+printf 'NEVERKEY' > "$FACE_RING"
+: > "$ARGV_LOG"
+run "" fill-helper
+check "a start of it leaves the vault as it is: a session under never, one sealed for after a restart, a face's key" \
+    "7|present|absent|present|absent|present|0|" \
+    "$ST|$(is_there "$KEPT")|$(is_there "$SESSION")|$(is_there "$SEALED_DISK")|$(is_there "$SEALED_T")|$(is_there "$FACE_RING")|$(grep -c 'face-drop' "$ARGV_LOG")|$(argv_all)"
+BW_STATUS='{"status":"locked"}' run "" status
+check "  where a verb that reads the session settles each by the settings it has" "absent|absent|present|absent" \
+    "$(is_there "$KEPT")|$(is_there "$SEALED_DISK")|$(is_there "$SEALED_T")|$(is_there "$FACE_RING")"
+clean_unlocks
+: > "$MARK"
+run "" fill-helper
+check "  and locks nothing where bw may still hold a key and nothing is left to open it with" "7||present" \
+    "$ST|$(argv_all)|$(is_there "$MARK")"
+clean_unlocks
+printf '#!/bin/sh\n' > "$WORK/a command"
+chmod 755 "$WORK/a command"
+run "" fill-helper "$WORK/a command"
+check "a command named is the one it is given, for a caller that sets this one's environment" "<$WORK/a command>" \
+    "$(filled_of words | grep -oF "<$WORK/a command>")"
+printf 'no program\n' > "$WORK/nothing"
+# One that is there and would run, named from where this is run.
+NEAR=$(realpath --relative-to="$PWD" "$WORK/a command")
+for words in "bitwarden.sh" "$NEAR" "$WORK/nothing" "$WORK/none" "$WORK"; do
+    : > "$FILL_LOG"
+    run "" fill-helper "$words"
+    check "  but not ${words##*/}, which is no whole path of a command" "1|usage: |" "$ST|${ERRS:0:7}|$(cat "$FILL_LOG")"
+done
+printf '#!/bin/sh\necho somebody else\n' > "$FAKE/jayos-bitwarden-fill"
+chmod 755 "$FAKE/jayos-bitwarden-fill"
+run "" fill-helper
+check "one of its name on PATH is never run" '{"listening":true}' "$OUT"
+
+step "fill-greeting: where a browser finds it"
+FILL_GREETS="unix:path=/x" RUNTIME_DIR="$FRESH" run "" fill-greeting
+check "what the helper says is the answer" "0|unix:path=/x||<greet> <$FRESH/quickshell/bitwarden/fill>" "$ST|$OUT|$ERRS|$(filled_of words)"
+run "" fill-greeting
+check "  and so is nothing, and 1, where none answers" "1||" "$ST|$OUT|$ERRS"
+rm -f "$FAKE/jayos-bitwarden-fill"
+EMPTY="$WORK/empty-run"
+mkdir -m 700 "$EMPTY"
+FILL_GREETS="unix:path=/x" RUNTIME_DIR="$EMPTY" run "" fill-greeting
+check "it makes nothing, and asks nobody anything" "|" "$(find "$EMPTY" -mindepth 1 | head -n1)|$(argv_all)"
+session_for -10
+FILL_GREETS="unix:path=/x" BW_LOCK_ON=never run "" fill-greeting
+check "  and neither reads, wipes nor moves a session" "present|absent" "$(is_there "$SESSION")|$(is_there "$KEPT_DIR/session")"
+rm -f "$SESSION"
+FILL_GONE="1||This package's helper that fills, jayos-bitwarden-fill, is missing, so install jayos-bitwarden again."
+mv "$LAID/lib/jayos-bitwarden/jayos-bitwarden-fill" "$WORK/fill.away"
+for verb in fill-helper fill-greeting; do
+    run "" "$verb"
+    check "$verb with no helper there: a sentence on stderr, and 1" "$FILL_GONE" "$ST|$OUT|$ERRS"
+done
+mv "$WORK/fill.away" "$LAID/lib/jayos-bitwarden/jayos-bitwarden-fill"
+chmod 644 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-fill"
+run "" fill-greeting
+check "  and with one that is no program" "$FILL_GONE" "$ST|$OUT|$ERRS"
+chmod 755 "$LAID/lib/jayos-bitwarden/jayos-bitwarden-fill"
+
+step "fill-login: one login, for the helper"
+session_for 3600
+# A password with what a shell, a line and a JSON reader each trip over.
+ODD=$'  p"a\\s\'s $HOME %s\tw\xc3\xb6rd\n'
+FOR_FILL=$(jq -nc --arg p "$ODD" '{id: "i-1", type: 1, name: "Bank", login: {username: "me \"x\"", password: $p, uris: [
+    {uri: "https://me:pw@bank.example/login", match: null}, {uri: "", match: 1}, {uri: "https://b.example", match: 3},
+    {uri: "^https://.*@x$", match: 4}]}}')
+: > "$ARGV_LOG"
+BW_ITEM="$FOR_FILL" run "" fill-login i-1
+printf '%s\n%s' '{"uris":[{"uri":"https://bank.example/login","match":null},{"uri":"https://b.example","match":3},{"uri":"^https://.*@x$","match":4}],"username":"me \"x\""}' "$ODD" > "$WORK/wanted"
+check "a line of its addresses and its name, and then its password to the byte, with nothing after it" "0||same" \
+    "$ST|$ERRS|$(cmp -s "$WORK/out" "$WORK/wanted" && echo same || od -c "$WORK/out" | tail -5)"
+check "  the item asked for once, with the session, and nothing of it in an argument" "get item i-1|KEY|0" \
+    "$(argv_of)|$(session_of)|$(grep -cF $'w\xc3\xb6rd' "$ARGV_LOG")"
+BW_LIST="[$FOR_FILL]" run "" list
+check "  the addresses are the list's, so that an offer made of the one is not turned down by the other" \
+    "$(head -n1 "$WORK/wanted" | jq -c .uris)" "$(jq -c '.[0].uris' <<< "$OUT")"
+BW_ITEM=$(jq -c 'del(.login.username, .login.uris)' <<< "$FOR_FILL") run "" fill-login i-1
+check "a login with no name and no address is a login" '0|{"uris":[],"username":""}' "$ST|$(head -n1 "$WORK/out")"
+for none in 'del(.login.password)' '.login.password = ""' '{id, type: 2, notes: "x"}'; do
+    BW_ITEM=$(jq -c "$none" <<< "$FOR_FILL") run "" fill-login i-1
+    check "with no password there is nothing to give, not even a name: $none" "1||That login has no password saved." "$ST|$OUT|$ERRS"
+done
+BW_ITEM="" BW_ERR="Not found." run "" fill-login i-9
+check "an item bw does not have: bw's reason, and 1" "1||Not found." "$ST|$OUT|$ERRS"
+for words in "" "../i-1" "i-1 --sideways" "i-1 --pin --face" "i-1 --pin --master" "i-1 pin"; do
+    read -ra words <<< "$words"
+    BW_ITEM="$FOR_FILL" run "" fill-login "${words[@]}"
+    check "fill-login ${words[*]}: the usage, and bw not run" "1||usage: $(basename "$CLI") fill-login <id> [--pin|--face|--master]|" \
+        "$ST|$OUT|$ERRS|$(argv_of)"
+done
+session_for 60
+BW_ITEM="$FOR_FILL" run "" fill-login i-1
+check "it is a use of the vault, which stays open for as long again" "yes" \
+    "$( (( $(head -n1 "$SESSION") > $(date +%s) + 800 )) && echo yes || echo no)"
+rm -f "$SESSION"
+BW_ITEM="$FOR_FILL" run "" fill-login i-1
+check "a locked vault gives nothing, and says so" "1||$LOCKED_SAYS|" "$ST|$OUT|$ERRS|$(argv_of)"
+
+step "fill-login --pin and --face, where every fill asks"
+clean_unlocks
+session_for 3600
+run $'2468\n' pin-set
+: > "$ARGV_LOG"; : > "$UNLOCK_LOG"
+BW_ITEM="$FOR_FILL" run $'2468\n' fill-login i-1 --pin
+check "the right PIN: the login, and nothing of the session the PIN opened" "0||same|open $PIN_REC $SEALED_T $PIN_COUNT 5: 2468" \
+    "$ST|$ERRS|$(cmp -s "$WORK/out" "$WORK/wanted" && echo same || echo other)|$(grep '^open ' "$UNLOCK_LOG")"
+check "  the PIN in no argument, the session as it was and no unlock made" "0|KEY|get item i-1" \
+    "$(grep -c 2468 "$ARGV_LOG")|$(sed -n 2p "$SESSION")|$(argv_of)"
+for left in 4 3 2 1; do
+    BW_ITEM="$FOR_FILL" run $'1111\n' fill-login i-1 --pin
+    check "a wrong one: 4, in words, the login not asked for, and $left left of the five" "4||That is not the PIN.||$((5 - left))" \
+        "$ST|$OUT|$ERRS|$(argv_of)|$(cat "$PIN_COUNT")"
+done
+BW_ITEM="$FOR_FILL" run $'1111\n' fill-login i-1 --pin
+check "  the fifth wipes what a PIN opens, as at an unlock, and leaves the vault open" \
+    "4||That was the last wrong PIN allowed, so the master password is needed once.|absent|present|0" \
+    "$ST|$OUT|$ERRS|$(is_there "$SEALED_T")|$(is_there "$SESSION")|$(bw_locks)"
+: > "$UNLOCK_LOG"
+BW_ITEM="$FOR_FILL" run $'2468\n' fill-login i-1 --pin
+check "  after which not even the right one is one, and nobody is asked" "1||The PIN cannot unlock until the master password has been typed once.||" \
+    "$ST|$OUT|$ERRS|$(argv_of)|$(grep '^open ' "$UNLOCK_LOG")"
+mkdir -p "$WORK/bwdata"
+printf '{"user_u_token_accessToken":"t"}' > "$WORK/bwdata/data.json"
+export BITWARDENCLI_APPDATA_DIR="$WORK/bwdata"
+BW_ITEM="$FOR_FILL" BW_MASTER_IS=hunter2 run $'wrong\n' fill-login i-1 --master
+check "  nor a wrong master password: 4, and the PIN still opens nothing" "4||$WRONG_SAYS|absent" "$ST|$OUT|$ERRS|$(is_there "$SEALED_T")"
+BW_ITEM="$FOR_FILL" BW_MASTER_IS=hunter2 run $'hunter2\n' fill-login i-1 --master
+check "the master password is asked for of a login with no mark, where the caller asks" "0||same|$UNLOCKS" \
+    "$ST|$ERRS|$(cmp -s "$WORK/out" "$WORK/wanted" && echo same || echo other)|$(argv_of | cut -d'|' -f1)"
+BW_ITEM="$FOR_FILL" run $'2468\n' fill-login i-1 --pin
+check "  and is what the wiped PIN waited for: it opens the same session again, with its five tries" "0||KEY|absent" \
+    "$ST|$ERRS|$(sed -n 's/^sealed://p' "$SEALED_T")|$(is_there "$PIN_COUNT")"
+FILL_ASKS=$(jq -c '. + {reprompt: 1}' <<< "$FOR_FILL")
+BW_ITEM="$FILL_ASKS" run $'2468\n' fill-login i-1 --pin
+check "an item's own mark asks for the master password, and a PIN is no answer to it" "3||$ASKS_SAYS" "$ST|$OUT|$ERRS"
+BW_ITEM="$FILL_ASKS" BW_MASTER_IS=hunter2 run $'hunter2\n' fill-login i-1 --master
+check "  which the master password is" "0||same" "$ST|$ERRS|$(cmp -s "$WORK/out" "$WORK/wanted" && echo same || echo other)"
+unset BITWARDENCLI_APPDATA_DIR
+rm -f "$PIN_REC"
+BW_ITEM="$FOR_FILL" run $'2468\n' fill-login i-1 --pin
+check "with no PIN set: said, and nothing asked" "1||There is no PIN set, so type the master password.|" "$ST|$OUT|$ERRS|$(argv_of)"
+
+printf 'KEY\n900\n' > "$FACE_RING"
+: > "$ARGV_LOG"
+BW_FACE=1 BW_FACE_SERVICE=my-face BW_ITEM="$FOR_FILL" run "" fill-login i-1 --face
+check "a face: the login, once the service has known it, and nothing of the key held for it" "0||same|face-get my-face" \
+    "$ST|$ERRS|$(cmp -s "$WORK/out" "$WORK/wanted" && echo same || echo other)|$(sed -n 's/^jayos-bitwarden-unlock //p' "$ARGV_LOG" | grep '^face-get')"
+BW_FACE=1 FACE_SAYS=no BW_ITEM="$FOR_FILL" run "" fill-login i-1 --face
+check "  one that is not known: 4, in the helper's words, and the login not asked for" "4||The face was not recognised.|" "$ST|$OUT|$ERRS|$(argv_of)"
+BW_FACE=1 FACE_SAYS=noservice BW_ITEM="$FOR_FILL" run "" fill-login i-1 --face
+check "  no service to ask is no wrong face: 1, in its words" "1||/etc/pam.d/quickshell-lock-howdy is not there" "$ST|$OUT|${ERRS%%,*}"
+BW_FACE=1 BW_ITEM="$FILL_ASKS" run "" fill-login i-1 --face
+check "  and an item's own mark is not answered by one" "3||$ASKS_SAYS" "$ST|$OUT|$ERRS"
+BW_ITEM="$FOR_FILL" run "" fill-login i-1 --face
+check "  with a face off, nothing" "1||Face unlock is off, so turn it on in the vault's settings first.|" "$ST|$OUT|$ERRS|$(argv_of)"
+mv "$LAID/lib/jayos-bitwarden/jayos-bitwarden-unlock" "$WORK/unlock.away"
+BW_ITEM="$FOR_FILL" run $'2468\n' fill-login i-1 --pin
+check "with the helper that knows a PIN missing: said, and nothing given" \
+    "1||This package's unlock helper, jayos-bitwarden-unlock, is missing, so install jayos-bitwarden again.|" "$ST|$OUT|$ERRS|$(argv_of)"
+mv "$WORK/unlock.away" "$LAID/lib/jayos-bitwarden/jayos-bitwarden-unlock"
+clean_unlocks
+
+step "fill-greeting, with the real jayos-bitwarden-fill"
+REAL_FILL=""
+for b in "$ROOT/sm/target/release/jayos-bitwarden-fill" "$ROOT/sm/target/debug/jayos-bitwarden-fill"; do
+    [[ -x "$b" ]] && { REAL_FILL=$b; break; }
+done
+if [[ -z "$REAL_FILL" ]]; then
+    skip "the real helper that fills not exercised: none is built under sm/target (cargo build --manifest-path sm/Cargo.toml)"
+else
+    FILLS="$WORK/fills/usr"
+    install -Dm755 "$CLI" "$FILLS/bin/jayos-bitwarden"
+    install -Dm755 "$REAL_FILL" "$FILLS/lib/jayos-bitwarden/jayos-bitwarden-fill"
+    LAID_CLI=$CLI
+    CLI="$FILLS/bin/jayos-bitwarden"
+    run "" fill-greeting
+    check "with nobody listening: nothing, and 1" "1||" "$ST|$OUT|$ERRS"
+    run "" fill-helper
+    check "with no Hyprland to say which window is in front, it does not begin, and says why" "1||yes" \
+        "$ST|$OUT|$([[ "$ERRS" == "Hyprland is not running here, and says which window is in front." \
+            || "$ERRS" == "The public suffix list is not installed, and nothing is filled without it." ]] && echo yes || echo "$ERRS")"
+    CLI=$LAID_CLI
+fi
+
 # ── with no bw ───────────────────────────────────────────────────────────────
 step "with no bw"
 MISSING='{"installed":false,"state":"missing","message":"The Bitwarden CLI (bw) is not installed."}'
@@ -3467,7 +4431,7 @@ check "list answers an empty list" "[]|0" "$OUT|$ST"
 for verb in item copy reveal totp totp-now sync archive unarchive delete edit create ssh-add ssh-create ssh-import generate \
             trash restore move folders folder-create folder-rename folder-delete organizations collections share \
             collections-set attachment-add attachment-save attachment-delete sends send-create send-edit send-text \
-            send-delete send-remove-password send-receive; do
+            send-delete send-remove-password send-receive fill-login; do
     RUN_PATH="$SYS" run "" "$verb" id-1 password
     check "$verb exits 1 and says nothing" "1||" "$ST|$OUT|$ERRS"
 done
@@ -3485,6 +4449,12 @@ RUN_PATH="$SYS" run "" ssh-remove id-1
 check "nor does ssh-remove" "1|The vault did not add that key." "$ST|$ERRS"
 RUN_PATH="$SYS" run "" version
 check "nor version" "0|$(sed -n 's/^VERSION_TEXT=//p' "$CLI")" "$ST|$OUT"
+RUN_PATH="$SYS" run "$ASKED" suggest
+check "nor suggest" "0|bank.example" "$ST|$(jq -r .name <<< "$OUT")"
+RUN_PATH="$SYS" run "" fill-helper
+check "nor fill-helper" '{"listening":true}' "$OUT"
+FILL_GREETS="unix:path=/x" RUN_PATH="$SYS" run "" fill-greeting
+check "nor fill-greeting" "0|unix:path=/x" "$ST|$OUT"
 rm -f "$SESSION"
 
 # ── version and the usage ────────────────────────────────────────────────────
@@ -3517,7 +4487,7 @@ check "every answer of item, totp-now, edit, create, ssh-create, ssh-import, gen
 # ssh-create and ssh-import ran only with an ssh-keygen.
 WANT_NEW="create edit generate item sm-copy sm-create sm-delete sm-edit sm-forget sm-list sm-projects sm-status sm-token totp-now"
 WANT_NEW+=" attachment-add collections collections-set folder-create folder-rename folders organizations"
-WANT_NEW+=" send-create send-edit send-receive send-remove-password sends trash"
+WANT_NEW+=" send-create send-edit send-receive send-remove-password sends trash suggest"
 [[ -n "$REAL_SSH_KEYGEN" ]] && WANT_NEW+=" ssh-create ssh-import"
 check "  and there were answers of every one of them to read" "$(tr ' ' '\n' <<< "$WANT_NEW" | sort | paste -sd' ' -)" \
     "$(cut -f1 "$WORK/corpus-new" | sort -u | paste -sd' ' -)"
@@ -3536,9 +4506,9 @@ check "every item list printed has item-keys.txt's keys, in its order" \
     "$(grep -E $'^list\t' "$WORK/corpus" | cut -f2- | jq -c '.[] | keys_unsorted' 2>/dev/null | sort -u | jq -r 'join(" ")')"
 check "agent's object has agent-keys.txt's" "$(contract_list agent-keys.txt | paste -sd' ' -)" \
     "$(grep -E $'^agent\t' "$WORK/corpus" | cut -f2- | jq -r 'keys_unsorted[]' 2>/dev/null | sort -u | paste -sd' ' -)"
-check "state is one of contract/README.md's words, or bw's own passed through" \
-    "locked migrating missing unauthenticated unknown unlocked" \
-    "$(grep -vE $'^(list|agent)\t' "$WORK/corpus" | cut -f2- | jq -r '.state' 2>/dev/null | sort -u | paste -sd' ' -)"
+check "state is one of contract/README.md's words, or bw's own passed through, in every answer but status --early's first line" \
+    "locked migrating missing oddstate unauthenticated unknown unlocked" \
+    "$(grep -vE $'^(list|agent)\t' "$WORK/corpus" | cut -f2- | jq -r 'select(.early != true) | .state' 2>/dev/null | sort -u | paste -sd' ' -)"
 check "and reason is choose or twofactor, from login, or held, from logout" "login choose|login twofactor|logout held" \
     "$(while IFS=$'\t' read -r verb line; do
            r=$(jq -r '.reason // empty' <<< "$line" 2>/dev/null)
@@ -3581,6 +4551,14 @@ check "every key send-receive printed is one contract/send-received-keys.txt lis
     "$(grep -E $'^send-receive\t' "$WORK/corpus-new" | cut -f2- | jq -r 'keys_unsorted[]' 2>/dev/null | LC_ALL=C sort -u | paste -sd' ' -)"
 check "  its three answers, each with its own keys" '["needsPassword"]|["type","fileName","path"]|["type","text"]' \
     "$(grep -E $'^send-receive\t' "$WORK/corpus-new" | cut -f2- | jq -c 'keys_unsorted' 2>/dev/null | sort -u | paste -sd'|' -)"
+check "suggest's object has contract/suggest-keys.txt's, in its order" "$(contract_list suggest-keys.txt | paste -sd' ' -)" \
+    "$(grep -E $'^suggest\t' "$WORK/corpus-new" | cut -f2- | grep -m1 '"items":\[{' | path_keys | grep -vx items | paste -sd' ' -)"
+check "  and every word in it is one of contract/suggest-words.txt's, or empty" "" \
+    "$(grep -E $'^suggest\t' "$WORK/corpus-new" | cut -f2- \
+        | jq -r '"for \(.for)", "source \(.source)", (.items[] | "why \(.why)")' | grep -vE ' $' | sort -u \
+        | grep -vxF -f <(contract_list suggest-words.txt))"
+check "what these cases asked it has contract/suggest-ask-keys.txt's keys" "$(contract_list suggest-ask-keys.txt | paste -sd' ' -)" \
+    "$(path_keys <<< "$ASKED" | grep -vxE 'window|items|items\[\]\.uris' | paste -sd' ' -)"
 check "installed is false with missing alone" "false missing" \
     "$(grep -vE $'^(list|agent)\t' "$WORK/corpus" | cut -f2- | jq -r 'select(.installed == false) | "false \(.state)"' 2>/dev/null | sort -u | paste -sd'|' -)"
 

@@ -5,7 +5,7 @@
 #   steps.sh fetch               the helpers' crates, as their Cargo.lock
 #                                pins them
 #   steps.sh build               the command, read through bash -n, and the
-#                                two helpers, built from those crates alone
+#                                four helpers, built from those crates alone
 #   steps.sh check               tests/shell's suite of the command, and the
 #                                helpers' own tests, over the tree
 #   steps.sh package <pkgdir>    install everything under <pkgdir>
@@ -31,11 +31,13 @@
 # fetches, build() builds, check() checks and package() packages. The command
 # is a bash script, which build asks bash to parse, so that a release that
 # does not is refused before it is packaged rather than found by the shell's
-# first call. The two helpers, sm/'s workspace -- the Secrets Manager's,
-# jayos-bitwarden-sm, and the PIN's and the face's, jayos-bitwarden-unlock,
-# in sm/unlock/ -- are Rust, built as Arch builds a Rust package: every crate fetched in prepare() against Cargo.lock, and
-# built, tested and packaged from what was fetched alone (--frozen), so that
-# the build reads no network and no crate the lockfile does not pin.
+# first call. The four helpers, sm/'s workspace -- the Secrets Manager's,
+# jayos-bitwarden-sm; the PIN's and the face's, jayos-bitwarden-unlock, in
+# sm/unlock/; suggest's, jayos-bitwarden-suggest, in sm/suggest/; and the one
+# that fills, jayos-bitwarden-fill, in sm/fill/ -- are Rust, built as Arch
+# builds a Rust package: every crate fetched in prepare() against Cargo.lock,
+# and built, tested and packaged from what was fetched alone (--frozen), so
+# that the build reads no network and no crate the lockfile does not pin.
 # contract/steps.txt lists the verbs; renaming one breaks JayOS's build. What
 # `package` installs is contract/files.txt, which JayOS reads to know where
 # the command is, and tests/shell/test-packaging.sh holds this verb to that
@@ -45,6 +47,9 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$(realpath "${BASH_SOURCE[0]}")")/.." && pwd)"
 CLI="$ROOT/src/jayos-bitwarden"
+# The two files bw's node loads: the one in every bw, and the one in the bw
+# that checks a master password.
+PRELOADS=("$ROOT/src/bw-ends.cjs" "$ROOT/src/bw-alone.cjs")
 PKG=jayos-bitwarden
 # The Secrets Manager helper: its manifest, where cargo builds it, and the
 # program built. The target directory is set for every cargo run here, so a
@@ -53,9 +58,12 @@ PKG=jayos-bitwarden
 SM_MANIFEST="$ROOT/sm/Cargo.toml"
 SM_TARGET="$ROOT/sm/target"
 SM_BIN="$SM_TARGET/release/jayos-bitwarden-sm"
-# The PIN's and the face's helper, a member of the same workspace, which
-# every cargo command over SM_MANIFEST builds and tests with the other.
+# The PIN's and the face's helper, suggest's and the one that fills, members
+# of the same workspace, which every cargo command over SM_MANIFEST builds and
+# tests with the first.
 UNLOCK_BIN="$SM_TARGET/release/jayos-bitwarden-unlock"
+SUGGEST_BIN="$SM_TARGET/release/jayos-bitwarden-suggest"
+FILL_BIN="$SM_TARGET/release/jayos-bitwarden-fill"
 # The suites check runs over the command, under tests/shell (step_check says
 # why these and not the others).
 CHECK_SUITES=(test-cli.sh)
@@ -92,9 +100,18 @@ step_fetch() {
 step_build() {
     [[ -f "$CLI" ]] || die "no src/jayos-bitwarden in $ROOT, so nothing can be built"
     bash -n "$CLI" || die "src/jayos-bitwarden does not parse"
+    # Parsed by the node that would load them, where there is one: node ends
+    # at once over a file it cannot load, and with it the bw it was loading.
+    local file
+    for file in "${PRELOADS[@]}"; do
+        [[ -f "$file" ]] || die "no src/${file##*/} in $ROOT, which the command loads into bw"
+        ! command -v node >/dev/null 2>&1 || node --check "$file" || die "src/${file##*/} does not parse"
+    done
     sm_cargo build --frozen --release || die "the Secrets Manager helper did not build"
     [[ -f "$SM_BIN" && -x "$SM_BIN" ]] || die "cargo built no sm/target/release/jayos-bitwarden-sm"
     [[ -f "$UNLOCK_BIN" && -x "$UNLOCK_BIN" ]] || die "cargo built no sm/target/release/jayos-bitwarden-unlock"
+    [[ -f "$SUGGEST_BIN" && -x "$SUGGEST_BIN" ]] || die "cargo built no sm/target/release/jayos-bitwarden-suggest"
+    [[ -f "$FILL_BIN" && -x "$FILL_BIN" ]] || die "cargo built no sm/target/release/jayos-bitwarden-fill"
 }
 
 step_check() {
@@ -124,7 +141,7 @@ step_check() {
 }
 
 step_package() {
-    local pkgdir share
+    local pkgdir share file
     [[ -n "${1:-}" ]] || usage
     pkgdir=$1
     share="$pkgdir/usr/share"
@@ -135,9 +152,17 @@ step_package() {
     install -Dm755 "$CLI" "$pkgdir/usr/bin/jayos-bitwarden" \
         || die "could not install src/jayos-bitwarden"
 
-    # /usr/lib/jayos-bitwarden: the command finds its helper at
+    # /usr/lib/jayos-bitwarden: what the command finds at
     # ../lib/jayos-bitwarden/ from wherever it really is, and never on PATH,
-    # where it is no command a person runs.
+    # where none of it is a command a person runs. bw-ends.cjs, which node
+    # loads into each bw the command runs, so that bw ends once it has
+    # answered, and bw-alone.cjs, which it loads into the one that checks a
+    # master password, so that it reaches no server; no programs, so 644.
+    for file in "${PRELOADS[@]}"; do
+        install -Dm644 "$file" "$pkgdir/usr/lib/$PKG/${file##*/}" \
+            || die "could not install src/${file##*/}"
+    done
+    # The Secrets Manager's helper.
     [[ -f "$SM_BIN" ]] || die "no sm/target/release/jayos-bitwarden-sm to install; run steps.sh build first"
     install -Dm755 "$SM_BIN" "$pkgdir/usr/lib/$PKG/jayos-bitwarden-sm" \
         || die "could not install the Secrets Manager helper"
@@ -146,6 +171,15 @@ step_package() {
     [[ -f "$UNLOCK_BIN" ]] || die "no sm/target/release/jayos-bitwarden-unlock to install; run steps.sh build first"
     install -Dm755 "$UNLOCK_BIN" "$pkgdir/usr/lib/$PKG/jayos-bitwarden-unlock" \
         || die "could not install the unlock helper"
+    # And suggest's, which is told no secret.
+    [[ -f "$SUGGEST_BIN" ]] || die "no sm/target/release/jayos-bitwarden-suggest to install; run steps.sh build first"
+    install -Dm755 "$SUGGEST_BIN" "$pkgdir/usr/lib/$PKG/jayos-bitwarden-suggest" \
+        || die "could not install the suggestion helper"
+    # And the one that fills, which a login goes through, so root's and
+    # nobody else's to write, as the browsers it lets in have to be.
+    [[ -f "$FILL_BIN" ]] || die "no sm/target/release/jayos-bitwarden-fill to install; run steps.sh build first"
+    install -Dm755 "$FILL_BIN" "$pkgdir/usr/lib/$PKG/jayos-bitwarden-fill" \
+        || die "could not install the helper that fills"
 
     # The contract, for a machine that wants to compare what it runs against
     # what a desktop built on this vendored.
