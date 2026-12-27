@@ -458,8 +458,23 @@ pub fn login(id: &str, uri: &str) -> Json {
     json!({ "id": id, "uris": [{ "uri": uri, "match": null }] })
 }
 
+/// How many files this process may have open, once it is let have as many as
+/// it may ask for: a login's own limit is 1024, fewer than all the tests of a
+/// program take at a time on a machine with many processors.
+pub fn may_open() -> usize {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: a limit of this process's read into one of ours, and set from it.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0);
+        limit.rlim_cur = limit.rlim_max;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0);
+    }
+    usize::try_from(limit.rlim_cur).unwrap_or(usize::MAX)
+}
+
 /// A directory of a test's own, gone with its box.
 pub fn directory() -> PathBuf {
+    may_open();
     let mut boxes = BOXES.lock().unwrap();
     *boxes += 1;
     let dir = std::env::temp_dir().join(format!("jayos-fill-{}-{boxes}", std::process::id()));
