@@ -213,7 +213,7 @@ impl Page {
             }
             ("GetAttributeValue", _) => Values::default().text(one.address.as_deref()?),
             ("GetRelationSet", _) => {
-                let shows = one.shows.as_deref().map(&whole);
+                let shows = one.shows.as_deref().map(whole);
                 let to = shows.as_deref().unwrap_or(NOBODY);
                 Values::default().related(&[(7, &me, &whole("root")), (13, &me, to)])
             }
