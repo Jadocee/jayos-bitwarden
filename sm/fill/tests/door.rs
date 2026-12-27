@@ -177,16 +177,14 @@ fn a_greeting_says_whether_a_browser_would_be_answered() {
     assert!(!answers(&made.socket));
     assert!(began.elapsed() >= Duration::from_millis(150), "it did not wait at all");
     // With more waiting there than the kernel keeps, the same and at once.
-    let mut waiting = Vec::new();
-    for _ in 0..5000 {
-        match connect(&made.socket) {
-            Some(stream) => waiting.push(stream),
-            None => break,
-        }
+    let most = 100 + kept_waiting();
+    if may_open(most + 500) {
+        let waiting: Vec<_> = (0..most).map_while(|_| connect(&made.socket)).collect();
+        assert!(waiting.len() < most, "the kernel keeps {most} waiting");
+        assert!(!answers(&made.socket));
+    } else {
+        made::skip("a queue that is full not exercised: this account may not open enough files");
     }
-    assert!(waiting.len() < 5000, "the kernel keeps {} waiting", waiting.len());
-    assert!(!answers(&made.socket));
-    drop(waiting);
 
     made.signal(libc::SIGCONT);
     wait_until("it goes on", || answers(&made.socket));
@@ -710,6 +708,25 @@ fn a_helper_that_is_killed_takes_the_vaults_command_with_it() {
     made.signal(libc::SIGKILL);
     assert_eq!(made.end(), None);
     wait_until("the vault's command goes on", || !made.vault_runs());
+}
+
+/// How many the kernel keeps waiting at a socket, at most.
+fn kept_waiting() -> usize {
+    let most = fs::read_to_string("/proc/sys/net/core/somaxconn").unwrap();
+    most.trim().parse().unwrap()
+}
+
+/// Whether this process may have `files` open, once it is let have as many as
+/// it may ask for: a login's own limit is 1024, fewer than wait at a socket.
+fn may_open(files: usize) -> bool {
+    let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    // SAFETY: a limit of this process's read into one of ours, and set from it.
+    unsafe {
+        assert_eq!(libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit), 0, "{}", last());
+        limit.rlim_cur = limit.rlim_max;
+        assert_eq!(libc::setrlimit(libc::RLIMIT_NOFILE, &limit), 0, "{}", last());
+    }
+    limit.rlim_cur >= files as libc::rlim_t
 }
 
 /// A connection, or none where whoever listens has as many as are kept for it.
