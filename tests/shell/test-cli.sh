@@ -3689,6 +3689,10 @@ else
     clean_unlocks
     rm -rf "${HELDD:?}" "${OFFKEY:?}" "${OFFCHANGED:?}"
 fi
+# Whether those cases ran or not, the ones below start with no mark that bw
+# holds a copy of the vault's key: one an earlier case left has the first run
+# over a locked vault run bw lock, which the cases that count bw's runs fail on.
+rm -f "${MARK:?}"
 
 # ── folders, organisations, the trash and attachments ───────────────────────
 #
@@ -4509,7 +4513,10 @@ check "agent's object has agent-keys.txt's" "$(contract_list agent-keys.txt | pa
 check "state is one of contract/README.md's words, or bw's own passed through, in every answer but status --early's first line" \
     "locked migrating missing oddstate unauthenticated unknown unlocked" \
     "$(grep -vE $'^(list|agent)\t' "$WORK/corpus" | cut -f2- | jq -r 'select(.early != true) | .state' 2>/dev/null | sort -u | paste -sd' ' -)"
-check "and reason is choose or twofactor, from login, or held, from logout" "login choose|login twofactor|logout held" \
+# Only a key held offline has logout say held, and only the real helper holds one.
+WANT_REASONS="login choose|login twofactor"
+[[ -n "$REAL_UNLOCK" && -n "$REAL_SSH_KEYGEN" ]] && WANT_REASONS+="|logout held"
+check "and reason is choose or twofactor, from login, or held, from logout" "$WANT_REASONS" \
     "$(while IFS=$'\t' read -r verb line; do
            r=$(jq -r '.reason // empty' <<< "$line" 2>/dev/null)
            [[ -n "$r" ]] && printf '%s %s\n' "$verb" "$r"

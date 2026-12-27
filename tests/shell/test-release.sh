@@ -181,7 +181,19 @@ echo 1 > "$WORK/check.status"
 OUT=$(release --apply); ST=$?
 check "a check that fails: refused, and nothing tagged" "1|v2.0.0" "$ST|$(remote_tags)"
 says "saying the check's status" "tools/check.sh over" "$OUT"
+KEPT_LOG=$(sed -n 's/^  the whole of it is in //p' <<< "$OUT")
+check "and keeping the check's log, whose place it names" "ok, nothing to fix" "$(cat "$KEPT_LOG" 2>/dev/null)"
+[[ "$KEPT_LOG" == *.check.log ]] && rm -f "$KEPT_LOG"
 rm -f "$WORK/check.status"
+# A step that fails early, its reason far above the end.
+printf '#!/usr/bin/env bash\necho "error: the reason"\nfor i in $(seq 40); do echo "ok $i"; done\nexit 1\n' > "$CLONE/tools/check.sh"
+git -C "$CLONE" commit -qam "a check that fails early" && git -C "$CLONE" push -q origin main
+OUT=$(release); ST=$?
+says "a reason far above the check's end is printed too" "1:error: the reason" "$OUT"
+KEPT_LOG=$(sed -n 's/^  the whole of it is in //p' <<< "$OUT")
+[[ "$KEPT_LOG" == *.check.log ]] && rm -f "$KEPT_LOG"
+printf '#!/usr/bin/env bash\necho "ok, nothing to fix"\nexit "$(cat %q 2>/dev/null || echo 0)"\n' "$WORK/check.status" > "$CLONE/tools/check.sh"
+git -C "$CLONE" commit -qam "a check that passes" && git -C "$CLONE" push -q origin main
 
 git -C "$CLONE" config --unset gpg.format
 OUT=$(release); ST=$?
