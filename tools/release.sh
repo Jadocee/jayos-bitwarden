@@ -168,8 +168,13 @@ say "running tools/check.sh over ${HEAD_SHA:0:12}, in a worktree of it"
 ( cd "$WORKTREE" && bash tools/check.sh ) >"$WORKTREE.check.log" 2>&1
 CHECK=$?
 if (( CHECK != 0 )); then
+    # What went wrong is seldom at the end: a step that fails early is named
+    # there and its reason is far above it. So the lines that say it are
+    # printed, and the log is kept and named.
+    grep -nE $'^error|^  sm/ is not|^Diff in|panicked at|\\.\\.\\. FAILED|\\[31m|No space left' \
+        "$WORKTREE.check.log" | head -n 30 | sed 's/^/           /' >&2
     tail -n 12 "$WORKTREE.check.log" | sed 's/^/           /' >&2
-    rm -f "$WORKTREE.check.log"
+    say "the whole of it is in $WORKTREE.check.log"
     refuse "tools/check.sh over ${HEAD_SHA:0:12} exited $CHECK, not 0" \
         "a release stands on its check passing; the lines above are its end"
 fi
