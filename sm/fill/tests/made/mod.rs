@@ -485,7 +485,9 @@ pub fn directory() -> PathBuf {
 
 /// The vault's command: it says what it was asked for in `asked`, waits for
 /// `go` where there is a `wait`, with a program of `its-own` meanwhile, gives what is in `given` and `password`, says
-/// in `over` that it did, and ends with what `ends` has where there is one.
+/// in `over` that it did, puts `another` in the browser's place where there is
+/// one, which it may be ended for at once, and ends with what `ends` has where
+/// there is one.
 const VAULT: &str = r#"#!/usr/bin/env bash
 d="${0%/*}"
 printf '%s\n' "$$" > "$d/pid"
@@ -496,8 +498,8 @@ while [ -e "$d/wait" ] && [ ! -e "$d/go" ]; do sleep 0.02; done
 if [ -e "$d/its-own" ]; then kill "$(cat "$d/its-own")"; fi
 if [ -e "$d/status" ]; then cat "$d/says" >&2; exit "$(cat "$d/status")"; fi
 cat "$d/given" "$d/password"
-if [ -e "$d/browser" ] && [ -e "$d/another" ]; then rm "$d/browser"; ln -s another "$d/browser"; fi
 : > "$d/over"
+if [ -e "$d/browser" ] && [ -e "$d/another" ]; then rm "$d/browser"; ln -s another "$d/browser"; fi
 if [ -e "$d/ends" ]; then exit "$(cat "$d/ends")"; fi
 "#;
 

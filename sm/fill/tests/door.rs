@@ -558,7 +558,10 @@ fn a_helper_goes_with_the_shell_that_started_it() {
         *command = shell;
     });
     made.begin();
-    let pid: u32 = made.file("helper").trim().parse().unwrap();
+    // The shell may write it after the helper has begun.
+    let written = || made.file("helper").trim().parse::<u32>();
+    wait_until("the shell does not say which process it is", || written().is_ok());
+    let pid = written().unwrap();
     // SAFETY: signals to a process the test started, by way of the shell.
     unsafe { libc::kill(pid as i32, libc::SIGSTOP) };
     wait_until("it is stopped", || state(pid) == 'T');
